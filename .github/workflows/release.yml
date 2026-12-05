@@ -1,0 +1,337 @@
+name: Release
+
+# Pushing a tag `vX.Y.Z` (or a pre-release such as `vX.Y.Z-rc.1`) publishes
+# a release after approval in the `release` environment:
+#
+# - a multi-architecture container image on GHCR, tagged `X.Y.Z`, `X.Y`,
+#   `X` (from 1.0 on) and `latest` (pre-releases: only `X.Y.Z-rc.1`),
+# - static musl binaries for the same platforms, with checksums,
+# - CycloneDX SBOMs and signed provenance and SBOM attestations for both,
+# - a GitHub release with notes from the commits since the last release.
+#
+# Run manually, or in a pull request that changes this file, the workflow
+# builds everything but publishes nothing (dry run).
+
+on:
+  push:
+    tags:
+      - v*
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a release that is under way.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6
+  # Prebuilt cargo-cyclonedx, checked against the hash published with it.
+  CYCLONEDX_VERSION: 0.5.10
+  CYCLONEDX_SHA256: 2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f
+
+jobs:
+  # Builds the release files without any write permission.
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # The release notes need the history and the tags.
+          fetch-depth: 0
+
+      # rustup installs the toolchain pinned in rust-toolchain.toml.
+      - name: Determine and check version
+        id: version
+        run: |
+          crate_version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "recupero") | .version')"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! printf '%s\n' "$GITHUB_REF_NAME" \
+                | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::Tag $GITHUB_REF_NAME is not a version (vX.Y.Z[-pre])."
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$crate_version"
+          fi
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          # A pre-release may be cut from the version it leads up to.
+          if [ "$crate_version" != "$version" ] && [ "$crate_version" != "${version%%-*}" ]; then
+            echo "::error::Tag version $version does not match crate version $crate_version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "crate-version=$crate_version" >> "$GITHUB_OUTPUT"
+
+      # The binaries come out of the same Dockerfile as the image, so the
+      # release job's image build finds them in the cache.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build binaries
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          outputs: type=local,dest=${{ runner.temp }}/out
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+
+      - name: Install cargo-cyclonedx
+        run: |
+          archive=cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-$CYCLONEDX_VERSION/$archive"
+          echo "$CYCLONEDX_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" --strip-components=1
+          install -D "$RUNNER_TEMP/cargo-cyclonedx" "$HOME/.local/bin/cargo-cyclonedx"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Package binaries and generate SBOMs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          assets=dist/assets
+          mkdir -p "$assets"
+          mtime="$(git log -1 --format=%ct)"
+
+          # SBOM for a target. cargo-cyclonedx writes one file next to each
+          # workspace member's Cargo.toml; the binary's crate is the one
+          # that counts.
+          sbom() {
+            rm -f crates/recupero/sbom-out*
+            cargo cyclonedx --quiet --format json --spec-version 1.5 \
+              --target "$1" --override-filename sbom-out
+            set -- crates/recupero/sbom-out* "$2"
+            if [ "$#" -ne 2 ] || [ ! -f "$1" ]; then
+              echo "::error::Expected exactly one SBOM in crates/recupero."
+              exit 1
+            fi
+            mv "$1" "$2"
+            find crates -name 'sbom-out*' -delete
+          }
+
+          for platform in linux_amd64 linux_arm64 linux_arm_v7 linux_arm_v6; do
+            case "$platform" in
+              linux_amd64) target=x86_64-unknown-linux-musl ;;
+              linux_arm64) target=aarch64-unknown-linux-musl ;;
+              linux_arm_v7) target=armv7-unknown-linux-musleabihf ;;
+              linux_arm_v6) target=arm-unknown-linux-musleabihf ;;
+            esac
+            name="recupero-$VERSION-$target"
+            mkdir "$RUNNER_TEMP/$name"
+            install -m 0755 "$out/$platform/recupero" "$RUNNER_TEMP/$name/recupero"
+            install -m 0644 LICENSE README.md "$RUNNER_TEMP/$name/"
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
+              -C "$RUNNER_TEMP" -cf - "$name" | gzip -n -9 > "$assets/$name.tar.gz"
+            sbom "$target" "$assets/$name.cdx.json"
+          done
+
+          # The image holds the binaries of all four targets.
+          sbom all dist/image.cdx.json
+
+          (cd "$assets" && sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS)
+          cat "$assets/SHA256SUMS"
+
+      - name: Smoke-test amd64 binary
+        env:
+          CRATE_VERSION: ${{ steps.version.outputs.crate-version }}
+        run: |
+          printf 'recupero %s\n' "$CRATE_VERSION" > "$RUNNER_TEMP/expected"
+          "$RUNNER_TEMP/out/linux_amd64/recupero" --version | diff "$RUNNER_TEMP/expected" -
+          "$RUNNER_TEMP/out/linux_amd64/recupero" schema instance | diff - schema/instance.schema.json
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          head="${GITHUB_REF_NAME}"
+          [ "$GITHUB_REF_TYPE" = tag ] || head=HEAD
+          # The last release, pre-releases left out.
+          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$head^" 2>/dev/null || true)"
+          {
+            if [ -n "$previous" ]; then
+              echo "## Changes since $previous"
+              range="$previous..$head"
+            else
+              echo "## Changes"
+              range="$head"
+            fi
+            echo
+            git log --no-merges --format='- %s (%h)' "$range"
+            echo
+            echo "## Verifying"
+            echo
+            echo "The binaries and the image carry signed build provenance and SBOM attestations:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify recupero-$VERSION-x86_64-unknown-linux-musl.tar.gz --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY"
+            echo '```'
+          } > dist/release-notes.md
+          cat dist/release-notes.md
+
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes after approval in the `release` environment.
+  release:
+    name: release
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pre-releases get only their full version; `latest` follows the
+      # newest release. The major tag starts at 1.0, because 0.x minor
+      # versions may break compatibility.
+      - name: Generate tags, labels and annotations
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        env:
+          # GHCR reads the description of a multi-arch image from the index.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          # Provenance and SBOM come from the GitHub attestations below;
+          # BuildKit's own would add "unknown/unknown" entries to the index.
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+
+      - name: Attest image build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest image SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: dist/image.cdx.json
+          push-to-registry: true
+
+      - name: Attest binary build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/assets/*.tar.gz
+
+      - name: Attest SBOM (x86_64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/assets/recupero-${{ env.VERSION }}-x86_64-unknown-linux-musl.tar.gz
+          sbom-path: dist/assets/recupero-${{ env.VERSION }}-x86_64-unknown-linux-musl.cdx.json
+
+      - name: Attest SBOM (aarch64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/assets/recupero-${{ env.VERSION }}-aarch64-unknown-linux-musl.tar.gz
+          sbom-path: dist/assets/recupero-${{ env.VERSION }}-aarch64-unknown-linux-musl.cdx.json
+
+      - name: Attest SBOM (armv7)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/assets/recupero-${{ env.VERSION }}-armv7-unknown-linux-musleabihf.tar.gz
+          sbom-path: dist/assets/recupero-${{ env.VERSION }}-armv7-unknown-linux-musleabihf.cdx.json
+
+      - name: Attest SBOM (armv6)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/assets/recupero-${{ env.VERSION }}-arm-unknown-linux-musleabihf.tar.gz
+          sbom-path: dist/assets/recupero-${{ env.VERSION }}-arm-unknown-linux-musleabihf.cdx.json
+
+      # Releases are immutable once published, so the release starts as a
+      # draft and is published only when every asset is attached.
+      - name: Create and publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          flags=()
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$tag" --draft --verify-tag --title "Recupero $VERSION" \
+            --notes-file dist/release-notes.md "${flags[@]}" dist/assets/*
+          gh release edit "$tag" --draft=false
+          gh release view "$tag" --json url,isPrerelease,assets \
+            --jq '{url, isPrerelease, assets: [.assets[].name]}'
