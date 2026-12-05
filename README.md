@@ -1,5 +1,7 @@
 # Recupero
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/recupero-app/recupero/badge)](https://scorecard.dev/viewer/?uri=github.com/recupero-app/recupero)
+
 **Smart scheduling. No cloud. No AI. No subscription.**
 
 Recupero is a self-hosted, resource-efficient calendar assistant. It reads
