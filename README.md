@@ -23,6 +23,38 @@ change. It runs on your own hardware, down to a small single-board computer.
   writes that file. You can run Recupero without it.
 - **Secrets stay out of the configuration**: it only refers to secret files.
 
+## Current state
+
+The repository contains the scaffold of the worker. It does not schedule
+anything yet. What works:
+
+- `recupero worker` loads `instance.json`, reloads it when it changes (file
+  events plus periodic polling), keeps the last valid configuration and
+  reports its state in `status.json`. Its only port serves `GET /healthz`.
+- `recupero schema instance` and `recupero schema status` print the JSON
+  Schemas, which are also checked in under [`schema/`](schema/).
+- [`deploy/`](deploy/) holds an example configuration and an example Compose
+  file.
+
+## Development
+
+You need either a Rust toolchain (the version is pinned in
+`rust-toolchain.toml`) or Docker.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+docker build --tag recupero .
+```
+
+The schema files are generated from the types in `crates/recupero-config`. A
+test fails if they differ. After a deliberate change, regenerate them:
+
+```sh
+UPDATE_SCHEMA=1 cargo test -p recupero-config --test schema
+```
+
 ## Contributing and support
 
 - Questions and ideas: [Discussions](https://github.com/recupero-app/recupero/discussions)

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "timezone": "Europe/Berlin",
+  "accounts": [
+    {
+      "id": "home",
+      "type": "caldav",
+      "url": "https://dav.example.org/",
+      "username": "alex",
+      "password": { "secret_file": "caldav_home_password" }
+    }
+  ],
+  "task_sources": [
+    { "id": "todos", "account": "home", "collection": "/calendars/alex/tasks/" }
+  ],
+  "calendars": [
+    { "id": "main", "account": "home", "collection": "/calendars/alex/personal/", "role": "target" },
+    { "id": "work", "account": "home", "collection": "/calendars/alex/work/", "role": "busy" }
+  ]
+}

@@ -1,0 +1,456 @@
+//! The worker: keeps the configuration current and reports its state.
+//!
+//! Scheduling is not implemented yet. The worker loads `instance.json`,
+//! reloads it when it changes, keeps the last valid configuration if a new
+//! one is rejected and writes `status.json`.
+
+use std::fs;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use notify::{RecursiveMode, Watcher};
+use recupero_config::{
+    Changes, ConfigDiff, ConfigErrorInfo, ConfigState, ConfigStatus, INSTANCE_FILE_NAME, Instance,
+    STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, WorkerInfo, content_hash, diff, parse,
+    write_atomic,
+};
+
+use crate::health::{self, Heartbeat};
+
+/// How long the directory must be quiet before a change is acted on.
+const DEBOUNCE: Duration = Duration::from_millis(500);
+/// Upper bound for waiting on a quiet directory.
+const DEBOUNCE_LIMIT: Duration = Duration::from_secs(5);
+
+pub struct Options {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub status_dir: PathBuf,
+    pub secrets_dir: PathBuf,
+    pub poll_interval: Duration,
+    pub health_addr: SocketAddr,
+}
+
+enum Message {
+    Changed,
+    Shutdown,
+}
+
+pub fn run(options: &Options) -> Result<(), String> {
+    eprintln!(
+        "recupero worker {} starting (config: {}, data: {}, status: {}, secrets: {})",
+        env!("CARGO_PKG_VERSION"),
+        options.config_dir.display(),
+        options.data_dir.display(),
+        options.status_dir.display(),
+        options.secrets_dir.display(),
+    );
+
+    // Healthy as long as the loop has run within three poll intervals.
+    let heartbeat = Heartbeat::new(options.poll_interval * 3);
+    let addr = health::serve(options.health_addr, heartbeat.clone())
+        .map_err(|e| format!("cannot listen on {}: {e}", options.health_addr))?;
+    eprintln!("health check listening on http://{addr}/healthz");
+
+    let (tx, rx) = mpsc::channel();
+    {
+        let tx = tx.clone();
+        ctrlc::set_handler(move || {
+            let _ = tx.send(Message::Shutdown);
+        })
+        .map_err(|e| format!("cannot install signal handler: {e}"))?;
+    }
+
+    // File events make reloads prompt; the poll below is what guarantees
+    // them, as events do not arrive on every file system.
+    let _watcher = match watch(&options.config_dir, tx) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!(
+                "warning: cannot watch {}: {error}; checking every {} s instead",
+                options.config_dir.display(),
+                options.poll_interval.as_secs()
+            );
+            None
+        }
+    };
+
+    let mut loader = Loader::new(
+        &options.config_dir,
+        &options.status_dir,
+        &options.secrets_dir,
+    );
+    loader.check();
+
+    loop {
+        heartbeat.beat();
+        match rx.recv_timeout(options.poll_interval) {
+            Ok(Message::Changed) => {
+                if !settle(&rx) {
+                    break;
+                }
+                loader.check();
+            }
+            Err(RecvTimeoutError::Timeout) => loader.check(),
+            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    eprintln!("recupero worker stopping");
+    Ok(())
+}
+
+fn watch(dir: &Path, tx: Sender<Message>) -> notify::Result<notify::RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // Reading the file causes access events; reacting to those would
+        // make the worker trigger itself.
+        if event.is_ok_and(|e| !e.kind.is_access()) {
+            let _ = tx.send(Message::Changed);
+        }
+    })?;
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+/// Waits until no further change arrives for [`DEBOUNCE`], so that a file
+/// written in several steps is read once. Returns `false` on shutdown.
+fn settle(rx: &Receiver<Message>) -> bool {
+    let deadline = Instant::now() + DEBOUNCE_LIMIT;
+    while Instant::now() < deadline {
+        match rx.recv_timeout(DEBOUNCE) {
+            Ok(Message::Changed) => {}
+            Err(RecvTimeoutError::Timeout) => break,
+            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    true
+}
+
+/// What the last look at `instance.json` found.
+#[derive(PartialEq, Eq)]
+enum Seen {
+    Missing,
+    Unreadable(String),
+    Content(String),
+}
+
+struct Active {
+    instance: Instance,
+    hash: String,
+    loaded_at: String,
+}
+
+/// Loads `instance.json`, holds the active configuration and keeps
+/// `status.json` in line with it.
+struct Loader {
+    instance_path: PathBuf,
+    status_path: PathBuf,
+    secrets_dir: PathBuf,
+    started_at: String,
+    seen: Option<Seen>,
+    active: Option<Active>,
+    last_error: Option<ConfigErrorInfo>,
+}
+
+impl Loader {
+    fn new(config_dir: &Path, status_dir: &Path, secrets_dir: &Path) -> Self {
+        Self {
+            instance_path: config_dir.join(INSTANCE_FILE_NAME),
+            status_path: status_dir.join(STATUS_FILE_NAME),
+            secrets_dir: secrets_dir.to_owned(),
+            started_at: now(),
+            seen: None,
+            active: None,
+            last_error: None,
+        }
+    }
+
+    /// Looks at `instance.json` and acts if it differs from the last look.
+    /// Does nothing otherwise, so an idle worker causes no writes.
+    fn check(&mut self) {
+        let (seen, bytes) = match fs::read(&self.instance_path) {
+            Ok(bytes) => (Seen::Content(content_hash(&bytes)), bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Seen::Missing, Vec::new()),
+            Err(e) => (Seen::Unreadable(e.to_string()), Vec::new()),
+        };
+        if self.seen.as_ref() == Some(&seen) {
+            return;
+        }
+
+        match &seen {
+            Seen::Missing => self.reject(None, None, "instance.json not found".to_owned()),
+            Seen::Unreadable(error) => {
+                self.reject(None, None, format!("cannot read instance.json: {error}"));
+            }
+            Seen::Content(hash) if self.active.as_ref().is_some_and(|a| &a.hash == hash) => {
+                // The file is back to what is already running.
+                eprintln!("configuration matches the active one again");
+                self.last_error = None;
+            }
+            Seen::Content(hash) => match parse(&bytes) {
+                Ok(instance) => self.activate(instance, hash.clone()),
+                Err(error) => self.reject(Some(hash.clone()), error.path, error.message),
+            },
+        }
+        self.seen = Some(seen);
+        self.write_status();
+    }
+
+    fn activate(&mut self, instance: Instance, hash: String) {
+        let changes = diff(self.active.as_ref().map(|a| &a.instance), &instance);
+        eprintln!("configuration loaded ({hash}): {}", describe(&changes));
+        for account in &instance.accounts {
+            let secret = &account.secret().secret_file;
+            if !self.secrets_dir.join(secret).is_file() {
+                eprintln!(
+                    "warning: secret file \"{secret}\" for account \"{}\" not found in {}",
+                    account.id(),
+                    self.secrets_dir.display()
+                );
+            }
+        }
+        self.active = Some(Active {
+            instance,
+            hash,
+            loaded_at: now(),
+        });
+        self.last_error = None;
+    }
+
+    fn reject(&mut self, hash: Option<String>, path: Option<String>, message: String) {
+        let location = path.as_deref().map_or_default(|p| format!(" at {p}"));
+        let consequence = if self.active.is_some() {
+            "keeping the last valid configuration"
+        } else {
+            "waiting for a valid configuration"
+        };
+        eprintln!("warning: configuration rejected{location}: {message}; {consequence}");
+        self.last_error = Some(ConfigErrorInfo {
+            at: now(),
+            hash,
+            message,
+            path,
+        });
+    }
+
+    fn status(&self) -> Status {
+        let state = match (&self.active, &self.last_error) {
+            (None, _) => ConfigState::Missing,
+            (Some(_), Some(_)) => ConfigState::Invalid,
+            (Some(_), None) => ConfigState::Ok,
+        };
+        Status {
+            schema_version: STATUS_SCHEMA_VERSION,
+            updated_at: now(),
+            worker: WorkerInfo {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                started_at: self.started_at.clone(),
+            },
+            config: ConfigStatus {
+                state,
+                active_hash: self.active.as_ref().map(|a| a.hash.clone()),
+                loaded_at: self.active.as_ref().map(|a| a.loaded_at.clone()),
+                last_error: self.last_error.clone(),
+            },
+        }
+    }
+
+    fn write_status(&self) {
+        let mut json =
+            serde_json::to_vec_pretty(&self.status()).expect("the status serialises to JSON");
+        json.push(b'\n');
+        if let Err(error) = write_atomic(&self.status_path, &json) {
+            eprintln!(
+                "warning: cannot write {}: {error}",
+                self.status_path.display()
+            );
+        }
+    }
+}
+
+fn now() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+fn describe(changes: &ConfigDiff) -> String {
+    fn list(out: &mut Vec<String>, name: &str, changes: &Changes) {
+        for (verb, ids) in [
+            ("added", &changes.added),
+            ("changed", &changes.changed),
+            ("removed", &changes.removed),
+        ] {
+            if !ids.is_empty() {
+                out.push(format!("{name} {verb}: {}", ids.join(", ")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if changes.timezone_changed {
+        out.push("time zone set".to_owned());
+    }
+    list(&mut out, "accounts", &changes.accounts);
+    list(&mut out, "task sources", &changes.task_sources);
+    list(&mut out, "calendars", &changes.calendars);
+    if out.is_empty() {
+        "no effective changes".to_owned()
+    } else {
+        out.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"{"schema_version": 1, "timezone": "UTC"}"#;
+    const OTHER: &str = r#"{"schema_version": 1, "timezone": "Europe/London"}"#;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        loader: Loader,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for sub in ["config", "status", "secrets"] {
+                fs::create_dir(dir.path().join(sub)).unwrap();
+            }
+            let loader = Loader::new(
+                &dir.path().join("config"),
+                &dir.path().join("status"),
+                &dir.path().join("secrets"),
+            );
+            Self { dir, loader }
+        }
+
+        fn write(&self, content: &str) {
+            fs::write(self.dir.path().join("config/instance.json"), content).unwrap();
+        }
+
+        /// Runs a check and returns what the worker reported.
+        fn check(&mut self) -> Status {
+            self.loader.check();
+            let json = fs::read(self.dir.path().join("status/status.json")).unwrap();
+            serde_json::from_slice(&json).unwrap()
+        }
+    }
+
+    #[test]
+    fn waits_idle_without_a_configuration() {
+        let mut fixture = Fixture::new();
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Missing);
+        assert_eq!(status.config.active_hash, None);
+        assert!(status.config.last_error.is_some());
+    }
+
+    #[test]
+    fn loads_a_valid_configuration() {
+        let mut fixture = Fixture::new();
+        fixture.write(VALID);
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Ok);
+        assert_eq!(
+            status.config.active_hash,
+            Some(content_hash(VALID.as_bytes()))
+        );
+        assert_eq!(status.config.last_error, None);
+        assert_eq!(status.schema_version, STATUS_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn stays_missing_if_the_first_configuration_is_invalid() {
+        let mut fixture = Fixture::new();
+        fixture.write("{}");
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Missing);
+        let error = status.config.last_error.unwrap();
+        assert_eq!(error.path.as_deref(), Some("/schema_version"));
+        assert_eq!(error.hash, Some(content_hash(b"{}")));
+    }
+
+    #[test]
+    fn keeps_the_last_valid_configuration() {
+        let mut fixture = Fixture::new();
+        fixture.write(VALID);
+        fixture.check();
+
+        fixture.write(r#"{"schema_version": 1, "timezone": "Nowhere"}"#);
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Invalid);
+        assert_eq!(
+            status.config.active_hash,
+            Some(content_hash(VALID.as_bytes()))
+        );
+        assert_eq!(
+            status.config.last_error.unwrap().path.as_deref(),
+            Some("/timezone")
+        );
+        assert_eq!(
+            fixture.loader.active.as_ref().unwrap().instance.timezone,
+            "UTC"
+        );
+
+        // Deleting the file does not drop the active configuration either.
+        fs::remove_file(fixture.dir.path().join("config/instance.json")).unwrap();
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Invalid);
+        assert_eq!(
+            fixture.loader.active.as_ref().unwrap().instance.timezone,
+            "UTC"
+        );
+
+        // Restoring the active content clears the error without a reload.
+        fixture.write(VALID);
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Ok);
+        assert_eq!(status.config.last_error, None);
+    }
+
+    #[test]
+    fn reloads_a_changed_configuration() {
+        let mut fixture = Fixture::new();
+        fixture.write(VALID);
+        fixture.check();
+        fixture.write(OTHER);
+        let status = fixture.check();
+        assert_eq!(status.config.state, ConfigState::Ok);
+        assert_eq!(
+            status.config.active_hash,
+            Some(content_hash(OTHER.as_bytes()))
+        );
+        assert_eq!(
+            fixture.loader.active.as_ref().unwrap().instance.timezone,
+            "Europe/London"
+        );
+    }
+
+    #[test]
+    fn writes_nothing_while_the_file_is_unchanged() {
+        let mut fixture = Fixture::new();
+        fixture.write(VALID);
+        fixture.check();
+        let status_path = fixture.dir.path().join("status/status.json");
+        fs::remove_file(&status_path).unwrap();
+        fixture.loader.check();
+        assert!(!status_path.exists());
+    }
+
+    #[test]
+    fn file_events_reach_the_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch(dir.path(), tx).unwrap();
+        fs::write(dir.path().join("instance.json"), VALID).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Message::Changed)
+        ));
+        assert!(settle(&rx));
+    }
+}

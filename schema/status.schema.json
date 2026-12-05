@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Status",
+  "description": "The worker's report about itself, written to `status.json`.",
+  "type": "object",
+  "properties": {
+    "config": {
+      "$ref": "#/$defs/ConfigStatus"
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "updated_at": {
+      "description": "When this report was written (RFC 3339, UTC).",
+      "type": "string"
+    },
+    "worker": {
+      "$ref": "#/$defs/WorkerInfo"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "updated_at",
+    "worker",
+    "config"
+  ],
+  "$defs": {
+    "ConfigErrorInfo": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When the error was detected (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "hash": {
+          "description": "Hash of the rejected file, if it could be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "description": "JSON Pointer to the offending value, if known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "message"
+      ]
+    },
+    "ConfigState": {
+      "oneOf": [
+        {
+          "description": "The current `instance.json` is valid and in use.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "The current `instance.json` was rejected; the last valid\nconfiguration stays in use.",
+          "type": "string",
+          "const": "invalid"
+        },
+        {
+          "description": "The worker has not seen a valid configuration yet and is idle.",
+          "type": "string",
+          "const": "missing"
+        }
+      ]
+    },
+    "ConfigStatus": {
+      "type": "object",
+      "properties": {
+        "active_hash": {
+          "description": "Hash of the configuration the worker is running with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error": {
+          "description": "Why the current `instance.json` is not in use, if it is not.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loaded_at": {
+          "description": "When the active configuration was loaded (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ConfigState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ]
+    },
+    "WorkerInfo": {
+      "type": "object",
+      "properties": {
+        "started_at": {
+          "description": "When the worker process started (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "started_at"
+      ]
+    }
+  }
+}

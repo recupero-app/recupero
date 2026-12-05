@@ -1,0 +1,139 @@
+//! The worker's only network endpoint: `GET /healthz`.
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Proof of life of the worker loop. The loop beats on every pass; the
+/// endpoint reports healthy as long as the last beat is recent.
+#[derive(Clone)]
+pub struct Heartbeat {
+    last: Arc<AtomicU64>,
+    max_age: Duration,
+}
+
+impl Heartbeat {
+    pub fn new(max_age: Duration) -> Self {
+        Self {
+            last: Arc::new(AtomicU64::new(now())),
+            max_age,
+        }
+    }
+
+    pub fn beat(&self) {
+        self.last.store(now(), Ordering::Relaxed);
+    }
+
+    fn is_alive(&self) -> bool {
+        now().saturating_sub(self.last.load(Ordering::Relaxed)) <= self.max_age.as_secs()
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Binds the endpoint and serves it on a background thread. Returns the
+/// bound address.
+pub fn serve(addr: SocketAddr, heartbeat: Heartbeat) -> io::Result<SocketAddr> {
+    let listener = TcpListener::bind(addr)?;
+    let bound = listener.local_addr()?;
+    thread::Builder::new()
+        .name("health".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                // A failed health request only concerns its client.
+                let _ = respond(stream, &heartbeat);
+            }
+        })?;
+    Ok(bound)
+}
+
+fn respond(mut stream: TcpStream, heartbeat: &Heartbeat) -> io::Result<()> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut buffer = [0; 512];
+    let mut len = 0;
+    // The request line is all that matters; read until its end.
+    while len < buffer.len() && !buffer[..len].contains(&b'\n') {
+        match stream.read(&mut buffer[len..])? {
+            0 => break,
+            n => len += n,
+        }
+    }
+    let (status, body) = if !buffer[..len].starts_with(b"GET /healthz ") {
+        ("404 Not Found", "not found\n")
+    } else if heartbeat.is_alive() {
+        ("200 OK", "ok\n")
+    } else {
+        ("503 Service Unavailable", "worker loop is stalled\n")
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Asks the worker listening on `addr` whether it is healthy.
+pub fn check(mut addr: SocketAddr) -> io::Result<()> {
+    // The worker may listen on all interfaces; reach it via loopback.
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => addr.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => addr.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
+    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut response = String::new();
+    stream.take(1024).read_to_string(&mut response)?;
+    let status_line = response.lines().next().unwrap_or_default();
+    if status_line.starts_with("HTTP/1.1 200 ") {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "unexpected response: {status_line}"
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(addr: SocketAddr, line: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        write!(stream, "{line}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn reports_healthy_while_the_loop_beats() {
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        let addr = serve("127.0.0.1:0".parse().unwrap(), heartbeat).unwrap();
+        check(addr).unwrap();
+        assert!(request(addr, "GET /healthz HTTP/1.1").starts_with("HTTP/1.1 200 "));
+        assert!(request(addr, "GET /status HTTP/1.1").starts_with("HTTP/1.1 404 "));
+        assert!(request(addr, "POST /healthz HTTP/1.1").starts_with("HTTP/1.1 404 "));
+    }
+
+    #[test]
+    fn reports_unhealthy_when_the_loop_stalls() {
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        heartbeat.last.store(now() - 61, Ordering::Relaxed);
+        let addr = serve("127.0.0.1:0".parse().unwrap(), heartbeat).unwrap();
+        assert!(check(addr).is_err());
+        assert!(request(addr, "GET /healthz HTTP/1.1").starts_with("HTTP/1.1 503 "));
+    }
+}
