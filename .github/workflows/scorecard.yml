@@ -1,0 +1,73 @@
+name: Scorecard
+
+# Runs the OpenSSF Scorecard checks on main, uploads the findings to GitHub
+# code scanning and publishes the results for the public Scorecard badge.
+#
+# Publishing has rules of its own: no top-level or job-level `env` or
+# `defaults`, no write permissions at workflow level, and the analysis job
+# may only use the actions below. See
+# https://github.com/ossf/scorecard-action#workflow-restrictions
+
+on:
+  push:
+    branches:
+      - main
+  # Keeps the Maintained check up to date.
+  schedule:
+    - cron: "23 4 * * 1"
+  # Re-runs the Branch-Protection check when branch protection changes.
+  branch_protection_rule:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Blocks all cache access, so no cache can be poisoned or read.
+cache-mode: none
+
+jobs:
+  scorecard:
+    name: scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Scorecard only supports the default branch.
+    if: github.event.repository.default_branch == github.ref_name
+    permissions:
+      contents: read
+      # Upload the SARIF file to code scanning.
+      security-events: write
+      # Sign the results published to the Scorecard API.
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5  # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          # Fail instead of only warning when the Scorecard API rejects the
+          # results, so the badge never goes stale unnoticed.
+          fail_on_publish_error: true
+
+      - name: Upload SARIF file
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          sarif_file: results.sarif
+          category: scorecard
