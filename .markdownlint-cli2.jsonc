@@ -1,0 +1,8 @@
+{
+  "config": {
+    // Long lines are fine in prose and tables.
+    "MD013": false,
+    // Table column alignment is not enforced.
+    "MD060": false
+  }
+}
