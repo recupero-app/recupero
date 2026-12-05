@@ -1,0 +1,112 @@
+//! Recupero: a self-hosted calendar assistant.
+
+mod health;
+mod worker;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Parser)]
+#[command(name = "recupero", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the worker: load the configuration, keep it up to date and report
+    /// the state in status.json
+    Worker(WorkerArgs),
+    /// Run the configuration UI (not implemented yet)
+    Ui,
+    /// Ask a running worker whether it is healthy; for container health checks
+    Healthcheck(HealthArgs),
+    /// Print a JSON Schema
+    Schema {
+        #[arg(value_enum)]
+        document: SchemaDocument,
+    },
+}
+
+#[derive(Args)]
+struct WorkerArgs {
+    /// Directory that contains instance.json (read-only for the worker)
+    #[arg(long, env = "RECUPERO_CONFIG_DIR", default_value = "/config")]
+    config_dir: PathBuf,
+    /// Directory for the worker's own state
+    #[arg(long, env = "RECUPERO_DATA_DIR", default_value = "/data")]
+    data_dir: PathBuf,
+    /// Directory the worker writes status.json to
+    #[arg(long, env = "RECUPERO_STATUS_DIR", default_value = "/status")]
+    status_dir: PathBuf,
+    /// Directory that contains the secret files the configuration refers to
+    #[arg(long, env = "RECUPERO_SECRETS_DIR", default_value = "/run/secrets")]
+    secrets_dir: PathBuf,
+    /// Seconds between checks of instance.json when no file event arrives
+    #[arg(long, env = "RECUPERO_POLL_INTERVAL", default_value_t = 30,
+          value_parser = clap::value_parser!(u64).range(1..=3600))]
+    poll_interval: u64,
+    #[command(flatten)]
+    health: HealthArgs,
+}
+
+#[derive(Args)]
+struct HealthArgs {
+    /// Address of the health check endpoint
+    #[arg(long, env = "RECUPERO_HEALTH_ADDR", default_value = "0.0.0.0:8080")]
+    health_addr: SocketAddr,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SchemaDocument {
+    Instance,
+    Status,
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().command {
+        Command::Worker(args) => {
+            let options = worker::Options {
+                config_dir: args.config_dir,
+                data_dir: args.data_dir,
+                status_dir: args.status_dir,
+                secrets_dir: args.secrets_dir,
+                poll_interval: Duration::from_secs(args.poll_interval),
+                health_addr: args.health.health_addr,
+            };
+            match worker::run(&options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Ui => {
+            eprintln!("error: the configuration UI is not implemented yet");
+            ExitCode::from(2)
+        }
+        Command::Healthcheck(args) => match health::check(args.health_addr) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("unhealthy: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Schema { document } => {
+            print!(
+                "{}",
+                match document {
+                    SchemaDocument::Instance => recupero_config::instance_schema(),
+                    SchemaDocument::Status => recupero_config::status_schema(),
+                }
+            );
+            ExitCode::SUCCESS
+        }
+    }
+}

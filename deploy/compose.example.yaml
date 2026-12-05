@@ -1,0 +1,38 @@
+# Example deployment of the Recupero worker.
+#
+# 1. Copy `instance.example.json` to `./config/instance.json` and adapt it
+#    (the format is described by `schema/instance.schema.json`).
+# 2. Put each secret the configuration refers to into a file and list it
+#    under `secrets` below.
+#
+# The worker publishes no port. Its health check runs inside the container.
+
+services:
+  worker:
+    # There is no published image yet; build it from the repository root.
+    build: ..
+    command: ["worker"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # The configuration: written by you or the configuration UI, only
+      # read by the worker.
+      - ./config:/config:ro
+      # The worker's own state. Nothing else needs access.
+      - data:/data
+      # status.json, written by the worker. The configuration UI reads it.
+      - status:/status
+    secrets:
+      - caldav_home_password
+
+volumes:
+  data:
+  status:
+
+secrets:
+  caldav_home_password:
+    file: ./secrets/caldav_home_password

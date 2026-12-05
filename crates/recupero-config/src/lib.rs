@@ -1,0 +1,27 @@
+//! Configuration and status types shared by the Recupero worker and UI.
+//!
+//! The JSON Schemas generated from these types are the contract between the
+//! two: the UI writes `instance.json`, the worker reads it and reports its
+//! state in `status.json`.
+
+mod diff;
+mod error;
+mod fs;
+mod instance;
+mod schema;
+mod secret;
+mod status;
+
+pub use diff::{Changes, ConfigDiff, diff};
+pub use error::ConfigError;
+pub use fs::{content_hash, write_atomic};
+pub use instance::{
+    Account, Calendar, CalendarRole, INSTANCE_FILE_NAME, Id, Instance, SCHEMA_VERSION, TaskSource,
+    parse,
+};
+pub use schema::{instance_schema, status_schema};
+pub use secret::SecretRef;
+pub use status::{
+    ConfigErrorInfo, ConfigState, ConfigStatus, STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status,
+    WorkerInfo,
+};

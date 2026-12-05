@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Instance",
+  "description": "The complete configuration of one Recupero instance.",
+  "type": "object",
+  "properties": {
+    "accounts": {
+      "description": "Servers that Recupero connects to.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Account"
+      }
+    },
+    "calendars": {
+      "description": "Calendars to read busy times from or to write scheduled events to.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Calendar"
+      }
+    },
+    "schema_version": {
+      "description": "Format version of this document.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "task_sources": {
+      "description": "Task lists to read tasks from.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TaskSource"
+      }
+    },
+    "timezone": {
+      "description": "IANA time zone used for scheduling, for example `Europe/Berlin`.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "timezone"
+  ],
+  "$defs": {
+    "Account": {
+      "description": "A server that Recupero connects to.",
+      "oneOf": [
+        {
+          "description": "A `CalDAV` server.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "password": {
+              "$ref": "#/$defs/SecretRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "caldav"
+            },
+            "url": {
+              "description": "Base URL of the server (`http://` or `https://`).",
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id",
+            "url",
+            "username",
+            "password"
+          ]
+        }
+      ]
+    },
+    "Calendar": {
+      "description": "A calendar on an account.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "Id of the account the calendar lives on.",
+          "$ref": "#/$defs/Id"
+        },
+        "collection": {
+          "description": "Path of the collection on the server.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "role": {
+          "$ref": "#/$defs/CalendarRole"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "account",
+        "collection",
+        "role"
+      ]
+    },
+    "CalendarRole": {
+      "oneOf": [
+        {
+          "description": "Recupero writes scheduled events to this calendar. Its existing\nevents count as busy time.",
+          "type": "string",
+          "const": "target"
+        },
+        {
+          "description": "Recupero only reads this calendar to learn when you are busy.",
+          "type": "string",
+          "const": "busy"
+        }
+      ]
+    },
+    "Id": {
+      "description": "Stable identifier of a list entry. The worker uses it to tell which\nentries a reload added, changed or removed.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+    },
+    "SecretRef": {
+      "description": "A reference to a secret. The configuration never contains the secret\nitself, only the name of a file in the secrets directory.",
+      "type": "object",
+      "properties": {
+        "secret_file": {
+          "description": "File name inside the secrets directory. Paths are not allowed.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret_file"
+      ]
+    },
+    "TaskSource": {
+      "description": "A task list on an account.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "Id of the account the task list lives on.",
+          "$ref": "#/$defs/Id"
+        },
+        "collection": {
+          "description": "Path of the collection on the server.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "account",
+        "collection"
+      ]
+    }
+  }
+}

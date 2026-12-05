@@ -1,0 +1,23 @@
+[package]
+name = "recupero"
+description = "Self-hosted calendar assistant that schedules tasks into your calendar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "env"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std"] }
+notify = { version = "9.0.0", default-features = false }
+recupero-config = { path = "../recupero-config" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile = "3.27.0"
