@@ -62,6 +62,15 @@ impl Syncer {
         }
     }
 
+    /// All known to-dos, completed ones included, with the id of their task
+    /// source. Sources that failed keep their last known to-dos.
+    pub fn tasks(&self) -> Vec<(&str, &Task)> {
+        self.sources
+            .iter()
+            .flat_map(|(id, s)| s.tasks().map(move |t| (id.as_str(), t)))
+            .collect()
+    }
+
     /// Whether a read is due: the configuration changed, or the interval
     /// passed.
     pub fn is_due(&self, generation: u64) -> bool {
@@ -344,6 +353,11 @@ mod tests {
     #[cfg(feature = "sandbox-tests")]
     #[test]
     fn reads_the_sandbox() {
+        // The counts below are those of the default scenario.
+        if std::env::var("RECUPERO_SANDBOX_SCENARIO").is_ok_and(|s| !s.is_empty() && s != "default")
+        {
+            return;
+        }
         let url = std::env::var("RECUPERO_SANDBOX_URL")
             .ok()
             .filter(|u| !u.is_empty())

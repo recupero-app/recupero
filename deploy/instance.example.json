@@ -15,7 +15,47 @@
   ],
   "calendars": [
     { "id": "main", "account": "home", "collection": "/calendars/alex/personal/", "role": "target" },
-    { "id": "work", "account": "home", "collection": "/calendars/alex/work/", "role": "busy" }
+    { "id": "work", "account": "home", "collection": "/calendars/alex/work/", "role": "busy" },
+    { "id": "birthdays", "account": "home", "collection": "/calendars/alex/birthdays/", "role": "busy", "busy": "never" },
+    { "id": "holidays", "account": "home", "collection": "/calendars/alex/holidays/", "role": "busy", "busy": "always" }
   ],
-  "sync": { "interval_seconds": 300 }
+  "sync": { "interval_seconds": 300 },
+  "planning": {
+    "horizon_days": 14,
+    "default_duration_minutes": 30,
+    "min_block_minutes": 15,
+    "buffer_minutes": 10,
+    "split": { "enabled": true, "min_part_minutes": 30 },
+    "contexts": [
+      {
+        "id": "work",
+        "default": true,
+        "hours": {
+          "mon": { "windows": [{ "start": "08:00", "end": "18:00" }], "max_minutes": 510 },
+          "tue": { "windows": [{ "start": "08:00", "end": "18:00" }], "max_minutes": 510 },
+          "wed": { "windows": [{ "start": "08:00", "end": "18:00" }], "max_minutes": 510 },
+          "thu": { "windows": [{ "start": "08:00", "end": "18:00" }], "max_minutes": 510 },
+          "fri": { "windows": [{ "start": "08:00", "end": "18:00" }], "max_minutes": 510 }
+        },
+        "calendars": ["work"],
+        "event_categories": ["Work"]
+      },
+      {
+        "id": "private",
+        "hours": {
+          "mon": { "windows": [{ "start": "18:00", "end": "21:00" }] },
+          "tue": { "windows": [{ "start": "18:00", "end": "21:00" }] },
+          "wed": { "windows": [{ "start": "18:00", "end": "21:00" }] },
+          "thu": { "windows": [{ "start": "18:00", "end": "21:00" }] },
+          "fri": { "windows": [{ "start": "18:00", "end": "21:00" }] },
+          "sat": { "windows": [{ "start": "10:00", "end": "16:00" }] }
+        },
+        "task_categories": ["Private"]
+      }
+    ],
+    "categories": [
+      { "name": "Call", "duration_minutes": 15, "split": false },
+      { "name": "Focus", "duration_minutes": 120, "priority": 3 }
+    ]
+  }
 }

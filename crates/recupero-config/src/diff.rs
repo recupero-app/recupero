@@ -20,6 +20,7 @@ impl Changes {
 pub struct ConfigDiff {
     pub timezone_changed: bool,
     pub sync_changed: bool,
+    pub planning_changed: bool,
     pub accounts: Changes,
     pub task_sources: Changes,
     pub calendars: Changes,
@@ -30,6 +31,7 @@ impl ConfigDiff {
     pub fn is_empty(&self) -> bool {
         !self.timezone_changed
             && !self.sync_changed
+            && !self.planning_changed
             && self.accounts.is_empty()
             && self.task_sources.is_empty()
             && self.calendars.is_empty()
@@ -82,6 +84,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
         return ConfigDiff {
             timezone_changed: true,
             sync_changed: true,
+            planning_changed: true,
             accounts: changes(&[], &new.accounts),
             task_sources: changes(&[], &new.task_sources),
             calendars: changes(&[], &new.calendars),
@@ -90,6 +93,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
     ConfigDiff {
         timezone_changed: old.timezone != new.timezone,
         sync_changed: old.sync != new.sync,
+        planning_changed: old.planning != new.planning,
         accounts: changes(&old.accounts, &new.accounts),
         task_sources: changes(&old.task_sources, &new.task_sources),
         calendars: changes(&old.calendars, &new.calendars),
