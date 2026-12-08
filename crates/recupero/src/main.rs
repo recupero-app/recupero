@@ -1,6 +1,8 @@
 //! Recupero: a self-hosted calendar assistant.
 
+mod calendars;
 mod health;
+mod schedule;
 mod sync;
 mod worker;
 
@@ -21,7 +23,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the worker: load the configuration, keep it up to date, read the
-    /// task sources and report the state in status.json
+    /// task sources and calendars, plan the tasks into free time and report
+    /// the state in status.json
     Worker(WorkerArgs),
     /// Run the configuration UI (not implemented yet)
     Ui,

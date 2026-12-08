@@ -19,6 +19,9 @@ pub struct Status {
     /// Result of reading the task sources. Missing until the first read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncStatus>,
+    /// Result of the last planning run. Missing until the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -100,6 +103,56 @@ pub struct TaskSourceStatus {
     /// Calendar objects that could not be read as to-dos.
     pub skipped_count: u32,
     /// When this source was last read without error (RFC 3339, UTC).
+    pub last_success_at: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Result of the last planning run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStatus {
+    /// When the plan was made (RFC 3339, UTC).
+    pub planned_at: String,
+    /// End of the planning horizon (RFC 3339, UTC).
+    pub horizon_end: String,
+    /// Tasks that are fully planned.
+    pub scheduled_task_count: u32,
+    /// Tasks planned after their due date or not plannable before it.
+    pub conflict_count: u32,
+    /// Tasks not (fully) planned that have no due date within the horizon.
+    pub deferred_task_count: u32,
+    /// Open tasks whose due date has passed.
+    pub overdue_task_count: u32,
+    /// The next planned block, if any.
+    pub next_block: Option<NextBlock>,
+    /// Why the known busy times are incomplete, if they are. Details are in
+    /// `calendars`.
+    pub error: Option<String>,
+    pub calendars: Vec<CalendarStatus>,
+}
+
+/// A planned block. Only the task's UID is reported, not its title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NextBlock {
+    /// UID of the task.
+    pub uid: String,
+    /// Start of the block (RFC 3339, UTC).
+    pub start: String,
+    /// End of the block (RFC 3339, UTC).
+    pub end: String,
+}
+
+/// Result of the last read of one calendar. If the read failed, the count
+/// is that of the last successful read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarStatus {
+    /// Id of the calendar in `instance.json`.
+    pub id: String,
+    /// Events read within the planning horizon.
+    pub event_count: u32,
+    /// When this calendar was last read without error (RFC 3339, UTC).
     pub last_success_at: Option<String>,
     pub error: Option<String>,
 }

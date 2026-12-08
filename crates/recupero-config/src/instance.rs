@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConfigError;
+use crate::planning::Planning;
 use crate::secret::SecretRef;
 
 /// Version of the `instance.json` format this build reads and writes. It is
@@ -35,6 +36,9 @@ pub struct Instance {
     /// How the worker keeps in step with the servers.
     #[serde(default)]
     pub sync: SyncSettings,
+    /// How tasks are planned into free time.
+    #[serde(default)]
+    pub planning: Planning,
 }
 
 /// Smallest allowed [`SyncSettings::interval_seconds`].
@@ -150,6 +154,10 @@ pub struct Calendar {
     /// Path of the collection on the server.
     pub collection: String,
     pub role: CalendarRole,
+    /// Which of the calendar's events block time. Cancelled events never
+    /// do.
+    #[serde(default)]
+    pub busy: BusyMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -160,6 +168,20 @@ pub enum CalendarRole {
     Target,
     /// Recupero only reads this calendar to learn when you are busy.
     Busy,
+}
+
+/// Which events of a calendar block time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyMode {
+    /// An event blocks time unless it is marked as free
+    /// (`TRANSP:TRANSPARENT`).
+    #[default]
+    Auto,
+    /// Every event blocks time, for example in a holiday calendar.
+    Always,
+    /// No event blocks time, for example in a birthday calendar.
+    Never,
 }
 
 /// Parses and validates an `instance.json` document.
@@ -256,10 +278,10 @@ impl Instance {
             }
         }
 
-        let mut ids = HashSet::new();
+        let mut task_sources = HashSet::new();
         for (i, source) in self.task_sources.iter().enumerate() {
             let at = format!("/task_sources/{i}");
-            check_id(&source.id, &mut ids, &at)?;
+            check_id(&source.id, &mut task_sources, &at)?;
             check_reference(&source.account, &accounts, &at)?;
             if let Some(collection) = &source.collection {
                 check_collection(collection, &at)?;
@@ -273,18 +295,23 @@ impl Instance {
             ));
         }
 
-        let mut ids = HashSet::new();
+        let mut calendars = HashSet::new();
         for (i, calendar) in self.calendars.iter().enumerate() {
             let at = format!("/calendars/{i}");
-            check_id(&calendar.id, &mut ids, &at)?;
+            check_id(&calendar.id, &mut calendars, &at)?;
             check_reference(&calendar.account, &accounts, &at)?;
             check_collection(&calendar.collection, &at)?;
         }
-        Ok(())
+
+        self.planning.validate(&calendars, &task_sources)
     }
 }
 
-fn check_id<'a>(id: &'a Id, seen: &mut HashSet<&'a str>, at: &str) -> Result<(), ConfigError> {
+pub(crate) fn check_id<'a>(
+    id: &'a Id,
+    seen: &mut HashSet<&'a str>,
+    at: &str,
+) -> Result<(), ConfigError> {
     if !id.is_valid() {
         return Err(ConfigError::at(
             format!("{at}/id"),

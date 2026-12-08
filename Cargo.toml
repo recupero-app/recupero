@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recupero", "crates/recupero-caldav", "crates/recupero-config"]
+members = ["crates/recupero", "crates/recupero-caldav", "crates/recupero-config", "crates/recupero-planner"]
 
 [workspace.package]
 version = "0.1.0"
