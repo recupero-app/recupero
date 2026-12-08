@@ -9,7 +9,7 @@ mod ical;
 mod task;
 mod xml;
 
-pub use client::{Client, Collection, Error, Tasks, agent};
+pub use client::{CalendarObject, Client, Collection, Error, Tasks, agent};
 pub use ical::{ParseError, parse_duration, parse_task};
 pub use task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 pub use ureq::Agent;

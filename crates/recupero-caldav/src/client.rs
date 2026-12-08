@@ -105,6 +105,16 @@ pub struct Collection {
     pub change_token: Option<String>,
 }
 
+/// One calendar object (`.ics` resource) as the server sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarObject {
+    /// Path of the object on the server.
+    pub href: String,
+    pub etag: Option<String>,
+    /// The iCalendar text.
+    pub data: String,
+}
+
 /// The to-dos of one collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tasks {
@@ -165,23 +175,35 @@ impl<'a> Client<'a> {
 
     /// Reads all to-dos of a collection.
     pub fn tasks(&self, path: &str) -> Result<Tasks, Error> {
-        let responses = self.multistatus("REPORT", path, "1", REPORT_VTODOS)?;
         let mut out = Tasks::default();
-        for response in &responses {
-            let Some(data) = response.text(CALDAV, "calendar-data") else {
-                continue;
-            };
-            let href = self
-                .resolve(&response.href)
-                .unwrap_or_else(|_| response.href.clone());
-            match parse_task(&href, response.text(DAV, "getetag"), data) {
+        for object in self.vtodo_objects(path)? {
+            match parse_task(&object.href, object.etag.as_deref(), &object.data) {
                 Ok(Some(task)) => out.tasks.push(task),
                 Ok(None) => {}
-                Err(e) => out.skipped.push((href, e)),
+                Err(e) => out.skipped.push((object.href, e)),
             }
         }
         out.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
         Ok(out)
+    }
+
+    /// Reads the calendar objects of a collection that hold a to-do,
+    /// unparsed (`REPORT calendar-query`, RFC 4791, 7.8).
+    pub fn vtodo_objects(&self, path: &str) -> Result<Vec<CalendarObject>, Error> {
+        let responses = self.multistatus("REPORT", path, "1", REPORT_VTODOS)?;
+        Ok(responses
+            .iter()
+            .filter_map(|response| {
+                let data = response.text(CALDAV, "calendar-data")?;
+                Some(CalendarObject {
+                    href: self
+                        .resolve(&response.href)
+                        .unwrap_or_else(|_| response.href.clone()),
+                    etag: response.text(DAV, "getetag").map(str::to_owned),
+                    data: data.to_owned(),
+                })
+            })
+            .collect())
     }
 
     fn principal(&self) -> Result<String, Error> {
