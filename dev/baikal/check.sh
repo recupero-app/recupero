@@ -47,10 +47,11 @@ all=$(dav REPORT 1 "$home/tasks/" '<?xml version="1.0" encoding="utf-8"?>
   </c:filter>
 </c:calendar-query>')
 n_all=$(count "$all" 'BEGIN:VTODO')
-[ "$n_all" -eq 6 ] || fail "expected 6 VTODOs, got $n_all"
+[ "$n_all" -eq 7 ] || fail "expected 7 VTODOs, got $n_all"
 for field in 'DUE:' 'DUE;VALUE=DATE:' 'PRIORITY:' 'X-ESTIMATED-DURATION:' 'DURATION:' 'STATUS:COMPLETED'; do
   printf '%s' "$all" | grep -q "$field" || fail "no VTODO with $field"
 done
+if printf '%s' "$all" | grep -q '{{'; then fail "unexpanded date placeholder"; fi
 echo "check: REPORT calendar-query VTODO ok ($n_all to-dos)"
 
 # 3. Only open to-dos (no COMPLETED property).
@@ -66,7 +67,7 @@ open=$(dav REPORT 1 "$home/tasks/" '<?xml version="1.0" encoding="utf-8"?>
   </c:filter>
 </c:calendar-query>')
 n_open=$(count "$open" 'BEGIN:VTODO')
-[ "$n_open" -eq 5 ] || fail "expected 5 open VTODOs, got $n_open"
+[ "$n_open" -eq 6 ] || fail "expected 6 open VTODOs, got $n_open"
 echo "check: REPORT open VTODOs ok ($n_open to-dos)"
 
 echo "check: all good"

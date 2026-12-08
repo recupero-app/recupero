@@ -33,6 +33,33 @@ function say(string $msg): void
     fwrite(STDOUT, "seed: $msg\n");
 }
 
+// Sample dates are relative to the seed date, so the data never goes stale:
+// `{{DAY+3}}` becomes the date three days after it as YYYYMMDD (UTC). The
+// seed date is today unless SEED_DATE (YYYY-MM-DD) is set.
+function seedDate(): DateTimeImmutable
+{
+    $utc = new DateTimeZone('UTC');
+    $env = getenv('SEED_DATE');
+    if ($env === false || $env === '') {
+        return new DateTimeImmutable('today', $utc);
+    }
+    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $env, $utc);
+    if ($date === false || $date->format('Y-m-d') !== $env) {
+        fwrite(STDERR, "seed: SEED_DATE must be YYYY-MM-DD, got '$env'\n");
+        exit(1);
+    }
+    return $date;
+}
+
+function expandDates(string $data, DateTimeImmutable $base): string
+{
+    return preg_replace_callback(
+        '/\{\{DAY([+-]\d+)\}\}/',
+        fn (array $m) => $base->modify($m[1] . ' days')->format('Ymd'),
+        $data
+    );
+}
+
 if (!is_file(CONFIG_FILE)) {
     copy(SEED_DIR . '/baikal.yaml', CONFIG_FILE) or exit(1);
     say('wrote ' . CONFIG_FILE);
@@ -47,6 +74,9 @@ if (is_file(DB_FILE)) {
     say('database exists, nothing to do (run reset.sh to start over)');
     exit(0);
 }
+
+$base = seedDate();
+say('seed date ' . $base->format('Y-m-d'));
 
 // Build into a temporary file and move it into place at the end, so an
 // interrupted run never leaves a half-seeded database behind.
@@ -63,6 +93,7 @@ $pdo->prepare('INSERT INTO principals (uri, email, displayname) VALUES (?, ?, ?)
     ->execute([$principal, null, 'Alex (test user)']);
 say('created user ' . USERNAME);
 
+
 $backend = new Sabre\CalDAV\Backend\PDO($pdo);
 foreach (CALENDARS as $uri => [$name, $components, $folder]) {
     [$calendarId] = $backend->createCalendar($principal, $uri, [
@@ -74,7 +105,8 @@ foreach (CALENDARS as $uri => [$name, $components, $folder]) {
     sort($files);
     foreach ($files as $file) {
         // iCalendar wants CRLF line endings; the repository stores LF.
-        $data = str_replace("\n", "\r\n", str_replace("\r\n", "\n", file_get_contents($file)));
+        $data = expandDates(file_get_contents($file), $base);
+        $data = str_replace("\n", "\r\n", str_replace("\r\n", "\n", $data));
         Sabre\VObject\Reader::read($data); // fail early on a broken sample
         $backend->createCalendarObject([$calendarId, 0], basename($file), $data);
     }

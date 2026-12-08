@@ -23,6 +23,10 @@ services:
       - config:/var/www/baikal/config
       - data:/var/www/baikal/Specific
       - ./seed:/seed:ro
+    environment:
+      # Day the relative sample dates count from (YYYY-MM-DD, UTC). Empty
+      # means the day of seeding. Set BAIKAL_SEED_DATE for fixed test data.
+      SEED_DATE: ${BAIKAL_SEED_DATE:-}
 
   baikal:
     <<: *baikal-image

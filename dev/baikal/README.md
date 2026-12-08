@@ -10,7 +10,9 @@ never included in the Recupero image.
 
 ## Start, check, stop, reset
 
-You need Docker with Compose v2. From the repository root:
+You need Docker Engine 25 or later (the healthcheck uses `start_interval`)
+with Compose v2, for example a current Docker Desktop. From the repository
+root:
 
 ```sh
 docker compose -f dev/baikal/compose.yaml up -d --wait   # start, wait until healthy
@@ -43,22 +45,36 @@ reads `BAIKAL_URL`, `BAIKAL_PORT`, `BAIKAL_USER` and `BAIKAL_PASSWORD`.
 
 ## Sample data
 
-The `tasks` calendar holds six to-dos from [`seed/tasks/`](seed/tasks/):
+The `tasks` calendar holds seven to-dos from [`seed/tasks/`](seed/tasks/).
+Dates are relative to the seed date (day 0, UTC):
 
 | File | Due | Priority | Estimate | Status |
 | --- | --- | --- | --- | --- |
-| `01-quarterly-report.ics` | `DUE` date-time | 1 | `X-ESTIMATED-DURATION:PT2H` | needs action |
+| `01-quarterly-report.ics` | `DUE` day +3, 17:00Z | 1 | `X-ESTIMATED-DURATION:PT2H` | needs action |
 | `02-call-plumber.ics` | none | 5 | none | needs action |
-| `03-tax-return.ics` | none (`DTSTART` only) | 3 | `DURATION:PT3H` | in process |
+| `03-tax-return.ics` | none (`DTSTART` day +1, 09:00Z) | 3 | `DURATION:PT3H` | in process |
 | `04-buy-groceries.ics` | none | none | none | none |
-| `05-renew-passport.ics` | `DUE;VALUE=DATE` | 2 | `X-ESTIMATED-DURATION:PT45M` | needs action |
-| `06-book-flights.ics` | `DUE` in the past | 4 | `X-ESTIMATED-DURATION:PT30M` | completed |
+| `05-renew-passport.ics` | `DUE;VALUE=DATE` day +7 | 2 | `X-ESTIMATED-DURATION:PT45M` | needs action |
+| `06-book-flights.ics` | `DUE` day −5 | 4 | `X-ESTIMATED-DURATION:PT30M` | completed day −4 |
+| `07-return-library-books.ics` | `DUE` day −2 (overdue) | 6 | `X-ESTIMATED-DURATION:PT20M` | needs action |
 
 RFC 5545 allows `DURATION` in a VTODO only together with `DTSTART` and never
 with `DUE`, so the estimate for to-dos with a due date is in an `X-` property.
 Recupero has not settled on a convention yet; these samples cover both forms.
 
-The `personal` calendar holds one event (`seed/personal/`) as busy time.
+The `personal` calendar holds one event (`seed/personal/`) as busy time on
+day +1, 13:00–14:00Z.
+
+In the `.ics` files, `{{DAY+3}}` stands for the date three days after the
+seed date (`YYYYMMDD`); `seed.php` fills it in. The seed date is the day of
+seeding, so the sample dates stay current after every `reset.sh`. For fixed
+test data, set it explicitly:
+
+```sh
+BAIKAL_SEED_DATE=2027-01-04 sh dev/baikal/reset.sh
+```
+
+Data that is already seeded keeps its dates until the next reset.
 
 To change the samples, edit or add `.ics` files and run `reset.sh`. The
 account, collections and installer lock are set in
