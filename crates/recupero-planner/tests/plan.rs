@@ -127,8 +127,8 @@ fn no_free_time() {
         ("later", Outcome::Deferred),
         ("none", Outcome::Deferred),
     ];
-    for (uid, want) in expected {
-        assert_eq!(outcome(&p, uid), want, "{uid}");
+    for (name, want) in expected {
+        assert_eq!(outcome(&p, name), want, "{name}");
     }
     assert_eq!(p.conflicts().count(), 1);
 }

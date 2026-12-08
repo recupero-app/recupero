@@ -713,14 +713,14 @@ mod tests {
         // conference. Both must go on Friday, ahead of the 6 h task even
         // though that has the higher priority.
         assert_eq!(outcome("half-done").planned, SignedDuration::from_hours(2));
-        for uid in ["half-done", "future-start", "urgent-no-due"] {
-            let t = outcome(uid);
-            assert_eq!(t.outcome, Outcome::Scheduled, "{uid}");
+        for name in ["half-done", "future-start", "urgent-no-due"] {
+            let t = outcome(name);
+            assert_eq!(t.outcome, Outcome::Scheduled, "{name}");
             assert!(
-                blocks(uid)
+                blocks(name)
                     .iter()
                     .all(|b| b.0 >= local(friday, 8, 0) && b.1 <= local(friday, 18, 0)),
-                "{uid}"
+                "{name}"
             );
         }
         assert!(blocks("future-start")[0].0 >= local(friday, 9, 0));

@@ -276,9 +276,9 @@ fn reads_personal_event_flags() {
         return;
     }
     let read = events("personal", 0, 7);
-    let one = |uid: &str| {
-        let found = by_uid(&read.events, uid);
-        assert_eq!(found.len(), 1, "{uid}");
+    let one = |name: &str| {
+        let found = by_uid(&read.events, name);
+        assert_eq!(found.len(), 1, "{name}");
         found[0].clone()
     };
     let lunch = one("cancelled-lunch");
@@ -326,12 +326,12 @@ fn expands_yearly_birthdays_as_all_day_events() {
     }
     let read = events("birthdays", 0, 7);
     assert_eq!(read.events.len(), 2);
-    for (uid, n) in [("birthday-sam", 2), ("birthday-kim", 5)] {
-        let found = by_uid(&read.events, uid);
-        assert_eq!(found.len(), 1, "{uid}");
+    for (name, n) in [("birthday-sam", 2), ("birthday-kim", 5)] {
+        let found = by_uid(&read.events, name);
+        assert_eq!(found.len(), 1, "{name}");
         let e = found[0];
-        assert!(!e.recurring, "{uid}");
-        assert!(e.transparent, "{uid}");
+        assert!(!e.recurring, "{name}");
+        assert!(e.transparent, "{name}");
         assert_eq!(e.start, DateValue::Date(day(n)));
         assert_eq!(
             e.span(&berlin()),
