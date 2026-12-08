@@ -1,0 +1,53 @@
+# Baïkal CalDAV server as a mock calendar for development and integration
+# tests. Not part of Recupero and never shipped with it. See README.md.
+#
+#   docker compose -f dev/baikal/compose.yaml up -d --wait
+#
+# CalDAV: http://127.0.0.1:8800/dav.php/  (user `alex`, password `recupero-dev`)
+
+name: recupero-baikal
+
+x-baikal-image: &baikal-image
+  # ckulka/baikal, nginx variant, Baïkal 0.10.1. Pinned by tag and digest of
+  # the multi-platform index.
+  image: docker.io/ckulka/baikal:0.10.1-nginx@sha256:434bdd162247cc6aa6f878c9b4dce6216e39e79526b980453b13812d5f8ebf4b
+
+services:
+  # One-shot: writes config/baikal.yaml and the SQLite database with the test
+  # user and sample data. Does nothing if the database already exists.
+  seed:
+    <<: *baikal-image
+    entrypoint: ["php", "/seed/seed.php"]
+    restart: "no"
+    volumes:
+      - config:/var/www/baikal/config
+      - data:/var/www/baikal/Specific
+      - ./seed:/seed:ro
+
+  baikal:
+    <<: *baikal-image
+    restart: unless-stopped
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    ports:
+      # Localhost only. Override the host port with BAIKAL_PORT.
+      - "127.0.0.1:${BAIKAL_PORT:-8800}:80"
+    volumes:
+      - config:/var/www/baikal/config
+      - data:/var/www/baikal/Specific
+    healthcheck:
+      # Healthy once an authenticated PROPFIND on the test user's calendar
+      # home succeeds, i.e. config, database and auth all work.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-u", "alex:recupero-dev", "-X", "PROPFIND", "-H", "Depth: 0", "http://localhost/dav.php/calendars/alex/"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+volumes:
+  # Baïkal configuration and SQLite database. Named volumes, so nothing ends
+  # up in the working tree. reset.sh removes them.
+  config:
+  data:
