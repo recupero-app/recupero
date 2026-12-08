@@ -91,8 +91,10 @@ pub struct SyncStatus {
 pub struct TaskSourceStatus {
     /// Id of the task source in `instance.json`.
     pub id: String,
-    /// Paths of the task lists read for this source.
-    pub collections: Vec<String>,
+    /// Number of task lists read for this source. Their paths are left
+    /// out, as discovered paths come from the server and may contain the
+    /// user name.
+    pub list_count: u32,
     pub task_count: u32,
     pub open_task_count: u32,
     /// Calendar objects that could not be read as to-dos.

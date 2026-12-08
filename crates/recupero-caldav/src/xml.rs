@@ -235,7 +235,7 @@ pub fn parse_multistatus(body: &str) -> Result<Vec<Response>, String> {
                         "gt" => ">".to_owned(),
                         "quot" => "\"".to_owned(),
                         "apos" => "'".to_owned(),
-                        other => return Err(format!("unknown entity &{other};")),
+                        _ => return Err("unknown entity reference".to_owned()),
                     },
                 };
                 parser.text(&resolved);

@@ -179,13 +179,6 @@
       "description": "Result of the last read of one task source. If the read failed, the\ncounts are those of the last successful read; a changed source or\naccount starts again from zero.",
       "type": "object",
       "properties": {
-        "collections": {
-          "description": "Paths of the task lists read for this source.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "error": {
           "type": [
             "string",
@@ -202,6 +195,12 @@
             "string",
             "null"
           ]
+        },
+        "list_count": {
+          "description": "Number of task lists read for this source. Their paths are left\nout, as discovered paths come from the server and may contain the\nuser name.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         },
         "open_task_count": {
           "type": "integer",
@@ -223,7 +222,7 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "collections",
+        "list_count",
         "task_count",
         "open_task_count",
         "skipped_count"
