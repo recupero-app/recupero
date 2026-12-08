@@ -1,0 +1,513 @@
+//! Just enough of iCalendar (RFC 5545) to read to-dos.
+
+use std::fmt;
+
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, civil};
+
+use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
+
+/// Why a calendar object could not be read as a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError(String);
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+fn error(message: impl Into<String>) -> ParseError {
+    ParseError(message.into())
+}
+
+/// One content line: `NAME;PARAM=VALUE:value`.
+struct Property {
+    name: String,
+    params: Vec<(String, String)>,
+    value: String,
+}
+
+impl Property {
+    fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Reads the to-do in one calendar object (the text of a `.ics` resource).
+///
+/// Returns `Ok(None)` if the object holds no `VTODO`. Of a recurring to-do
+/// only the master is read; overrides (`RECURRENCE-ID`) are ignored. `href`
+/// and `etag` are stored in the task as given.
+pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Task>, ParseError> {
+    let Some(props) = master_vtodo(ics)? else {
+        return Ok(None);
+    };
+    let first = |name: &str| props.iter().find(|p| p.name == name);
+
+    let uid = first("UID")
+        .map(|p| p.value.trim())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| error("VTODO without UID"))?
+        .to_owned();
+    let at = |name: &str| -> Result<Option<DateValue>, ParseError> {
+        first(name)
+            .map(|p| date_value(p).map_err(|e| error(format!("{name}: {e}"))))
+            .transpose()
+    };
+
+    let status = match first("STATUS").map(|p| p.value.trim().to_ascii_uppercase()) {
+        Some(s) if s == "IN-PROCESS" => TaskStatus::InProcess,
+        Some(s) if s == "COMPLETED" => TaskStatus::Completed,
+        Some(s) if s == "CANCELLED" => TaskStatus::Cancelled,
+        _ => TaskStatus::NeedsAction,
+    };
+    let completed = match at("COMPLETED")? {
+        Some(DateValue::Instant(t)) => Some(t),
+        // RFC 5545 requires UTC; read other forms as UTC rather than fail.
+        Some(DateValue::Floating(dt)) => TimeZone::UTC.to_timestamp(dt).ok(),
+        Some(DateValue::Date(d)) => TimeZone::UTC
+            .to_timestamp(d.to_datetime(civil::Time::midnight()))
+            .ok(),
+        None => None,
+    };
+
+    let estimate = estimate(
+        first("X-ESTIMATED-DURATION"),
+        EstimateSource::EstimatedDuration,
+    )
+    .or_else(|| estimate(first("DURATION"), EstimateSource::Duration));
+
+    Ok(Some(Task {
+        uid,
+        href: href.to_owned(),
+        etag: etag.map(str::to_owned),
+        summary: first("SUMMARY")
+            .map(|p| p.value.clone())
+            .filter(|s| !s.is_empty()),
+        due: at("DUE")?,
+        start: at("DTSTART")?,
+        priority: first("PRIORITY")
+            .and_then(|p| p.value.trim().parse::<u8>().ok())
+            .filter(|p| (1..=9).contains(p)),
+        status,
+        completed,
+        percent_complete: first("PERCENT-COMPLETE")
+            .and_then(|p| p.value.trim().parse::<u8>().ok())
+            .filter(|p| *p <= 100),
+        estimate,
+    }))
+}
+
+/// A usable estimate: a positive duration. Anything else is ignored.
+fn estimate(property: Option<&Property>, source: EstimateSource) -> Option<Estimate> {
+    let duration = parse_duration(property?.value.trim())?;
+    duration
+        .is_positive()
+        .then_some(Estimate { duration, source })
+}
+
+/// The properties of the first `VTODO` without `RECURRENCE-ID`, without
+/// those of nested components such as `VALARM`.
+fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
+    let mut stack: Vec<String> = Vec::new();
+    let mut current: Option<Vec<Property>> = None;
+    for line in unfold(ics) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let property = content_line(&line)?;
+        match property.name.as_str() {
+            "BEGIN" => {
+                let component = property.value.trim().to_ascii_uppercase();
+                if component == "VTODO" && stack.last().is_some_and(|c| c == "VCALENDAR") {
+                    current = Some(Vec::new());
+                }
+                stack.push(component);
+            }
+            "END" => {
+                let component = property.value.trim().to_ascii_uppercase();
+                if stack.pop().as_deref() != Some(component.as_str()) {
+                    return Err(error(format!("unbalanced END:{component}")));
+                }
+                if component == "VTODO"
+                    && stack.last().is_some_and(|c| c == "VCALENDAR")
+                    && let Some(props) = current.take()
+                    && !props.iter().any(|p| p.name == "RECURRENCE-ID")
+                {
+                    return Ok(Some(props));
+                }
+            }
+            _ => {
+                if stack.last().is_some_and(|c| c == "VTODO")
+                    && let Some(props) = current.as_mut()
+                {
+                    props.push(property);
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Splits into logical lines: a line break followed by a space or tab
+/// continues the previous line (RFC 5545, 3.1). Accepts CRLF and LF.
+fn unfold(ics: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in ics.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(rest) = raw.strip_prefix([' ', '\t'])
+            && let Some(last) = lines.last_mut()
+        {
+            last.push_str(rest);
+        } else {
+            lines.push(raw.to_owned());
+        }
+    }
+    lines
+}
+
+fn content_line(line: &str) -> Result<Property, ParseError> {
+    // The value starts at the first colon that is not inside a quoted
+    // parameter value.
+    let mut in_quotes = false;
+    let mut colon = None;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            ':' if !in_quotes => {
+                colon = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let colon = colon.ok_or_else(|| error(format!("line without ':': {line:.40}")))?;
+    let (head, raw_value) = (&line[..colon], &line[colon + 1..]);
+
+    let mut parts = split_unquoted(head, ';').into_iter();
+    let name = parts.next().unwrap_or_default().trim().to_ascii_uppercase();
+    if name.is_empty() {
+        return Err(error(format!("line without a name: {line:.40}")));
+    }
+    let params = parts
+        .filter_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            Some((
+                k.trim().to_ascii_uppercase(),
+                v.trim_matches('"').to_owned(),
+            ))
+        })
+        .collect();
+    let value = if matches!(
+        name.as_str(),
+        "SUMMARY" | "DESCRIPTION" | "LOCATION" | "COMMENT"
+    ) {
+        unescape_text(raw_value)
+    } else {
+        raw_value.to_owned()
+    };
+    Ok(Property {
+        name,
+        params,
+        value,
+    })
+}
+
+fn split_unquoted(s: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+        } else if c == separator && !in_quotes {
+            parts.push(&s[start..i]);
+            start = i + c.len_utf8();
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Undoes the escapes of TEXT values (RFC 5545, 3.3.11).
+fn unescape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn date_value(property: &Property) -> Result<DateValue, String> {
+    let value = property.value.trim();
+    let is_date = property
+        .param("VALUE")
+        .is_some_and(|v| v.eq_ignore_ascii_case("DATE"))
+        || (value.len() == 8 && !value.contains('T'));
+    if is_date {
+        return parse_date(value).map(DateValue::Date);
+    }
+
+    let (local, utc) = match value.strip_suffix(['Z', 'z']) {
+        Some(local) => (local, true),
+        None => (value, false),
+    };
+    let (date, time) = local
+        .split_once(['T', 't'])
+        .ok_or_else(|| format!("not a date-time: {value:?}"))?;
+    let datetime = parse_date(date)?.to_datetime(parse_time(time)?);
+    let tz = if utc {
+        Some(TimeZone::UTC)
+    } else {
+        property.param("TZID").and_then(time_zone)
+    };
+    match tz {
+        // In a gap or fold of a time zone transition this picks the
+        // "compatible" reading, as RFC 5545 asks.
+        Some(tz) => tz
+            .to_timestamp(datetime)
+            .map(DateValue::Instant)
+            .map_err(|e| e.to_string()),
+        // Without a TZID, or with one that is not an IANA name (for
+        // example a custom VTIMEZONE), the best reading is local time.
+        None => Ok(DateValue::Floating(datetime)),
+    }
+}
+
+/// Looks up a `TZID`. Besides IANA names this accepts the old Mozilla form
+/// `/mozilla.org/20050126_1/Europe/Berlin`.
+fn time_zone(tzid: &str) -> Option<TimeZone> {
+    let tzid = tzid.trim();
+    if let Ok(tz) = TimeZone::get(tzid.trim_start_matches('/')) {
+        return Some(tz);
+    }
+    let mut parts: Vec<&str> = tzid.split('/').collect();
+    while parts.len() > 1 {
+        parts.remove(0);
+        if let Ok(tz) = TimeZone::get(&parts.join("/")) {
+            return Some(tz);
+        }
+    }
+    None
+}
+
+fn digits(s: &str, what: &str) -> Result<i16, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid {what}: {s:?}"));
+    }
+    s.parse().map_err(|_| format!("invalid {what}: {s:?}"))
+}
+
+fn parse_date(s: &str) -> Result<civil::Date, String> {
+    if s.len() != 8 || !s.is_ascii() {
+        return Err(format!("invalid date: {s:?}"));
+    }
+    let year = digits(&s[0..4], "year")?;
+    let month = i8::try_from(digits(&s[4..6], "month")?).map_err(|e| e.to_string())?;
+    let day = i8::try_from(digits(&s[6..8], "day")?).map_err(|e| e.to_string())?;
+    civil::Date::new(year, month, day).map_err(|e| format!("invalid date {s:?}: {e}"))
+}
+
+fn parse_time(s: &str) -> Result<civil::Time, String> {
+    if s.len() != 6 || !s.is_ascii() {
+        return Err(format!("invalid time: {s:?}"));
+    }
+    let part = |range: std::ops::Range<usize>| -> Result<i8, String> {
+        i8::try_from(digits(&s[range], "time")?).map_err(|e| e.to_string())
+    };
+    // A leap second (60) is read as 59.
+    civil::Time::new(part(0..2)?, part(2..4)?, part(4..6)?.min(59), 0)
+        .map_err(|e| format!("invalid time {s:?}: {e}"))
+}
+
+/// Parses an iCalendar duration (RFC 5545, 3.3.6) such as `PT2H`, `P1D`,
+/// `P1W` or `-PT15M`. A day counts as 24 hours. Returns `None` if the text is
+/// not a duration.
+#[must_use]
+pub fn parse_duration(s: &str) -> Option<SignedDuration> {
+    let (negative, rest) = match s.as_bytes().first()? {
+        b'-' => (true, &s[1..]),
+        b'+' => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let rest = rest.strip_prefix(['P', 'p'])?;
+    let mut seconds: i64 = 0;
+    let mut number = String::new();
+    let mut in_time = false;
+    let mut seen_unit = false;
+    for c in rest.chars() {
+        match c.to_ascii_uppercase() {
+            '0'..='9' => number.push(c),
+            'T' if !in_time && number.is_empty() => in_time = true,
+            unit @ ('W' | 'D' | 'H' | 'M' | 'S') => {
+                let n: i64 = number.parse().ok()?;
+                number.clear();
+                let factor = match (unit, in_time) {
+                    ('W', false) => 7 * 86_400,
+                    ('D', false) => 86_400,
+                    ('H', true) => 3_600,
+                    ('M', true) => 60,
+                    ('S', true) => 1,
+                    _ => return None,
+                };
+                seconds = seconds.checked_add(n.checked_mul(factor)?)?;
+                seen_unit = true;
+            }
+            _ => return None,
+        }
+    }
+    if !number.is_empty() || !seen_unit {
+        return None;
+    }
+    Some(SignedDuration::from_secs(if negative {
+        -seconds
+    } else {
+        seconds
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(ics: &str) -> Task {
+        parse_task("/t.ics", Some("\"1\""), ics).unwrap().unwrap()
+    }
+
+    fn wrap(body: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\n{body}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    #[test]
+    fn durations() {
+        let h = |n| SignedDuration::from_hours(n);
+        assert_eq!(parse_duration("PT2H"), Some(h(2)));
+        assert_eq!(parse_duration("PT45M"), Some(SignedDuration::from_mins(45)));
+        assert_eq!(parse_duration("P1D"), Some(h(24)));
+        assert_eq!(parse_duration("P1W"), Some(h(168)));
+        assert_eq!(
+            parse_duration("P1DT1H30M"),
+            Some(SignedDuration::from_mins(25 * 60 + 30))
+        );
+        assert_eq!(
+            parse_duration("-PT15M"),
+            Some(SignedDuration::from_mins(-15))
+        );
+        for bad in ["", "P", "PT", "2H", "PT2", "P2H", "PT1D", "PTT1H", "P1.5H"] {
+            assert_eq!(parse_duration(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn unfolds_and_unescapes() {
+        let t = task(&wrap(
+            "UID:a\r\nSUMMARY:Call\\, then\r\n  write\\nnotes\\; done",
+        ));
+        assert_eq!(t.summary.as_deref(), Some("Call, then write\nnotes; done"));
+    }
+
+    #[test]
+    fn reads_time_zones() {
+        let t = task(&wrap(
+            "UID:a\r\nDUE;TZID=Europe/Berlin:20270104T090000\r\nDTSTART;TZID=\"/mozilla.org/20050126_1/Europe/Berlin\":20270104T080000",
+        ));
+        assert_eq!(
+            t.due,
+            Some(DateValue::Instant("2027-01-04T08:00:00Z".parse().unwrap()))
+        );
+        assert_eq!(
+            t.start,
+            Some(DateValue::Instant("2027-01-04T07:00:00Z".parse().unwrap()))
+        );
+
+        let t = task(&wrap(
+            "UID:a\r\nDUE;TZID=W. Europe Standard Time:20270104T090000",
+        ));
+        assert_eq!(
+            t.due,
+            Some(DateValue::Floating(civil::date(2027, 1, 4).at(9, 0, 0, 0)))
+        );
+    }
+
+    #[test]
+    fn ignores_alarms_and_overrides() {
+        let ics = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VTODO\r\nUID:a\r\nRECURRENCE-ID:20270105T090000Z\r\nSUMMARY:Override\r\nEND:VTODO\r\n\
+            BEGIN:VTODO\r\nUID:a\r\nSUMMARY:Master\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nDURATION:PT5M\r\nSUMMARY:Alarm\r\nEND:VALARM\r\n\
+            END:VTODO\r\nEND:VCALENDAR\r\n";
+        let t = task(ics);
+        assert_eq!(t.summary.as_deref(), Some("Master"));
+        assert_eq!(t.estimate, None);
+    }
+
+    #[test]
+    fn explicit_estimate_wins_over_duration() {
+        let t = task(&wrap(
+            "UID:a\r\nDTSTART:20270104T090000Z\r\nDURATION:P5D\r\nX-ESTIMATED-DURATION:PT1H",
+        ));
+        assert_eq!(
+            t.estimate,
+            Some(Estimate {
+                duration: SignedDuration::from_hours(1),
+                source: EstimateSource::EstimatedDuration
+            })
+        );
+        let t = task(&wrap("UID:a\r\nX-ESTIMATED-DURATION:-PT1H"));
+        assert_eq!(t.estimate, None);
+    }
+
+    #[test]
+    fn rejects_broken_objects() {
+        assert!(parse_task("/x", None, &wrap("SUMMARY:no uid")).is_err());
+        assert!(parse_task("/x", None, &wrap("UID:a\r\nDUE:2027-01-04")).is_err());
+        assert!(
+            parse_task(
+                "/x",
+                None,
+                "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nEND:VCALENDAR"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            parse_task(
+                "/x",
+                None,
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            )
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn priority_and_status_edge_cases() {
+        let t = task(&wrap("UID:a\r\nPRIORITY:0\r\nSTATUS:cancelled"));
+        assert_eq!(t.priority, None);
+        assert_eq!(t.status, TaskStatus::Cancelled);
+        assert!(!t.is_open());
+        let t = task(&wrap("UID:a\r\nPRIORITY:12\r\nSTATUS:WHATEVER"));
+        assert_eq!(t.priority, None);
+        assert_eq!(t.status, TaskStatus::NeedsAction);
+        assert!(t.is_open());
+        assert_eq!(t.href, "/t.ics");
+        assert_eq!(t.etag.as_deref(), Some("\"1\""));
+    }
+}

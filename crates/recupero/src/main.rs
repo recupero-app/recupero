@@ -1,6 +1,7 @@
 //! Recupero: a self-hosted calendar assistant.
 
 mod health;
+mod sync;
 mod worker;
 
 use std::net::SocketAddr;
@@ -19,8 +20,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the worker: load the configuration, keep it up to date and report
-    /// the state in status.json
+    /// Run the worker: load the configuration, keep it up to date, read the
+    /// task sources and report the state in status.json
     Worker(WorkerArgs),
     /// Run the configuration UI (not implemented yet)
     Ui,

@@ -16,12 +16,12 @@ pub use diff::{Changes, ConfigDiff, diff};
 pub use error::ConfigError;
 pub use fs::{content_hash, write_atomic};
 pub use instance::{
-    Account, Calendar, CalendarRole, INSTANCE_FILE_NAME, Id, Instance, SCHEMA_VERSION, TaskSource,
-    parse,
+    Account, Calendar, CalendarRole, INSTANCE_FILE_NAME, Id, Instance, MAX_SYNC_INTERVAL,
+    MIN_SYNC_INTERVAL, SCHEMA_VERSION, SyncSettings, TaskSource, parse,
 };
 pub use schema::{instance_schema, status_schema};
 pub use secret::SecretRef;
 pub use status::{
     ConfigErrorInfo, ConfigState, ConfigStatus, STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status,
-    WorkerInfo,
+    SyncStatus, TaskSourceStatus, WorkerInfo,
 };

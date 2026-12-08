@@ -33,6 +33,11 @@ anything yet. What works:
 - `recupero worker` loads `instance.json`, reloads it when it changes (file
   events plus periodic polling), keeps the last valid configuration and
   reports its state in `status.json`. Its only port serves `GET /healthz`.
+- It reads to-dos (`VTODO`) from CalDAV task lists: a configured list, or
+  every list the account has (discovery). It reads them every
+  `sync.interval_seconds` (default 300) and right after a configuration
+  change, fetches only lists that changed, and reports the last read, the
+  number of to-dos and any error in `status.json`. It only reads so far.
 - `recupero schema instance` and `recupero schema status` print the JSON
   Schemas, which are also checked in under [`schema/`](schema/).
 - [`deploy/`](deploy/) holds an example configuration and an example Compose
@@ -57,15 +62,43 @@ test fails if they differ. After a deliberate change, regenerate them:
 UPDATE_SCHEMA=1 cargo test -p recupero-config --test schema
 ```
 
-For CalDAV work there is a local mock calendar server: Baïkal with SQLite,
-preconfigured with a test account and sample to-dos. It is a development and
-test tool only and not part of the Recupero image. See
-[`dev/baikal/`](dev/baikal/README.md).
+For CalDAV work, use the
+[sandbox](https://github.com/recupero-app/sandbox): mock servers with test
+data (Baïkal with a test account and sample to-dos), for development and
+tests only. Clone it next to this repository and start it (Docker Engine 25
+or later):
 
 ```sh
-docker compose -f dev/baikal/compose.yaml up -d --wait
-sh dev/baikal/check.sh
+git clone https://github.com/recupero-app/sandbox.git
+cd sandbox
+docker compose up -d --wait
 ```
+
+CalDAV is then at `http://127.0.0.1:8800/dav.php/`, with the test account
+described in the sandbox's README. The integration tests run against it;
+plain `cargo test` does not need it. They take the test account from
+environment variables and stop with an error if one is missing; in CI the
+sandbox action provides them:
+
+| Variable | Meaning |
+| --- | --- |
+| `RECUPERO_SANDBOX_USER` | User name of the sandbox's test account (required) |
+| `RECUPERO_SANDBOX_PASSWORD` | Its password (required) |
+| `RECUPERO_SANDBOX_URL` | CalDAV URL (default `http://127.0.0.1:8800/dav.php/`) |
+| `RECUPERO_SANDBOX_SEED_DATE` | The sandbox's seed date; if set, exact dates are checked too |
+
+The sandbox ships the account as `sandbox.env`; source it from the sandbox
+clone (here next to this repository):
+
+```sh
+set -a; . ../sandbox/sandbox.env; set +a
+cargo test -p recupero-caldav --features sandbox-tests --test sandbox
+cargo test -p recupero --features sandbox-tests -- sync::
+```
+
+To check the exact dates, start the sandbox with
+`SANDBOX_SEED_DATE=2027-01-04` and set `RECUPERO_SANDBOX_SEED_DATE` to the
+same day.
 
 ## Contributing and support
 

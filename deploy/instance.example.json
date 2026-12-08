@@ -16,5 +16,6 @@
   "calendars": [
     { "id": "main", "account": "home", "collection": "/calendars/alex/personal/", "role": "target" },
     { "id": "work", "account": "home", "collection": "/calendars/alex/work/", "role": "busy" }
-  ]
+  ],
+  "sync": { "interval_seconds": 300 }
 }
