@@ -14,6 +14,7 @@ use recupero_caldav::{Agent, Client, Event, agent};
 use recupero_config::{Account, Calendar, CalendarStatus, Instance};
 
 use crate::health::Heartbeat;
+use crate::sync::object_label;
 use crate::worker::now;
 
 /// Fetched beyond the planning range, so that a range that moves on by a
@@ -184,8 +185,9 @@ fn read(
     let read = client.events(path, from, end).map_err(|e| e.to_string())?;
     for (href, error) in &read.skipped {
         eprintln!(
-            "warning: calendar \"{}\": skipped {href}: {error}",
-            known.config.id
+            "warning: calendar \"{}\": skipped {}: {error}",
+            known.config.id,
+            object_label(href)
         );
     }
     known.unexpanded = read.events.iter().filter(|e| e.recurring).count();

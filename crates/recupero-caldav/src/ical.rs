@@ -8,7 +8,9 @@ use jiff::{SignedDuration, civil};
 use crate::event::{Event, EventStatus};
 use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 
-/// Why a calendar object could not be read as a task or event.
+/// Why a calendar object could not be read as a task or event. The
+/// message names the property or line number and the kind of problem,
+/// never content of the object, so it can go into logs and `status.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError(String);
 
@@ -132,7 +134,7 @@ fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
             .map(|p| date_value(p).map_err(|e| error(format!("{name}: {e}"))))
             .transpose()
     };
-    let start = at("DTSTART")?.ok_or_else(|| error(format!("VEVENT {uid} without DTSTART")))?;
+    let start = at("DTSTART")?.ok_or_else(|| error("VEVENT without DTSTART"))?;
     let end = at("DTEND")?;
     let status = match first("STATUS").map(|p| p.value.trim().to_ascii_uppercase()) {
         Some(s) if s == "TENTATIVE" => EventStatus::Tentative,
@@ -184,11 +186,12 @@ fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseErr
     let mut stack: Vec<String> = Vec::new();
     let mut found = Vec::new();
     let mut current: Option<Vec<Property>> = None;
-    for line in unfold(ics) {
+    for (number, line) in unfold(ics).iter().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let property = content_line(&line)?;
+        let property =
+            content_line(line).map_err(|e| error(format!("line {}: {e}", number + 1)))?;
         match property.name.as_str() {
             "BEGIN" => {
                 let name = property.value.trim().to_ascii_uppercase();
@@ -200,7 +203,7 @@ fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseErr
             "END" => {
                 let name = property.value.trim().to_ascii_uppercase();
                 if stack.pop().as_deref() != Some(name.as_str()) {
-                    return Err(error(format!("unbalanced END:{name}")));
+                    return Err(error("unbalanced BEGIN/END"));
                 }
                 if name == component
                     && stack.last().is_some_and(|c| c == "VCALENDAR")
@@ -291,13 +294,13 @@ fn content_line(line: &str) -> Result<Property, ParseError> {
             _ => {}
         }
     }
-    let colon = colon.ok_or_else(|| error(format!("line without ':': {line:.40}")))?;
+    let colon = colon.ok_or_else(|| error("no ':' after the property name"))?;
     let (head, raw_value) = (&line[..colon], &line[colon + 1..]);
 
     let mut parts = split_unquoted(head, ';').into_iter();
     let name = parts.next().unwrap_or_default().trim().to_ascii_uppercase();
     if name.is_empty() {
-        return Err(error(format!("line without a name: {line:.40}")));
+        return Err(error("no property name"));
     }
     let params = parts
         .filter_map(|p| {
@@ -373,7 +376,7 @@ fn date_value(property: &Property) -> Result<DateValue, String> {
     };
     let (date, time) = local
         .split_once(['T', 't'])
-        .ok_or_else(|| format!("not a date-time: {value:?}"))?;
+        .ok_or_else(|| "not a date-time".to_owned())?;
     let datetime = parse_date(date)?.to_datetime(parse_time(time)?);
     let tz = if utc {
         Some(TimeZone::UTC)
@@ -386,7 +389,7 @@ fn date_value(property: &Property) -> Result<DateValue, String> {
         Some(tz) => tz
             .to_timestamp(datetime)
             .map(DateValue::Instant)
-            .map_err(|e| e.to_string()),
+            .map_err(|_| "time zone conversion failed".to_owned()),
         // Without a TZID, or with one that is not an IANA name (for
         // example a custom VTIMEZONE), the best reading is local time.
         None => Ok(DateValue::Floating(datetime)),
@@ -412,31 +415,31 @@ fn time_zone(tzid: &str) -> Option<TimeZone> {
 
 fn digits(s: &str, what: &str) -> Result<i16, String> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("invalid {what}: {s:?}"));
+        return Err(format!("invalid {what}"));
     }
-    s.parse().map_err(|_| format!("invalid {what}: {s:?}"))
+    s.parse().map_err(|_| format!("invalid {what}"))
 }
 
 fn parse_date(s: &str) -> Result<civil::Date, String> {
     if s.len() != 8 || !s.is_ascii() {
-        return Err(format!("invalid date: {s:?}"));
+        return Err("invalid date".to_owned());
     }
     let year = digits(&s[0..4], "year")?;
-    let month = i8::try_from(digits(&s[4..6], "month")?).map_err(|e| e.to_string())?;
-    let day = i8::try_from(digits(&s[6..8], "day")?).map_err(|e| e.to_string())?;
-    civil::Date::new(year, month, day).map_err(|e| format!("invalid date {s:?}: {e}"))
+    let month = i8::try_from(digits(&s[4..6], "month")?).map_err(|_| "invalid date".to_owned())?;
+    let day = i8::try_from(digits(&s[6..8], "day")?).map_err(|_| "invalid date".to_owned())?;
+    civil::Date::new(year, month, day).map_err(|_| "invalid date".to_owned())
 }
 
 fn parse_time(s: &str) -> Result<civil::Time, String> {
     if s.len() != 6 || !s.is_ascii() {
-        return Err(format!("invalid time: {s:?}"));
+        return Err("invalid time".to_owned());
     }
     let part = |range: std::ops::Range<usize>| -> Result<i8, String> {
-        i8::try_from(digits(&s[range], "time")?).map_err(|e| e.to_string())
+        i8::try_from(digits(&s[range], "time")?).map_err(|_| "invalid time".to_owned())
     };
     // A leap second (60) is read as 59.
     civil::Time::new(part(0..2)?, part(2..4)?, part(4..6)?.min(59), 0)
-        .map_err(|e| format!("invalid time {s:?}: {e}"))
+        .map_err(|_| "invalid time".to_owned())
 }
 
 /// Parses an iCalendar duration (RFC 5545, 3.3.6) such as `PT2H`, `P1D`,
@@ -576,6 +579,28 @@ mod tests {
         );
         let t = task(&wrap("UID:a\r\nX-ESTIMATED-DURATION:-PT1H"));
         assert_eq!(t.estimate, None);
+    }
+
+    #[test]
+    fn errors_never_contain_content() {
+        let secret = "Arzttermin Dr. Example";
+        let cases = [
+            wrap(&format!("UID:a\r\nDUE:{secret}")),
+            wrap(&format!(
+                "UID:a\r\nDTSTART;TZID=Europe/Berlin:2027{secret}T090000"
+            )),
+            wrap(&format!("UID:a\r\n{secret}")),
+            wrap(&format!("UID:a\r\n;{secret}:x")),
+            format!("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:a\r\nEND:{secret}\r\n"),
+        ];
+        for ics in cases {
+            let error = parse_task("/x", None, &ics).unwrap_err().to_string();
+            assert!(!error.contains("Arzt"), "{error}");
+        }
+        let error = parse_task("/x", None, &wrap("UID:a\r\nDUE:soon")).unwrap_err();
+        assert_eq!(error.to_string(), "DUE: not a date-time");
+        let error = parse_task("/x", None, &wrap("UID:a\r\nno colon")).unwrap_err();
+        assert_eq!(error.to_string(), "line 5: no ':' after the property name");
     }
 
     #[test]

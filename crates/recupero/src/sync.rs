@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use recupero_caldav::{Agent, Client, Task, agent};
-use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus};
+use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus, content_hash};
 
 use crate::health::Heartbeat;
 use crate::worker::now;
@@ -149,7 +149,7 @@ impl Syncer {
             .iter()
             .map(|(id, s)| TaskSourceStatus {
                 id: id.clone(),
-                collections: s.lists.keys().cloned().collect(),
+                list_count: u32::try_from(s.lists.len()).unwrap_or(u32::MAX),
                 task_count: count(s.tasks()),
                 open_task_count: count(s.tasks().filter(|t| t.is_open())),
                 skipped_count: s.lists.values().map(|l| l.skipped).sum(),
@@ -180,6 +180,24 @@ impl Syncer {
             sources,
         }
     }
+}
+
+/// Names a calendar object in the log without its path or UID, which may
+/// hold a user name or an e-mail address: the first 8 hex digits of the
+/// SHA-256 of its path, stable across reads, plus the first 4 characters
+/// of its file name as a hint for finding it, for example
+/// `object 3f9a1c2e ("recu…")`.
+pub(crate) fn object_label(href: &str) -> String {
+    let hash = content_hash(href.as_bytes());
+    let hash = hash.strip_prefix("sha256:").unwrap_or(&hash);
+    let name = href
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let hint: String = name.chars().take(4).collect();
+    let more = if name.chars().count() > 4 { "…" } else { "" };
+    format!("object {} (\"{hint}{more}\")", &hash[..8])
 }
 
 fn count<'a>(tasks: impl Iterator<Item = &'a Task>) -> u32 {
@@ -258,8 +276,9 @@ fn read(
         let read = client.tasks(&collection.href).map_err(|e| e.to_string())?;
         for (href, error) in &read.skipped {
             eprintln!(
-                "warning: task source \"{}\": skipped {href}: {error}",
-                config.id
+                "warning: task source \"{}\": skipped {}: {error}",
+                config.id,
+                object_label(href)
             );
         }
         lists.insert(
@@ -333,6 +352,25 @@ mod tests {
     }
 
     #[test]
+    fn objects_are_labelled_without_path_or_uid() {
+        let href = "/dav.php/calendars/alex/tasks/alex@example.org-0042.ics";
+        let label = object_label(href);
+        assert_eq!(label, object_label(href), "stable");
+        assert!(label.starts_with("object "), "{label}");
+        assert!(label.ends_with("(\"alex…\")"), "{label}");
+        assert!(
+            !label.contains("example") && !label.contains("calendars"),
+            "{label}"
+        );
+        assert_ne!(
+            label,
+            object_label("/dav.php/calendars/alex/tasks/alex@other.ics")
+        );
+        assert!(object_label("/x/ab.ics").ends_with(" (\"ab.i…\")"));
+        assert!(object_label("/x/abc").ends_with("(\"abc\")"));
+    }
+
+    #[test]
     fn removed_sources_disappear_from_the_status() {
         let dir = tempfile::tempdir().unwrap();
         let mut syncer = Syncer::new(dir.path());
@@ -377,10 +415,7 @@ mod tests {
         let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
         assert_eq!(status.error, None, "{status:?}");
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
-        assert_eq!(
-            status.sources[0].collections,
-            ["/dav.php/calendars/alex/tasks/"]
-        );
+        assert_eq!(status.sources[0].list_count, 1);
 
         // A second read with an unchanged change token keeps the to-dos.
         let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
