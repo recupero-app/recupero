@@ -11,7 +11,7 @@ mod ical;
 mod task;
 mod xml;
 
-pub use client::{Client, Collection, Error, Events, Tasks, agent};
+pub use client::{CalendarObject, Client, Collection, Error, Events, Tasks, agent};
 pub use event::{Event, EventStatus};
 pub use ical::{ParseError, parse_duration, parse_events, parse_task};
 pub use task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};

@@ -3,36 +3,18 @@
 //! in `fixtures/` are copies of the seed; like the seed script, the test
 //! fills in the `{{DAY±n}}` placeholders relative to a seed date.
 
+mod common;
+
 use jiff::{SignedDuration, Timestamp, civil};
 use recupero_caldav::{DateValue, Estimate, EstimateSource, Task, TaskStatus, parse_task};
 
 const SEED_DATE: civil::Date = civil::date(2027, 1, 4);
 
-/// Replaces `{{DAY+n}}` with the date `n` days after [`SEED_DATE`] as
-/// `YYYYMMDD`, as the sandbox's seed script does.
-fn expand(template: &str) -> String {
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some(start) = rest.find("{{DAY") {
-        out.push_str(&rest[..start]);
-        let end = rest[start..].find("}}").unwrap() + start;
-        let offset: i32 = rest[start + 5..end].parse().unwrap();
-        let day = SEED_DATE
-            .checked_add(jiff::Span::new().days(offset))
-            .unwrap();
-        out.push_str(&day.strftime("%Y%m%d").to_string());
-        rest = &rest[end + 2..];
-    }
-    out.push_str(rest);
-    // The seed stores CRLF, as iCalendar requires.
-    out.replace("\r\n", "\n").replace('\n', "\r\n")
-}
-
 fn load(name: &str, template: &str) -> Task {
     parse_task(
         &format!("/dav.php/calendars/alex/tasks/{name}"),
         None,
-        &expand(template),
+        &common::expand(template, SEED_DATE),
     )
     .unwrap()
     .unwrap()
@@ -147,4 +129,49 @@ fn maps_every_field() {
     assert_eq!(t[6].priority, Some(6));
     assert_eq!(t[6].estimate, estimate(20, EstimatedDuration));
     assert!(t[6].is_open());
+}
+
+#[test]
+fn every_fixture_holds_one_vtodo() {
+    let fixtures = common::fixtures();
+    assert_eq!(fixtures.len(), 7);
+    for (name, template) in &fixtures {
+        let todos = common::vtodo_properties(&common::expand(template, SEED_DATE));
+        assert_eq!(todos.len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn comparison_ignores_form_and_reports_meaning() {
+    let ics = |body: &str| {
+        format!("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n{body}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+    };
+    let original = common::vtodo_properties(&ics(
+        "UID:a\r\nSUMMARY:Write report\r\nDUE;VALUE=DATE-TIME;TZID=UTC:20270107T170000",
+    ));
+
+    // Folding, line ends, case of names, order of properties and
+    // parameters do not matter.
+    let same = common::vtodo_properties(
+        &ics("due;tzid=UTC;value=DATE-TIME:20270107T170000\r\nSUMMARY:Write\r\n  report\r\nUID:a")
+            .replace("\r\n", "\n"),
+    );
+    assert_eq!(common::diff(&original, &same), "");
+
+    // A changed value, a removed task and an added task do.
+    let mut changed = common::vtodo_properties(&ics(
+        "UID:a\r\nSUMMARY:Write report\r\nDUE;VALUE=DATE-TIME;TZID=UTC:20270108T170000",
+    ));
+    changed.extend(common::vtodo_properties(&ics("UID:b")));
+    let diff = common::diff(&original, &changed);
+    assert!(
+        diff.contains("- fixture: DUE;TZID=UTC;VALUE=DATE-TIME:20270107T170000"),
+        "{diff}"
+    );
+    assert!(
+        diff.contains("+ sandbox: DUE;TZID=UTC;VALUE=DATE-TIME:20270108T170000"),
+        "{diff}"
+    );
+    assert!(diff.contains("UID b: only in the sandbox"), "{diff}");
+    assert!(common::diff(&changed, &original).contains("UID b: only in the fixtures"));
 }

@@ -14,8 +14,11 @@
 //! `RECUPERO_SANDBOX_SCENARIO` names the sandbox's scenario: the task tests
 //! need `default` (or the variable unset), the event tests `full-week`;
 //! the others return early. If `RECUPERO_SANDBOX_SEED_DATE` is set to the
-//! sandbox's seed date (`YYYY-MM-DD`), the task dates are checked too; the
-//! event tests need it and default to 2027-03-28.
+//! sandbox's seed date (`YYYY-MM-DD`), the task dates are checked too;
+//! `fixtures_match_the_sandbox` needs it. The event tests default to
+//! 2027-03-28.
+
+mod common;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span, Timestamp, civil};
@@ -190,6 +193,44 @@ fn refuses_an_event_calendar_without_tasks() {
     assert!(!personal.supports_vtodo);
     assert!(personal.supports_vevent);
     assert!(client.collection("/dav.php/calendars/alex/nope/").is_err());
+}
+
+/// The copies in `fixtures/` must mean the same as the sandbox's default
+/// scenario, so that the unit tests keep testing what the sandbox serves.
+/// Catches a changed scenario, at the latest when Dependabot raises the
+/// sandbox pin.
+#[test]
+fn fixtures_match_the_sandbox() {
+    if !default_scenario() {
+        return;
+    }
+    let seed_date = seed_date().expect(
+        "RECUPERO_SANDBOX_SEED_DATE is not set; set it to the seed date the sandbox was started with",
+    );
+    let agent = agent();
+    let client = client(&agent, &url());
+
+    let mut sandbox = std::collections::BTreeMap::new();
+    for object in client
+        .vtodo_objects(&format!("/dav.php/calendars/{}/tasks/", user()))
+        .unwrap()
+    {
+        sandbox.extend(common::vtodo_properties(&object.data));
+    }
+    let mut fixtures = std::collections::BTreeMap::new();
+    for (_, template) in common::fixtures() {
+        fixtures.extend(common::vtodo_properties(&common::expand(
+            &template, seed_date,
+        )));
+    }
+
+    let diff = common::diff(&fixtures, &sandbox);
+    assert!(
+        diff.is_empty(),
+        "crates/recupero-caldav/tests/fixtures/ no longer match the sandbox's default scenario \
+         (seed date {seed_date}). Copy the changed files from the sandbox's \
+         scenarios/default/tasks/ and adjust the unit tests:\n{diff}"
+    );
 }
 
 /// Day `n` of the `full-week` scenario.
