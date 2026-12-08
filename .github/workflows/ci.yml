@@ -87,7 +87,7 @@ jobs:
 
       - name: Start sandbox
         id: sandbox
-        uses: recupero-app/sandbox@f57e288e5ddf40044a68a56b56f5d0dfe4d972c2  # v0.2.0
+        uses: recupero-app/sandbox@d67aff2613f5a588182385843ce74e8dd3a1ef6d  # v0.3.0
         with:
           seed-date: ${{ env.SEED_DATE }}
 

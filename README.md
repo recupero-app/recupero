@@ -87,8 +87,11 @@ sandbox action provides them:
 | `RECUPERO_SANDBOX_URL` | CalDAV URL (default `http://127.0.0.1:8800/dav.php/`) |
 | `RECUPERO_SANDBOX_SEED_DATE` | The sandbox's seed date; if set, exact dates are checked too |
 
+The sandbox ships the account as `sandbox.env`; source it from the sandbox
+clone (here next to this repository):
+
 ```sh
-export RECUPERO_SANDBOX_USER=alex RECUPERO_SANDBOX_PASSWORD=recupero-dev
+set -a; . ../sandbox/sandbox.env; set +a
 cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 cargo test -p recupero --features sandbox-tests -- sync::
 ```
