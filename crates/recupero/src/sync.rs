@@ -1,0 +1,356 @@
+//! Reads the task sources of the active configuration.
+//!
+//! Each read asks the server for every task list's change token first and
+//! fetches the to-dos only of lists that changed, so an unchanged list costs
+//! one small request. A failing source keeps its last known to-dos and is
+//! tried again at the next interval; it never stops the worker.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use recupero_caldav::{Agent, Client, Task, agent};
+use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus};
+
+use crate::health::Heartbeat;
+use crate::worker::now;
+
+/// The to-dos of one task list, as of its change token.
+struct List {
+    token: Option<String>,
+    tasks: Vec<Task>,
+    skipped: u32,
+}
+
+/// What is known about one task source.
+struct Source {
+    /// The configuration this state was built for. A changed source or
+    /// account starts over.
+    account: Account,
+    config: TaskSource,
+    /// Task lists by path.
+    lists: BTreeMap<String, List>,
+    last_success_at: Option<String>,
+    error: Option<String>,
+}
+
+impl Source {
+    fn tasks(&self) -> impl Iterator<Item = &Task> {
+        self.lists.values().flat_map(|l| &l.tasks)
+    }
+}
+
+pub struct Syncer {
+    agent: Agent,
+    secrets_dir: PathBuf,
+    sources: BTreeMap<String, Source>,
+    /// Configuration generation of the last read.
+    generation: Option<u64>,
+    next_at: Option<Instant>,
+    last_success_at: Option<String>,
+}
+
+impl Syncer {
+    pub fn new(secrets_dir: &Path) -> Self {
+        Self {
+            agent: agent(),
+            secrets_dir: secrets_dir.to_owned(),
+            sources: BTreeMap::new(),
+            generation: None,
+            next_at: None,
+            last_success_at: None,
+        }
+    }
+
+    /// Whether a read is due: the configuration changed, or the interval
+    /// passed.
+    pub fn is_due(&self, generation: u64) -> bool {
+        self.generation != Some(generation) || self.next_at.is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// How long the loop may sleep before the next read, at most `limit`.
+    pub fn wait(&self, limit: Duration) -> Duration {
+        self.next_at.map_or(limit, |t| {
+            t.saturating_duration_since(Instant::now()).min(limit)
+        })
+    }
+
+    /// Reads all task sources of `instance` and reports the result.
+    pub fn run(
+        &mut self,
+        instance: &Instance,
+        generation: u64,
+        heartbeat: &Heartbeat,
+    ) -> SyncStatus {
+        self.generation = Some(generation);
+        self.sources
+            .retain(|id, _| instance.task_sources.iter().any(|s| s.id.as_str() == id));
+
+        for config in &instance.task_sources {
+            let Some(account) = instance.accounts.iter().find(|a| a.id() == &config.account) else {
+                continue; // validation guarantees the account exists
+            };
+            let source = self
+                .sources
+                .entry(config.id.as_str().to_owned())
+                .or_insert_with(|| Source {
+                    account: account.clone(),
+                    config: config.clone(),
+                    lists: BTreeMap::new(),
+                    last_success_at: None,
+                    error: None,
+                });
+            if &source.account != account || &source.config != config {
+                *source = Source {
+                    account: account.clone(),
+                    config: config.clone(),
+                    lists: BTreeMap::new(),
+                    last_success_at: None,
+                    error: None,
+                };
+            }
+
+            let before = (source.tasks().count(), source.error.clone());
+            match read(
+                &self.agent,
+                &self.secrets_dir,
+                account,
+                config,
+                &source.lists,
+            ) {
+                Ok(lists) => {
+                    source.lists = lists;
+                    source.last_success_at = Some(now());
+                    source.error = None;
+                }
+                Err(error) => source.error = Some(error),
+            }
+            log_change(config, source, &before);
+            heartbeat.beat();
+        }
+
+        let interval = Duration::from_secs(u64::from(instance.sync.interval_seconds));
+        self.next_at = Some(Instant::now() + interval);
+        self.status()
+    }
+
+    fn status(&mut self) -> SyncStatus {
+        let sources: Vec<TaskSourceStatus> = self
+            .sources
+            .iter()
+            .map(|(id, s)| TaskSourceStatus {
+                id: id.clone(),
+                collections: s.lists.keys().cloned().collect(),
+                task_count: count(s.tasks()),
+                open_task_count: count(s.tasks().filter(|t| t.is_open())),
+                skipped_count: s.lists.values().map(|l| l.skipped).sum(),
+                last_success_at: s.last_success_at.clone(),
+                error: s.error.clone(),
+            })
+            .collect();
+        let failed: Vec<&TaskSourceStatus> = sources.iter().filter(|s| s.error.is_some()).collect();
+        let error = match failed.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "task source \"{}\": {}",
+                one.id,
+                one.error.as_deref().unwrap_or_default()
+            )),
+            many => Some(format!("{} task sources failed", many.len())),
+        };
+        let last_sync_at = now();
+        if error.is_none() {
+            self.last_success_at = Some(last_sync_at.clone());
+        }
+        SyncStatus {
+            last_sync_at,
+            last_success_at: self.last_success_at.clone(),
+            task_count: sources.iter().map(|s| s.task_count).sum(),
+            open_task_count: sources.iter().map(|s| s.open_task_count).sum(),
+            error,
+            sources,
+        }
+    }
+}
+
+fn count<'a>(tasks: impl Iterator<Item = &'a Task>) -> u32 {
+    u32::try_from(tasks.count()).unwrap_or(u32::MAX)
+}
+
+/// Logs only what changed, so a quiet worker writes no log lines.
+fn log_change(config: &TaskSource, source: &Source, before: &(usize, Option<String>)) {
+    let id = &config.id;
+    if source.error != before.1 {
+        match &source.error {
+            Some(error) => eprintln!("warning: task source \"{id}\": {error}"),
+            None => eprintln!("task source \"{id}\" readable again"),
+        }
+    }
+    let total = source.tasks().count();
+    if source.error.is_none() && (total != before.0 || source.last_success_at.is_none()) {
+        let open = source.tasks().filter(|t| t.is_open()).count();
+        eprintln!(
+            "task source \"{id}\": {total} to-dos ({open} open) in {} list(s)",
+            source.lists.len()
+        );
+    }
+}
+
+/// Reads one task source. Lists whose change token is unchanged are taken
+/// from `known` without fetching their to-dos again.
+fn read(
+    agent: &Agent,
+    secrets_dir: &Path,
+    account: &Account,
+    config: &TaskSource,
+    known: &BTreeMap<String, List>,
+) -> Result<BTreeMap<String, List>, String> {
+    let Account::Caldav {
+        url,
+        username,
+        password,
+        ..
+    } = account;
+    let password = password
+        .resolve(secrets_dir)
+        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
+    let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
+
+    let collections = if let Some(path) = &config.collection {
+        let collection = client.collection(path).map_err(|e| e.to_string())?;
+        if !collection.supports_vtodo {
+            return Err(format!("{path} cannot hold to-dos"));
+        }
+        vec![collection]
+    } else {
+        let lists = client.task_lists().map_err(|e| e.to_string())?;
+        if lists.is_empty() {
+            return Err("the account has no task lists".to_owned());
+        }
+        lists
+    };
+
+    let mut lists = BTreeMap::new();
+    for collection in collections {
+        if let Some(list) = known.get(&collection.href)
+            && list.token.is_some()
+            && list.token == collection.change_token
+        {
+            lists.insert(
+                collection.href,
+                List {
+                    token: list.token.clone(),
+                    tasks: list.tasks.clone(),
+                    skipped: list.skipped,
+                },
+            );
+            continue;
+        }
+        let read = client.tasks(&collection.href).map_err(|e| e.to_string())?;
+        for (href, error) in &read.skipped {
+            eprintln!(
+                "warning: task source \"{}\": skipped {href}: {error}",
+                config.id
+            );
+        }
+        lists.insert(
+            collection.href,
+            List {
+                token: collection.change_token,
+                skipped: u32::try_from(read.skipped.len()).unwrap_or(u32::MAX),
+                tasks: read.tasks,
+            },
+        );
+    }
+    Ok(lists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recupero_config::parse;
+
+    fn instance(url: &str, secret: &str) -> Instance {
+        parse(
+            format!(
+                r#"{{"schema_version": 1, "timezone": "UTC",
+                "accounts": [{{"id": "home", "type": "caldav", "url": "{url}",
+                    "username": "alex", "password": {{"secret_file": "{secret}"}}}}],
+                "task_sources": [{{"id": "todos", "account": "home"}}],
+                "sync": {{"interval_seconds": 60}}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failing_source_is_reported_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut syncer = Syncer::new(dir.path());
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        assert!(syncer.is_due(1));
+
+        let status = syncer.run(&instance("http://127.0.0.1:9/", "missing"), 1, &heartbeat);
+        assert_eq!(status.task_count, 0);
+        assert_eq!(status.last_success_at, None);
+        assert_eq!(status.sources.len(), 1);
+        let error = status.sources[0].error.as_deref().unwrap();
+        assert!(
+            error.contains("cannot read secret file \"missing\""),
+            "{error}"
+        );
+        assert!(status.error.unwrap().starts_with("task source \"todos\""));
+
+        // Not due again until the interval passed or the configuration
+        // changed.
+        assert!(!syncer.is_due(1));
+        assert!(syncer.is_due(2));
+        assert!(syncer.wait(Duration::from_secs(5)) <= Duration::from_secs(5));
+
+        // Nothing listens on port 9: a connection error, also not fatal.
+        std::fs::write(dir.path().join("pw"), "x\n").unwrap();
+        let status = syncer.run(&instance("http://127.0.0.1:9/", "pw"), 2, &heartbeat);
+        let error = status.sources[0].error.as_deref().unwrap();
+        assert!(error.contains("connection failed"), "{error}");
+    }
+
+    #[test]
+    fn removed_sources_disappear_from_the_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut syncer = Syncer::new(dir.path());
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        syncer.run(&instance("http://127.0.0.1:9/", "missing"), 1, &heartbeat);
+        let empty = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
+        let status = syncer.run(&empty, 2, &heartbeat);
+        assert_eq!(status.sources.len(), 0);
+        assert_eq!(status.error, None);
+        assert!(status.last_success_at.is_some());
+    }
+
+    /// Against a running sandbox; see crates/recupero-caldav/tests/sandbox.rs.
+    #[cfg(feature = "sandbox-tests")]
+    #[test]
+    fn reads_the_sandbox() {
+        let url = std::env::var("RECUPERO_SANDBOX_URL")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| "http://127.0.0.1:8800/dav.php/".to_owned());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pw"), "recupero-dev\n").unwrap();
+        let mut syncer = Syncer::new(dir.path());
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+
+        let status = syncer.run(&instance(&url, "pw"), 1, &heartbeat);
+        assert_eq!(status.error, None, "{status:?}");
+        assert_eq!((status.task_count, status.open_task_count), (7, 6));
+        assert_eq!(
+            status.sources[0].collections,
+            ["/dav.php/calendars/alex/tasks/"]
+        );
+
+        // A second read with an unchanged change token keeps the to-dos.
+        let status = syncer.run(&instance(&url, "pw"), 1, &heartbeat);
+        assert_eq!((status.task_count, status.open_task_count), (7, 6));
+    }
+}

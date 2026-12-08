@@ -16,6 +16,9 @@ pub struct Status {
     pub updated_at: String,
     pub worker: WorkerInfo,
     pub config: ConfigStatus,
+    /// Result of reading the task sources. Missing until the first read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -60,4 +63,41 @@ pub struct ConfigErrorInfo {
     pub message: String,
     /// JSON Pointer to the offending value, if known.
     pub path: Option<String>,
+}
+
+/// Result of the last read of all task sources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncStatus {
+    /// When the last read finished (RFC 3339, UTC).
+    pub last_sync_at: String,
+    /// When the last read without any error finished (RFC 3339, UTC).
+    pub last_success_at: Option<String>,
+    /// To-dos known from all sources, completed ones included.
+    pub task_count: u32,
+    /// Of those, the ones that still need doing.
+    pub open_task_count: u32,
+    /// What went wrong in the last read, if anything. Details are in
+    /// `sources`.
+    pub error: Option<String>,
+    pub sources: Vec<TaskSourceStatus>,
+}
+
+/// Result of the last read of one task source. If the read failed, the
+/// counts are those of the last successful read; a changed source or
+/// account starts again from zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSourceStatus {
+    /// Id of the task source in `instance.json`.
+    pub id: String,
+    /// Paths of the task lists read for this source.
+    pub collections: Vec<String>,
+    pub task_count: u32,
+    pub open_task_count: u32,
+    /// Calendar objects that could not be read as to-dos.
+    pub skipped_count: u32,
+    /// When this source was last read without error (RFC 3339, UTC).
+    pub last_success_at: Option<String>,
+    pub error: Option<String>,
 }

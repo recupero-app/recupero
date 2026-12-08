@@ -2,7 +2,8 @@
 //!
 //! Scheduling is not implemented yet. The worker loads `instance.json`,
 //! reloads it when it changes, keeps the last valid configuration if a new
-//! one is rejected and writes `status.json`.
+//! one is rejected, reads the task sources periodically and after every
+//! change, and writes `status.json`.
 
 use std::fs;
 use std::io;
@@ -14,11 +15,12 @@ use std::time::{Duration, Instant};
 use notify::{RecursiveMode, Watcher};
 use recupero_config::{
     Changes, ConfigDiff, ConfigErrorInfo, ConfigState, ConfigStatus, INSTANCE_FILE_NAME, Instance,
-    STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, WorkerInfo, content_hash, diff, parse,
-    write_atomic,
+    STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, SyncStatus, WorkerInfo, content_hash, diff,
+    parse, write_atomic,
 };
 
 use crate::health::{self, Heartbeat};
+use crate::sync::Syncer;
 
 /// How long the directory must be quiet before a change is acted on.
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -84,10 +86,26 @@ pub fn run(options: &Options) -> Result<(), String> {
         &options.secrets_dir,
     );
     loader.check();
+    let mut syncer = Syncer::new(&options.secrets_dir);
 
     loop {
         heartbeat.beat();
-        match rx.recv_timeout(options.poll_interval) {
+        // Read the task sources when due. A failed read is recorded in the
+        // status and tried again at the next interval.
+        if let Some(active) = &loader.active
+            && syncer.is_due(loader.generation)
+        {
+            let status = syncer.run(&active.instance, loader.generation, &heartbeat);
+            loader.sync = Some(status);
+            loader.write_status();
+        }
+
+        let wait = if loader.active.is_some() {
+            syncer.wait(options.poll_interval)
+        } else {
+            options.poll_interval
+        };
+        match rx.recv_timeout(wait) {
             Ok(Message::Changed) => {
                 if !settle(&rx) {
                     break;
@@ -151,7 +169,11 @@ struct Loader {
     started_at: String,
     seen: Option<Seen>,
     active: Option<Active>,
+    /// Counts activations, so that the task sources are read again after
+    /// every change.
+    generation: u64,
     last_error: Option<ConfigErrorInfo>,
+    sync: Option<SyncStatus>,
 }
 
 impl Loader {
@@ -163,7 +185,9 @@ impl Loader {
             started_at: now(),
             seen: None,
             active: None,
+            generation: 0,
             last_error: None,
+            sync: None,
         }
     }
 
@@ -216,6 +240,7 @@ impl Loader {
             hash,
             loaded_at: now(),
         });
+        self.generation += 1;
         self.last_error = None;
     }
 
@@ -254,6 +279,7 @@ impl Loader {
                 loaded_at: self.active.as_ref().map(|a| a.loaded_at.clone()),
                 last_error: self.last_error.clone(),
             },
+            sync: self.sync.clone(),
         }
     }
 
@@ -270,7 +296,7 @@ impl Loader {
     }
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     jiff::Timestamp::now()
         .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
@@ -291,6 +317,9 @@ fn describe(changes: &ConfigDiff) -> String {
     let mut out = Vec::new();
     if changes.timezone_changed {
         out.push("time zone set".to_owned());
+    }
+    if changes.sync_changed {
+        out.push("sync settings set".to_owned());
     }
     list(&mut out, "accounts", &changes.accounts);
     list(&mut out, "task sources", &changes.task_sources);

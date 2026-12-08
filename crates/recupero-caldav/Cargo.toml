@@ -1,0 +1,29 @@
+[package]
+name = "recupero-caldav"
+description = "Minimal CalDAV client that reads tasks (VTODO) for the Recupero worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Builds the integration tests against a running sandbox
+# (github.com/recupero-app/sandbox). Plain `cargo test` does not need it.
+sandbox-tests = []
+
+[dependencies]
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
+quick-xml = "0.42.0"
+# ring instead of aws-lc-rs: no CMake or Go in the build, and it
+# cross-compiles to all image platforms with clang.
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[[test]]
+name = "sandbox"
+required-features = ["sandbox-tests"]

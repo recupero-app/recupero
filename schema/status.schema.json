@@ -12,6 +12,17 @@
       "format": "uint32",
       "minimum": 0
     },
+    "sync": {
+      "description": "Result of reading the task sources. Missing until the first read.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SyncStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "updated_at": {
       "description": "When this report was written (RFC 3339, UTC).",
       "type": "string"
@@ -113,6 +124,109 @@
       "additionalProperties": false,
       "required": [
         "state"
+      ]
+    },
+    "SyncStatus": {
+      "description": "Result of the last read of all task sources.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong in the last read, if anything. Details are in\n`sources`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_success_at": {
+          "description": "When the last read without any error finished (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_sync_at": {
+          "description": "When the last read finished (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "open_task_count": {
+          "description": "Of those, the ones that still need doing.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskSourceStatus"
+          }
+        },
+        "task_count": {
+          "description": "To-dos known from all sources, completed ones included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "last_sync_at",
+        "task_count",
+        "open_task_count",
+        "sources"
+      ]
+    },
+    "TaskSourceStatus": {
+      "description": "Result of the last read of one task source. If the read failed, the\ncounts are those of the last successful read; a changed source or\naccount starts again from zero.",
+      "type": "object",
+      "properties": {
+        "collections": {
+          "description": "Paths of the task lists read for this source.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Id of the task source in `instance.json`.",
+          "type": "string"
+        },
+        "last_success_at": {
+          "description": "When this source was last read without error (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open_task_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "skipped_count": {
+          "description": "Calendar objects that could not be read as to-dos.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "task_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "collections",
+        "task_count",
+        "open_task_count",
+        "skipped_count"
       ]
     },
     "WorkerInfo": {

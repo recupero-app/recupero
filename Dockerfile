@@ -4,7 +4,9 @@
 # platform, so no emulation is needed and every platform can be built from
 # the same Rust image.
 FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
-RUN apk add --no-cache musl-dev
+# clang and llvm-ar compile the C and assembly parts of ring (TLS) for every
+# target; one clang serves all of them.
+RUN apk add --no-cache musl-dev clang llvm
 WORKDIR /src
 ARG TARGETPLATFORM
 COPY rust-toolchain.toml ./
@@ -19,12 +21,15 @@ RUN case "$TARGETPLATFORM" in \
     && rustup target add "$target"
 COPY . .
 # Foreign targets link with the LLVM linker shipped with Rust against Rust's
-# bundled musl, which works because the binary is pure Rust.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+# bundled musl. Their few C parts (ring) are built with clang, which needs
+# no libc of the target. Parallel platform builds get a registry cache each,
+# as cargo's download lock lives outside it.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,target=/src/target \
     target="$(cat /target)" \
     && host="$(rustc -vV | sed -n 's/^host: //p')" \
-    && if [ "$target" = "$host" ]; then linker=cc; else linker=rust-lld; fi \
+    && if [ "$target" = "$host" ]; then linker=cc; else linker=rust-lld; \
+         t="$(echo "$target" | tr - _)"; export "CC_$t=clang" "AR_$t=llvm-ar"; fi \
     && cargo build --release --locked --bin recupero --target "$target" \
          --config "target.$target.linker='$linker'" \
     && install -D "target/$target/release/recupero" /out/recupero \

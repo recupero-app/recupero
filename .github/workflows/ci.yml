@@ -58,3 +58,47 @@ jobs:
         run: |
           docker run --rm recupero:ci --version
           docker run --rm recupero:ci schema instance | diff - schema/instance.schema.json
+
+  # Integration tests against the sandbox (mock CalDAV server with test
+  # data, github.com/recupero-app/sandbox). The action is pinned by SHA, so
+  # Dependabot keeps it current.
+  sandbox:
+    name: sandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SEED_DATE: "2027-01-04"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-sandbox-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-sandbox-${{ runner.os }}-
+
+      - name: Start sandbox
+        id: sandbox
+        uses: recupero-app/sandbox@SANDBOX_SHA_PENDING  # v0.2.0
+        with:
+          seed-date: ${{ env.SEED_DATE }}
+
+      - name: Run integration tests
+        env:
+          RECUPERO_SANDBOX_URL: ${{ steps.sandbox.outputs.caldav-url }}
+          RECUPERO_SANDBOX_SEED_DATE: ${{ env.SEED_DATE }}
+        run: |
+          cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
+          cargo test --locked -p recupero --features sandbox-tests -- sync::
+
+      - name: Stop sandbox
+        if: always()
+        run: docker compose -p recupero-sandbox down --volumes

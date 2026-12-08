@@ -32,6 +32,38 @@ pub struct Instance {
     /// Calendars to read busy times from or to write scheduled events to.
     #[serde(default)]
     pub calendars: Vec<Calendar>,
+    /// How the worker keeps in step with the servers.
+    #[serde(default)]
+    pub sync: SyncSettings,
+}
+
+/// Smallest allowed [`SyncSettings::interval_seconds`].
+pub const MIN_SYNC_INTERVAL: u32 = 30;
+/// Largest allowed [`SyncSettings::interval_seconds`] (one day).
+pub const MAX_SYNC_INTERVAL: u32 = 86_400;
+
+/// How the worker keeps in step with the servers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncSettings {
+    /// Seconds between two reads of the task sources. A changed
+    /// configuration is read at once. Lower values notice changes sooner
+    /// but cost more energy and server load.
+    #[serde(default = "default_sync_interval")]
+    #[schemars(range(min = 30, max = 86_400))]
+    pub interval_seconds: u32,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            interval_seconds: default_sync_interval(),
+        }
+    }
+}
+
+fn default_sync_interval() -> u32 {
+    300
 }
 
 /// Stable identifier of a list entry. The worker uses it to tell which
@@ -69,7 +101,8 @@ pub enum Account {
     /// A `CalDAV` server.
     Caldav {
         id: Id,
-        /// Base URL of the server (`http://` or `https://`).
+        /// Base URL of the server (`http://` or `https://`). Task lists
+        /// are discovered from here; `/.well-known/caldav` is tried too.
         url: String,
         username: String,
         password: SecretRef,
@@ -100,8 +133,11 @@ pub struct TaskSource {
     pub id: Id,
     /// Id of the account the task list lives on.
     pub account: Id,
-    /// Path of the collection on the server.
-    pub collection: String,
+    /// Path of the task list on the server, for example
+    /// `/dav.php/calendars/alex/tasks/`. If omitted, the worker reads every
+    /// task list it finds on the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
 }
 
 /// A calendar on an account.
@@ -225,7 +261,16 @@ impl Instance {
             let at = format!("/task_sources/{i}");
             check_id(&source.id, &mut ids, &at)?;
             check_reference(&source.account, &accounts, &at)?;
-            check_collection(&source.collection, &at)?;
+            if let Some(collection) = &source.collection {
+                check_collection(collection, &at)?;
+            }
+        }
+
+        if !(MIN_SYNC_INTERVAL..=MAX_SYNC_INTERVAL).contains(&self.sync.interval_seconds) {
+            return Err(ConfigError::at(
+                "/sync/interval_seconds",
+                format!("must be between {MIN_SYNC_INTERVAL} and {MAX_SYNC_INTERVAL}"),
+            ));
         }
 
         let mut ids = HashSet::new();

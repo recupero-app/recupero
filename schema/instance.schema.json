@@ -26,6 +26,13 @@
       "format": "uint32",
       "minimum": 1
     },
+    "sync": {
+      "description": "How the worker keeps in step with the servers.",
+      "$ref": "#/$defs/SyncSettings",
+      "default": {
+        "interval_seconds": 300
+      }
+    },
     "task_sources": {
       "description": "Task lists to read tasks from.",
       "type": "array",
@@ -63,7 +70,7 @@
               "const": "caldav"
             },
             "url": {
-              "description": "Base URL of the server (`http://` or `https://`).",
+              "description": "Base URL of the server (`http://` or `https://`). Task lists\nare discovered from here; `/.well-known/caldav` is tried too.",
               "type": "string"
             },
             "username": {
@@ -142,6 +149,21 @@
         "secret_file"
       ]
     },
+    "SyncSettings": {
+      "description": "How the worker keeps in step with the servers.",
+      "type": "object",
+      "properties": {
+        "interval_seconds": {
+          "description": "Seconds between two reads of the task sources. A changed\nconfiguration is read at once. Lower values notice changes sooner\nbut cost more energy and server load.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 30
+        }
+      },
+      "additionalProperties": false
+    },
     "TaskSource": {
       "description": "A task list on an account.",
       "type": "object",
@@ -151,8 +173,11 @@
           "$ref": "#/$defs/Id"
         },
         "collection": {
-          "description": "Path of the collection on the server.",
-          "type": "string"
+          "description": "Path of the task list on the server, for example\n`/dav.php/calendars/alex/tasks/`. If omitted, the worker reads every\ntask list it finds on the account.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "$ref": "#/$defs/Id"
@@ -161,8 +186,7 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "account",
-        "collection"
+        "account"
       ]
     }
   }
