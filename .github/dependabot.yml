@@ -35,3 +35,16 @@ updates:
       docker:
         patterns:
           - "*"
+
+  # Baïkal mock calendar (dev/test only): keeps tag and digest current.
+  - package-ecosystem: docker-compose
+    directory: /dev/baikal
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      baikal:
+        patterns:
+          - "*"

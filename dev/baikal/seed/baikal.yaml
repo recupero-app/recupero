@@ -1,0 +1,29 @@
+# Baïkal configuration for the development and test mock. It replaces the
+# web installer. Every value here is a public test value, not a secret.
+#
+# Admin UI: user `admin`, password `recupero-dev`.
+# admin_passwordhash = sha256("admin:" + auth_realm + ":" + password)
+system:
+  configured_version: "0.10.1"
+  timezone: "Europe/Berlin"
+  card_enabled: false
+  cal_enabled: true
+  # Basic keeps clients and curl simple. Switch to Digest to test that path.
+  dav_auth_type: "Basic"
+  admin_passwordhash: "3531cd343b13123ecd18530d7838a1739fc44e1749dd6986a5574be07c0d2eeb"
+  failed_access_message: "user %u authentication failure for Baikal"
+  auth_realm: "BaikalDAV"
+  base_uri: ""
+  invite_from: ""
+database:
+  backend: "sqlite"
+  sqlite_file: "/var/www/baikal/Specific/db/db.sqlite"
+  mysql_host: ""
+  mysql_dbname: ""
+  mysql_username: ""
+  mysql_password: ""
+  pgsql_host: ""
+  pgsql_dbname: ""
+  pgsql_username: ""
+  pgsql_password: ""
+  encryption_key: "recupero-dev-not-a-secret"

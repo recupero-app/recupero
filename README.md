@@ -57,6 +57,16 @@ test fails if they differ. After a deliberate change, regenerate them:
 UPDATE_SCHEMA=1 cargo test -p recupero-config --test schema
 ```
 
+For CalDAV work there is a local mock calendar server: Baïkal with SQLite,
+preconfigured with a test account and sample to-dos. It is a development and
+test tool only and not part of the Recupero image. See
+[`dev/baikal/`](dev/baikal/README.md).
+
+```sh
+docker compose -f dev/baikal/compose.yaml up -d --wait
+sh dev/baikal/check.sh
+```
+
 ## Contributing and support
 
 - Questions and ideas: [Discussions](https://github.com/recupero-app/recupero/discussions)
