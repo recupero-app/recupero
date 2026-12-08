@@ -23,6 +23,16 @@ pub const PROPFIND_COLLECTION: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 pub const REPORT_VTODOS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VTODO"/></c:comp-filter></c:filter></c:calendar-query>"#;
 
+/// The events of a collection that overlap `start..end` (UTC, basic
+/// format `YYYYMMDDTHHMMSSZ`), recurring ones expanded by the server into
+/// their occurrences in that range (RFC 4791, 9.6.5).
+pub fn report_vevents(start: &str, end: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data><c:expand start="{start}" end="{end}"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start}" end="{end}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
+    )
+}
+
 /// One property of a response, reduced to what a client needs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Prop {

@@ -26,6 +26,10 @@ pub struct Task {
     pub percent_complete: Option<u8>,
     /// How long the task takes, see [`Estimate`].
     pub estimate: Option<Estimate>,
+    /// `CATEGORIES`: from all such properties, trimmed, without empty ones
+    /// and without repeats that differ only in case (the first spelling
+    /// wins), in order.
+    pub categories: Vec<String>,
 }
 
 impl Task {
