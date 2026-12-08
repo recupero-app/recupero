@@ -7,6 +7,17 @@
     "config": {
       "$ref": "#/$defs/ConfigStatus"
     },
+    "plan": {
+      "description": "Result of the last planning run. Missing until the first one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "schema_version": {
       "type": "integer",
       "format": "uint32",
@@ -39,6 +50,40 @@
     "config"
   ],
   "$defs": {
+    "CalendarStatus": {
+      "description": "Result of the last read of one calendar. If the read failed, the count\nis that of the last successful read.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_count": {
+          "description": "Events read within the planning horizon.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "id": {
+          "description": "Id of the calendar in `instance.json`.",
+          "type": "string"
+        },
+        "last_success_at": {
+          "description": "When this calendar was last read without error (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "event_count"
+      ]
+    },
     "ConfigErrorInfo": {
       "type": "object",
       "properties": {
@@ -124,6 +169,102 @@
       "additionalProperties": false,
       "required": [
         "state"
+      ]
+    },
+    "NextBlock": {
+      "description": "A planned block. Only the task's UID is reported, not its title.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "End of the block (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "start": {
+          "description": "Start of the block (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "uid": {
+          "description": "UID of the task.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "start",
+        "end"
+      ]
+    },
+    "PlanStatus": {
+      "description": "Result of the last planning run.",
+      "type": "object",
+      "properties": {
+        "calendars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CalendarStatus"
+          }
+        },
+        "conflict_count": {
+          "description": "Tasks planned after their due date or not plannable before it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deferred_task_count": {
+          "description": "Tasks not (fully) planned that have no due date within the horizon.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "error": {
+          "description": "Why the known busy times are incomplete, if they are. Details are in\n`calendars`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "horizon_end": {
+          "description": "End of the planning horizon (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "next_block": {
+          "description": "The next planned block, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextBlock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overdue_task_count": {
+          "description": "Open tasks whose due date has passed.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "planned_at": {
+          "description": "When the plan was made (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "scheduled_task_count": {
+          "description": "Tasks that are fully planned.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "planned_at",
+        "horizon_end",
+        "scheduled_task_count",
+        "conflict_count",
+        "deferred_task_count",
+        "overdue_task_count",
+        "calendars"
       ]
     },
     "SyncStatus": {
