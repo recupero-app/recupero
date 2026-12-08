@@ -106,7 +106,7 @@ sandbox action provides them:
 | `RECUPERO_SANDBOX_USER` | User name of the sandbox's test account (required) |
 | `RECUPERO_SANDBOX_PASSWORD` | Its password (required) |
 | `RECUPERO_SANDBOX_URL` | CalDAV URL (default `http://127.0.0.1:8800/dav.php/`) |
-| `RECUPERO_SANDBOX_SEED_DATE` | The sandbox's seed date; if set, exact dates are checked too |
+| `RECUPERO_SANDBOX_SEED_DATE` | The sandbox's seed date; if set, exact dates are checked too (required by the fixture check) |
 | `RECUPERO_SANDBOX_SCENARIO` | The sandbox's scenario (default `default`); tests for other scenarios are skipped |
 
 The sandbox ships the account as `sandbox.env`; source it from the sandbox
@@ -120,7 +120,10 @@ cargo test -p recupero --features sandbox-tests -- sync::
 
 To check the exact dates, start the sandbox with
 `SANDBOX_SEED_DATE=2027-01-04` and set `RECUPERO_SANDBOX_SEED_DATE` to the
-same day.
+same day. The test `fixtures_match_the_sandbox` needs it: it compares the
+to-dos in `crates/recupero-caldav/tests/fixtures/`, which the unit tests
+use, property by property with what the sandbox serves, and fails with a
+diff when the sandbox's default scenario has changed.
 
 The planning tests use the scenario `full-week` on the day the clocks
 change: start the sandbox with `SANDBOX_SCENARIO=full-week
