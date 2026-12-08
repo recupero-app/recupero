@@ -1,0 +1,418 @@
+//! Table tests for the planner. All local times are Europe/Berlin;
+//! 2027-01-04 is a Monday.
+
+use jiff::civil::{Date, date, time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use recupero_planner::{Busy, Context, Day, Outcome, Plan, Settings, Split, Task, Window, plan};
+
+fn tz() -> TimeZone {
+    TimeZone::get("Europe/Berlin").unwrap()
+}
+
+/// Local time on a day in January 2027.
+fn at(day: i8, h: i8, m: i8) -> Timestamp {
+    on(date(2027, 1, day), h, m)
+}
+
+fn on(d: Date, h: i8, m: i8) -> Timestamp {
+    tz().to_timestamp(d.to_datetime(time(h, m, 0, 0))).unwrap()
+}
+
+fn mins(m: i64) -> SignedDuration {
+    SignedDuration::from_mins(m)
+}
+
+fn window(from: (i8, i8), to: (i8, i8)) -> Window {
+    Window {
+        start: time(from.0, from.1, 0, 0),
+        end: time(to.0, to.1, 0, 0),
+    }
+}
+
+/// Monday to Friday with the given windows and budget, weekend off.
+fn weekdays(id: &str, windows: &[Window], budget: Option<i64>) -> Context {
+    let day = Day {
+        windows: windows.to_vec(),
+        budget: budget.map(mins),
+    };
+    let off = Day::default();
+    Context {
+        id: id.into(),
+        week: [
+            day.clone(),
+            day.clone(),
+            day.clone(),
+            day.clone(),
+            day,
+            off.clone(),
+            off,
+        ],
+    }
+}
+
+fn settings() -> Settings {
+    Settings {
+        time_zone: tz(),
+        horizon_days: 7,
+        min_block: mins(15),
+        buffer: SignedDuration::ZERO,
+        contexts: vec![weekdays("work", &[window((9, 0), (17, 0))], None)],
+    }
+}
+
+fn task(uid: &str, minutes: i64) -> Task {
+    Task {
+        uid: uid.into(),
+        context: 0,
+        duration: mins(minutes),
+        due: None,
+        earliest_start: None,
+        priority: None,
+        split: Split::No,
+    }
+}
+
+fn busy(start: Timestamp, end: Timestamp) -> Busy {
+    Busy {
+        start,
+        end,
+        budget_of: vec![],
+    }
+}
+
+/// The blocks of one task.
+fn blocks(plan: &Plan, uid: &str) -> Vec<(Timestamp, Timestamp)> {
+    plan.blocks
+        .iter()
+        .filter(|b| b.uid == uid)
+        .map(|b| (b.start, b.end))
+        .collect()
+}
+
+fn outcome(plan: &Plan, uid: &str) -> Outcome {
+    plan.tasks.iter().find(|t| t.uid == uid).unwrap().outcome
+}
+
+#[test]
+fn earliest_fit_on_the_grid() {
+    let p = plan(&[task("a", 60)], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "a"), vec![(at(4, 9, 0), at(4, 10, 0))]);
+    assert_eq!(outcome(&p, "a"), Outcome::Scheduled);
+
+    // Inside a window, the start is rounded up to five minutes.
+    let p = plan(&[task("a", 60)], &[], &settings(), at(4, 9, 52));
+    assert_eq!(blocks(&p, "a"), vec![(at(4, 9, 55), at(4, 10, 55))]);
+}
+
+#[test]
+fn horizon_ends_at_midnight_after_the_last_day() {
+    let p = plan(&[], &[], &settings(), at(4, 8, 0));
+    assert_eq!(p.end, at(11, 0, 0));
+}
+
+#[test]
+fn no_free_time() {
+    let all = busy(at(1, 0, 0), at(20, 0, 0));
+    let mut due = task("due", 30);
+    due.due = Some(at(6, 12, 0));
+    let mut later = task("later", 30);
+    later.due = Some(at(19, 12, 0));
+    let tasks = [due, later, task("none", 30)];
+
+    let p = plan(&tasks, &[all], &settings(), at(4, 8, 0));
+    assert_eq!(p.blocks, []);
+    let expected = [
+        ("due", Outcome::NoTime),
+        ("later", Outcome::Deferred),
+        ("none", Outcome::Deferred),
+    ];
+    for (uid, want) in expected {
+        assert_eq!(outcome(&p, uid), want, "{uid}");
+    }
+    assert_eq!(p.conflicts().count(), 1);
+}
+
+/// Busy all week except 09:00-10:00 and 11:00-12:00 every day.
+fn one_hour_gaps() -> Vec<Busy> {
+    (4..=8)
+        .flat_map(|d| {
+            [
+                busy(at(d, 10, 0), at(d, 11, 0)),
+                busy(at(d, 12, 0), at(d, 17, 0)),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn task_longer_than_any_gap() {
+    let mut whole = task("whole", 120);
+    whole.due = Some(at(8, 17, 0));
+    let p = plan(&[whole.clone()], &one_hour_gaps(), &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "whole"), []);
+    assert_eq!(outcome(&p, "whole"), Outcome::NoTime);
+
+    // Split, it fills the first two gaps.
+    whole.split = Split::Yes { min_part: mins(30) };
+    let p = plan(&[whole], &one_hour_gaps(), &settings(), at(4, 8, 0));
+    assert_eq!(
+        blocks(&p, "whole"),
+        vec![(at(4, 9, 0), at(4, 10, 0)), (at(4, 11, 0), at(4, 12, 0))]
+    );
+    assert_eq!(outcome(&p, "whole"), Outcome::Scheduled);
+}
+
+#[test]
+fn split_never_leaves_a_part_shorter_than_the_minimum() {
+    let mut t = task("t", 80);
+    t.split = Split::Yes { min_part: mins(30) };
+    let p = plan(&[t], &one_hour_gaps(), &settings(), at(4, 8, 0));
+    // 60 + 20 would leave 20 < 30: it becomes 50 + 30.
+    assert_eq!(
+        blocks(&p, "t"),
+        vec![(at(4, 9, 0), at(4, 9, 50)), (at(4, 11, 0), at(4, 11, 30))]
+    );
+}
+
+#[test]
+fn gaps_below_the_minimum_block_are_skipped() {
+    let b = [busy(at(4, 9, 10), at(4, 12, 0))];
+    let p = plan(&[task("a", 5)], &b, &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "a"), vec![(at(4, 12, 0), at(4, 12, 5))]);
+}
+
+#[test]
+fn buffer_around_busy_time_and_blocks() {
+    let mut s = settings();
+    s.buffer = mins(10);
+    let b = [busy(at(4, 10, 0), at(4, 11, 0))];
+    let p = plan(&[task("a", 45), task("b", 45)], &b, &s, at(4, 8, 0));
+    assert_eq!(blocks(&p, "a"), vec![(at(4, 9, 0), at(4, 9, 45))]);
+    assert_eq!(blocks(&p, "b"), vec![(at(4, 11, 10), at(4, 11, 55))]);
+}
+
+#[test]
+fn earliest_start_is_respected() {
+    let mut t = task("t", 30);
+    t.earliest_start = Some(at(6, 14, 2));
+    let p = plan(&[t], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "t"), vec![(at(6, 14, 5), at(6, 14, 35))]);
+}
+
+#[test]
+fn overdue_goes_first_and_is_no_conflict() {
+    let mut old = task("old", 30);
+    old.due = Some(at(1, 12, 0));
+    old.priority = Some(9);
+    let mut important = task("important", 30);
+    important.priority = Some(1);
+    let p = plan(&[important, old], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "old"), vec![(at(4, 9, 0), at(4, 9, 30))]);
+    assert_eq!(blocks(&p, "important"), vec![(at(4, 9, 30), at(4, 10, 0))]);
+    let old = p.tasks.iter().find(|t| t.uid == "old").unwrap();
+    assert!(old.overdue);
+    assert_eq!(old.outcome, Outcome::Scheduled);
+    assert_eq!(p.conflicts().count(), 0);
+}
+
+#[test]
+fn priority_goes_first_only_if_no_deadline_breaks() {
+    let mut important = task("important", 240);
+    important.priority = Some(1);
+    let mut deadline = task("deadline", 120);
+    deadline.priority = Some(9);
+
+    // Due 17:00: there is room for both, priority wins.
+    deadline.due = Some(at(4, 17, 0));
+    let p = plan(
+        &[important.clone(), deadline.clone()],
+        &[],
+        &settings(),
+        at(4, 8, 0),
+    );
+    assert_eq!(blocks(&p, "important"), vec![(at(4, 9, 0), at(4, 13, 0))]);
+    assert_eq!(blocks(&p, "deadline"), vec![(at(4, 13, 0), at(4, 15, 0))]);
+
+    // Due 13:00: priority first would break it, so the deadline goes first.
+    deadline.due = Some(at(4, 13, 0));
+    let p = plan(&[important, deadline], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "deadline"), vec![(at(4, 9, 0), at(4, 11, 0))]);
+    assert_eq!(blocks(&p, "important"), vec![(at(4, 11, 0), at(4, 15, 0))]);
+    assert_eq!(p.conflicts().count(), 0);
+}
+
+#[test]
+fn a_lost_deadline_does_not_cost_another_one() {
+    // Monday is full; Tuesday 09:00-17:00 is all there is before Wednesday.
+    let monday = busy(at(4, 0, 0), at(5, 0, 0));
+    let mut lost = task("lost", 360);
+    lost.due = Some(at(4, 17, 0));
+    lost.priority = Some(1);
+    let mut kept = task("kept", 240);
+    kept.due = Some(at(5, 17, 0));
+    kept.priority = Some(5);
+    let mut s = settings();
+    s.horizon_days = 2;
+
+    // "lost" is late whatever happens; it must not take Tuesday from
+    // "kept", even with the higher priority.
+    let p = plan(&[lost, kept], &[monday], &s, at(4, 8, 0));
+    assert_eq!(blocks(&p, "kept"), vec![(at(5, 9, 0), at(5, 13, 0))]);
+    assert_eq!(outcome(&p, "kept"), Outcome::Scheduled);
+    assert_eq!(outcome(&p, "lost"), Outcome::NoTime);
+}
+
+#[test]
+fn a_deadline_that_cannot_hold_is_planned_late() {
+    let mut t = task("t", 180);
+    t.due = Some(at(4, 10, 0));
+    let p = plan(&[t], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "t"), vec![(at(4, 9, 0), at(4, 12, 0))]);
+    assert_eq!(outcome(&p, "t"), Outcome::Late);
+}
+
+#[test]
+fn equal_tasks_by_due_then_uid() {
+    let mut x = task("x", 30);
+    x.due = Some(at(8, 12, 0));
+    let mut y = task("y", 30);
+    y.due = Some(at(5, 12, 0));
+    let p = plan(
+        &[task("b", 30), task("a", 30), x, y],
+        &[],
+        &settings(),
+        at(4, 8, 0),
+    );
+    let order: Vec<&str> = p.blocks.iter().map(|b| b.uid.as_str()).collect();
+    assert_eq!(order, ["y", "x", "a", "b"]);
+}
+
+#[test]
+fn deterministic_whatever_the_input_order() {
+    let mut tasks: Vec<Task> = (0..8)
+        .map(|i| {
+            let mut t = task(&format!("t{i}"), 30 + 15 * i);
+            t.priority = Some(u8::try_from(i % 3).unwrap() + 1);
+            t.due = (i % 2 == 0).then(|| at(5 + i8::try_from(i).unwrap() / 2, 15, 0));
+            t.split = Split::Yes { min_part: mins(30) };
+            t
+        })
+        .collect();
+    let first = plan(&tasks, &one_hour_gaps(), &settings(), at(4, 8, 0));
+    tasks.reverse();
+    let second = plan(&tasks, &one_hour_gaps(), &settings(), at(4, 8, 0));
+    assert_eq!(first.blocks, second.blocks);
+}
+
+#[test]
+fn daily_budget_counts_busy_time_and_blocks() {
+    let mut s = settings();
+    s.contexts = vec![weekdays("work", &[window((8, 0), (18, 0))], Some(510))];
+    // Seven hours of meetings that count for work, one that does not.
+    let mut meetings = busy(at(4, 8, 0), at(4, 15, 0));
+    meetings.budget_of = vec![0];
+    let dentist = busy(at(4, 15, 0), at(4, 15, 30));
+    let mut t = task("t", 180);
+    t.split = Split::Yes { min_part: mins(30) };
+
+    let p = plan(&[t], &[meetings, dentist], &s, at(4, 7, 0));
+    // 8.5 h - 7 h = 1.5 h left on Monday, the rest on Tuesday.
+    assert_eq!(
+        blocks(&p, "t"),
+        vec![(at(4, 15, 30), at(4, 17, 0)), (at(5, 8, 0), at(5, 9, 30))]
+    );
+}
+
+#[test]
+fn blocks_count_toward_the_budget() {
+    let mut s = settings();
+    s.contexts = vec![weekdays("work", &[window((8, 0), (18, 0))], Some(120))];
+    let p = plan(&[task("a", 90), task("b", 60)], &[], &s, at(4, 7, 0));
+    assert_eq!(blocks(&p, "a"), vec![(at(4, 8, 0), at(4, 9, 30))]);
+    assert_eq!(blocks(&p, "b"), vec![(at(5, 8, 0), at(5, 9, 0))]);
+}
+
+#[test]
+fn each_context_uses_its_own_hours() {
+    let mut s = settings();
+    let mut private = weekdays("private", &[window((18, 0), (21, 0))], None);
+    private.week[5].windows = vec![window((10, 0), (16, 0))];
+    s.contexts.push(private);
+    let mut shopping = task("shopping", 60);
+    shopping.context = 1;
+    let p = plan(&[shopping, task("report", 60)], &[], &s, at(4, 8, 0));
+    assert_eq!(blocks(&p, "report"), vec![(at(4, 9, 0), at(4, 10, 0))]);
+    assert_eq!(blocks(&p, "shopping"), vec![(at(4, 18, 0), at(4, 19, 0))]);
+
+    // Busy time from any calendar blocks every context.
+    let evening = busy(at(4, 17, 0), at(4, 22, 0));
+    let mut shopping = task("shopping", 60);
+    shopping.context = 1;
+    let p = plan(&[shopping], &[evening], &s, at(4, 8, 0));
+    assert_eq!(blocks(&p, "shopping"), vec![(at(5, 18, 0), at(5, 19, 0))]);
+}
+
+#[test]
+fn clock_change_in_spring() {
+    // 2027-03-28 (Sunday): 02:00 CET becomes 03:00 CEST.
+    let sunday = date(2027, 3, 28);
+    let mut s = settings();
+    let mut night = Context {
+        id: "night".into(),
+        week: Default::default(),
+    };
+    night.week[6].windows = vec![window((1, 30), (3, 30))];
+    s.contexts = vec![night];
+    s.horizon_days = 1;
+    let now = on(sunday, 0, 0);
+
+    // The window is two hours on the clock but one hour long.
+    let p = plan(&[task("long", 90)], &[], &s, now);
+    assert_eq!(outcome(&p, "long"), Outcome::Deferred);
+    let p = plan(&[task("fits", 60)], &[], &s, now);
+    assert_eq!(
+        blocks(&p, "fits"),
+        vec![(on(sunday, 1, 30), on(sunday, 3, 30))]
+    );
+    assert_eq!(p.blocks[0].end.duration_since(p.blocks[0].start), mins(60));
+}
+
+#[test]
+fn clock_change_keeps_local_hours() {
+    // Friday before is CET (UTC+1), Monday after is CEST (UTC+2).
+    let s = settings();
+    let now = on(date(2027, 3, 26), 17, 30);
+    let p = plan(&[task("t", 60)], &[], &s, now);
+    let monday = date(2027, 3, 29);
+    assert_eq!(blocks(&p, "t"), vec![(on(monday, 9, 0), on(monday, 10, 0))]);
+    assert_eq!(on(monday, 9, 0).to_string(), "2027-03-29T07:00:00Z");
+}
+
+#[test]
+fn clock_change_in_autumn() {
+    // 2027-10-31 (Sunday): 03:00 CEST becomes 02:00 CET; 02:00-03:00 twice.
+    let sunday = date(2027, 10, 31);
+    let mut s = settings();
+    let mut night = Context {
+        id: "night".into(),
+        week: Default::default(),
+    };
+    night.week[6].windows = vec![window((1, 30), (3, 30))];
+    s.contexts = vec![night];
+    s.horizon_days = 1;
+    let p = plan(&[task("t", 180)], &[], &s, on(sunday, 0, 0));
+    // Three real hours fit into 01:30-03:30 on that night.
+    assert_eq!(outcome(&p, "t"), Outcome::Scheduled);
+    assert_eq!(p.blocks[0].end.duration_since(p.blocks[0].start), mins(180));
+}
+
+#[test]
+fn ignores_tasks_without_duration_or_context() {
+    let mut nowhere = task("nowhere", 30);
+    nowhere.context = 5;
+    let p = plan(&[task("zero", 0), nowhere], &[], &settings(), at(4, 8, 0));
+    assert_eq!(p.blocks, []);
+    assert_eq!(outcome(&p, "zero"), Outcome::Scheduled);
+    assert_eq!(outcome(&p, "nowhere"), Outcome::Deferred);
+}

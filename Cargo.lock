@@ -555,6 +555,7 @@ dependencies = [
  "notify",
  "recupero-caldav",
  "recupero-config",
+ "recupero-planner",
  "serde_json",
  "tempfile",
 ]
@@ -580,6 +581,13 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "recupero-planner"
+version = "0.1.0"
+dependencies = [
+ "jiff",
 ]
 
 [[package]]

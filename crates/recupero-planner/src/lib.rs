@@ -1,0 +1,360 @@
+//! Task scheduler for Recupero.
+//!
+//! [`plan`] is a pure function: it gets the open tasks, the busy times and
+//! the settings, and returns where each task goes. It does no I/O and reads
+//! no clock, so the same input always gives the same plan.
+//!
+//! # Algorithm
+//!
+//! Tasks are taken one at a time and put into the earliest free time of
+//! their context ("earliest fit"). The order is:
+//!
+//! 1. overdue tasks first,
+//! 2. then by priority (1 highest, none last),
+//! 3. then by due date, then by UID.
+//!
+//! A task may only go ahead of others if that does not make a task miss its
+//! due date that would otherwise have met it. Before a task is placed, the
+//! planner simulates the remaining tasks with a due date in due-date order
+//! (earliest deadline first, which is optimal for meeting deadlines when
+//! tasks can be split) and checks that no deadline is lost. If one would be,
+//! the next task in line is tried.
+//!
+//! Earliest-deadline-first alone would ignore priority; priority alone would
+//! break deadlines. The check combines both at a cost that does not matter
+//! for the few dozen tasks of one person (a few milliseconds).
+
+mod state;
+
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+
+use state::State;
+
+/// Every block starts on this grid (counted from the Unix epoch, so on full
+/// five minutes in every time zone with a whole-quarter-hour offset).
+pub const GRID: SignedDuration = SignedDuration::from_mins(5);
+
+/// What the planner needs to know besides tasks and busy times.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// Time zone the working hours are in.
+    pub time_zone: TimeZone,
+    /// How many days, starting today, are planned.
+    pub horizon_days: u16,
+    /// Free gaps shorter than this are not used.
+    pub min_block: SignedDuration,
+    /// Free time kept before and after every busy time and every block.
+    pub buffer: SignedDuration,
+    /// Where and how much each kind of task may be planned. A
+    /// [`Task::context`] is an index into this list.
+    pub contexts: Vec<Context>,
+}
+
+/// A kind of work with its own hours and daily budget, such as work or
+/// private.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Context {
+    pub id: String,
+    /// Hours for Monday to Sunday, Monday first.
+    pub week: [Day; 7],
+}
+
+/// The hours of one weekday in a context.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Day {
+    /// When tasks may be planned. No windows: not at all on that day.
+    pub windows: Vec<Window>,
+    /// How much time per day the context may take: busy times that count
+    /// for it plus its blocks. `None`: no limit.
+    pub budget: Option<SignedDuration>,
+}
+
+/// Local wall-clock times. `end` must be after `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub start: Time,
+    pub end: Time,
+}
+
+/// A task as the planner sees it: every default already applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub uid: String,
+    /// Index into [`Settings::contexts`].
+    pub context: usize,
+    /// Time still needed.
+    pub duration: SignedDuration,
+    pub due: Option<Timestamp>,
+    /// Not before this time.
+    pub earliest_start: Option<Timestamp>,
+    /// 1 (highest) to 9; `None` comes after 9.
+    pub priority: Option<u8>,
+    pub split: Split,
+}
+
+/// Whether a task may be spread over several blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    /// One block or nothing.
+    No,
+    /// Several blocks, none shorter than `min_part` (unless the whole task
+    /// is shorter).
+    Yes { min_part: SignedDuration },
+}
+
+/// A time in which no task may be planned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Busy {
+    pub start: Timestamp,
+    pub end: Timestamp,
+    /// Contexts whose daily budget this time counts toward (indexes into
+    /// [`Settings::contexts`]). It blocks every context either way.
+    pub budget_of: Vec<usize>,
+}
+
+/// The result of [`plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// Planning starts here (`now`).
+    pub start: Timestamp,
+    /// Planning ends here: midnight after the last day of the horizon.
+    pub end: Timestamp,
+    /// All blocks, sorted by start.
+    pub blocks: Vec<Block>,
+    /// One entry per task given, in the order given.
+    pub tasks: Vec<TaskPlan>,
+}
+
+impl Plan {
+    /// Tasks with a [conflict](Outcome::is_conflict).
+    pub fn conflicts(&self) -> impl Iterator<Item = &TaskPlan> {
+        self.tasks.iter().filter(|t| t.outcome.is_conflict())
+    }
+}
+
+/// Time reserved for a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub uid: String,
+    pub context: usize,
+    pub start: Timestamp,
+    pub end: Timestamp,
+}
+
+/// What became of one task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPlan {
+    pub uid: String,
+    /// The due date had already passed at `now`.
+    pub overdue: bool,
+    /// Sum of the task's blocks.
+    pub planned: SignedDuration,
+    /// End of its last block, if it has any.
+    pub finish: Option<Timestamp>,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Fully planned, before its due date if it has one (overdue tasks:
+    /// as early as possible).
+    Scheduled,
+    /// Fully planned, but it ends after its due date. A conflict.
+    Late,
+    /// Not (fully) planned although its due date is within the horizon or
+    /// passed. A conflict.
+    NoTime,
+    /// Not (fully) planned, but nothing is lost yet: no due date, or one
+    /// after the horizon.
+    Deferred,
+}
+
+impl Outcome {
+    #[must_use]
+    pub fn is_conflict(self) -> bool {
+        matches!(self, Outcome::Late | Outcome::NoTime)
+    }
+}
+
+/// Plans `tasks` into the free time from `now` to the end of the horizon.
+///
+/// Tasks with a context index outside [`Settings::contexts`] or without
+/// positive duration are reported as [`Outcome::Deferred`] or
+/// [`Outcome::Scheduled`] with no blocks.
+#[must_use]
+pub fn plan(tasks: &[Task], busy: &[Busy], settings: &Settings, now: Timestamp) -> Plan {
+    let mut state = State::new(settings, busy, now);
+    let end = state.end();
+
+    let mut pending: Vec<usize> = (0..tasks.len())
+        .filter(|&i| tasks[i].duration.is_positive() && tasks[i].context < settings.contexts.len())
+        .collect();
+    pending.sort_by(|&a, &b| order_key(&tasks[a], now).cmp(&order_key(&tasks[b], now)));
+
+    let mut placed: Vec<Vec<(Timestamp, Timestamp)>> = vec![Vec::new(); tasks.len()];
+
+    while !pending.is_empty() {
+        let deadlines: Vec<usize> = pending
+            .iter()
+            .copied()
+            .filter(|&i| has_open_deadline(&tasks[i], now))
+            .collect();
+        let baseline = on_time_edf(&state, tasks, &deadlines, now);
+
+        let mut chosen = None;
+        for (pos, &i) in pending.iter().enumerate() {
+            let blocks = state.place(&tasks[i], now);
+            if baseline.is_empty() {
+                chosen = Some((pos, blocks));
+                break;
+            }
+            let mut trial = state.clone();
+            trial.commit(&tasks[i], &blocks);
+            if baseline.contains(&i) && !meets_due(&tasks[i], &blocks) {
+                continue;
+            }
+            let rest: Vec<usize> = deadlines.iter().copied().filter(|&d| d != i).collect();
+            let kept = on_time_edf(&trial, tasks, &rest, now);
+            if baseline.iter().all(|b| *b == i || kept.contains(b)) {
+                chosen = Some((pos, blocks));
+                break;
+            }
+        }
+        let (pos, blocks) = chosen.unwrap_or_else(|| {
+            // Cannot happen in theory (the task EDF would take first keeps
+            // the baseline); fall back to that task anyway.
+            let pos = pending
+                .iter()
+                .position(|&i| has_open_deadline(&tasks[i], now))
+                .unwrap_or(0);
+            (pos, state.place(&tasks[pending[pos]], now))
+        });
+        let i = pending.remove(pos);
+        state.commit(&tasks[i], &blocks);
+        placed[i] = blocks;
+    }
+
+    let mut all_blocks = Vec::new();
+    let results = tasks
+        .iter()
+        .zip(&placed)
+        .map(|(task, blocks)| {
+            for &(start, end) in blocks {
+                all_blocks.push(Block {
+                    uid: task.uid.clone(),
+                    context: task.context,
+                    start,
+                    end,
+                });
+            }
+            outcome(task, blocks, now, end)
+        })
+        .collect();
+    all_blocks.sort_by(|a, b| (a.start, &a.uid).cmp(&(b.start, &b.uid)));
+
+    Plan {
+        start: now,
+        end,
+        blocks: all_blocks,
+        tasks: results,
+    }
+}
+
+fn outcome(
+    task: &Task,
+    blocks: &[(Timestamp, Timestamp)],
+    now: Timestamp,
+    end: Timestamp,
+) -> TaskPlan {
+    let planned = blocks.iter().fold(SignedDuration::ZERO, |sum, (s, e)| {
+        sum + e.duration_since(*s)
+    });
+    let finish = blocks.iter().map(|b| b.1).max();
+    let overdue = task.due.is_some_and(|due| due <= now);
+    let complete = planned >= task.duration;
+    let outcome = if complete {
+        match (task.due, finish) {
+            (Some(due), Some(finish)) if !overdue && finish > due => Outcome::Late,
+            _ => Outcome::Scheduled,
+        }
+    } else if task.due.is_some_and(|due| overdue || due <= end) {
+        Outcome::NoTime
+    } else {
+        Outcome::Deferred
+    };
+    TaskPlan {
+        uid: task.uid.clone(),
+        overdue,
+        planned,
+        finish,
+        outcome,
+    }
+}
+
+/// Sort key of the main order: overdue, priority, due date, UID.
+fn order_key(task: &Task, now: Timestamp) -> (bool, u8, bool, Option<Timestamp>, &str) {
+    let overdue = task.due.is_some_and(|due| due <= now);
+    (
+        !overdue,
+        task.priority.filter(|p| (1..=9).contains(p)).unwrap_or(10),
+        task.due.is_none(),
+        task.due,
+        &task.uid,
+    )
+}
+
+/// A due date still ahead, which the deadline check protects.
+fn has_open_deadline(task: &Task, now: Timestamp) -> bool {
+    task.due.is_some_and(|due| due > now)
+}
+
+fn meets_due(task: &Task, blocks: &[(Timestamp, Timestamp)]) -> bool {
+    let planned = blocks.iter().fold(SignedDuration::ZERO, |sum, (s, e)| {
+        sum + e.duration_since(*s)
+    });
+    let finish = blocks.iter().map(|b| b.1).max();
+    planned >= task.duration
+        && match (task.due, finish) {
+            (Some(due), Some(finish)) => finish <= due,
+            _ => true,
+        }
+}
+
+/// Which of `candidates` meet their due date if they are planned in due
+/// date order from `state` on. A task that misses its due date takes no
+/// time in this simulation: it is late anyway and must not push others
+/// past theirs.
+fn on_time_edf(state: &State, tasks: &[Task], candidates: &[usize], now: Timestamp) -> Vec<usize> {
+    let mut order = candidates.to_vec();
+    order.sort_by(|&a, &b| {
+        let (ta, tb) = (&tasks[a], &tasks[b]);
+        (ta.due, order_key(ta, now)).cmp(&(tb.due, order_key(tb, now)))
+    });
+    let mut sim = state.clone();
+    let mut on_time = Vec::new();
+    for i in order {
+        let blocks = sim.place(&tasks[i], now);
+        if meets_due(&tasks[i], &blocks) {
+            on_time.push(i);
+            sim.commit(&tasks[i], &blocks);
+        }
+    }
+    on_time
+}
+
+/// The weekday index (Monday = 0) of a date.
+fn weekday_index(date: Date) -> usize {
+    usize::try_from(date.weekday().to_monday_zero_offset()).unwrap_or(0)
+}
+
+/// Where planning from `now` ends: midnight after the last day of the
+/// horizon, in the settings' time zone.
+#[must_use]
+pub fn horizon_end(settings: &Settings, now: Timestamp) -> Timestamp {
+    let tz = &settings.time_zone;
+    let today = tz.to_datetime(now).date();
+    let last = state::add_days(today, i32::from(settings.horizon_days));
+    state::midnight(tz, last).max(now)
+}
