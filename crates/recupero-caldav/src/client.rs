@@ -185,7 +185,9 @@ impl<'a> Client<'a> {
     }
 
     fn principal(&self) -> Result<String, Error> {
-        let mut first_error = None;
+        // The error to report: the first one, unless a later one says more
+        // than "no WebDAV here" (404/405), e.g. a refused redirect.
+        let mut error: Option<Error> = None;
         for path in [self.base_path.as_str(), "/.well-known/caldav"] {
             match self.multistatus("PROPFIND", path, "0", PROPFIND_PRINCIPAL) {
                 Ok(responses) => {
@@ -199,11 +201,24 @@ impl<'a> Client<'a> {
                 // Wrong credentials will not get better elsewhere.
                 Err(e @ Error::Status { status: 401, .. }) => return Err(e),
                 Err(e) => {
-                    first_error.get_or_insert(e);
+                    let uninformative = |e: &Error| {
+                        matches!(
+                            e,
+                            Error::Status {
+                                status: 404 | 405,
+                                ..
+                            }
+                        )
+                    };
+                    if error.as_ref().is_none_or(uninformative) && !uninformative(&e) {
+                        error = Some(e);
+                    } else {
+                        error.get_or_insert(e);
+                    }
                 }
             }
         }
-        Err(first_error.unwrap_or_else(|| {
+        Err(error.unwrap_or_else(|| {
             Error::Protocol(format!(
                 "no current-user-principal at {} or /.well-known/caldav",
                 self.base_path
