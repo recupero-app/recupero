@@ -74,18 +74,28 @@ cd sandbox
 docker compose up -d --wait
 ```
 
-CalDAV is then at `http://127.0.0.1:8800/dav.php/` (user `alex`, password
-`recupero-dev`). The integration tests run against it; plain `cargo test`
-does not need it:
+CalDAV is then at `http://127.0.0.1:8800/dav.php/`, with the test account
+described in the sandbox's README. The integration tests run against it;
+plain `cargo test` does not need it. They take the test account from
+environment variables and stop with an error if one is missing; in CI the
+sandbox action provides them:
+
+| Variable | Meaning |
+| --- | --- |
+| `RECUPERO_SANDBOX_USER` | User name of the sandbox's test account (required) |
+| `RECUPERO_SANDBOX_PASSWORD` | Its password (required) |
+| `RECUPERO_SANDBOX_URL` | CalDAV URL (default `http://127.0.0.1:8800/dav.php/`) |
+| `RECUPERO_SANDBOX_SEED_DATE` | The sandbox's seed date; if set, exact dates are checked too |
 
 ```sh
+export RECUPERO_SANDBOX_USER=alex RECUPERO_SANDBOX_PASSWORD=recupero-dev
 cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 cargo test -p recupero --features sandbox-tests -- sync::
 ```
 
-Set `SANDBOX_SEED_DATE=2027-01-04` when starting the sandbox and
-`RECUPERO_SANDBOX_SEED_DATE=2027-01-04` for the tests to check the exact
-dates as well.
+To check the exact dates, start the sandbox with
+`SANDBOX_SEED_DATE=2027-01-04` and set `RECUPERO_SANDBOX_SEED_DATE` to the
+same day.
 
 ## Contributing and support
 

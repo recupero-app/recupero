@@ -94,6 +94,8 @@ jobs:
       - name: Run integration tests
         env:
           RECUPERO_SANDBOX_URL: ${{ steps.sandbox.outputs.caldav-url }}
+          RECUPERO_SANDBOX_USER: ${{ steps.sandbox.outputs.username }}
+          RECUPERO_SANDBOX_PASSWORD: ${{ steps.sandbox.outputs.password }}
           RECUPERO_SANDBOX_SEED_DATE: ${{ env.SEED_DATE }}
         run: |
           cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox

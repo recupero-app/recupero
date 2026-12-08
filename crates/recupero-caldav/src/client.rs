@@ -127,12 +127,7 @@ impl<'a> Client<'a> {
     /// `url` is the account's base URL (`http://` or `https://`). The
     /// credentials are sent with HTTP Basic authentication.
     pub fn new(agent: &'a Agent, url: &str, username: &str, password: &str) -> Result<Self, Error> {
-        let (origin, path) = split_url(url)?;
-        let base_path = if path.ends_with('/') {
-            path
-        } else {
-            format!("{path}/")
-        };
+        let (origin, base_path) = base(url)?;
         Ok(Self {
             agent,
             origin,
@@ -304,24 +299,41 @@ impl<'a> Client<'a> {
         Err(Error::Protocol(format!("{method}: too many redirects")))
     }
 
-    /// Turns an href from the server into a path on this server. Hrefs to
-    /// other hosts are refused, so credentials never leave the account's
-    /// server.
     fn resolve(&self, href: &str) -> Result<String, Error> {
-        if href.contains("://") {
-            let (origin, path) = split_url(href)?;
-            if origin.eq_ignore_ascii_case(&self.origin) {
-                Ok(path)
-            } else {
-                Err(Error::Url(format!(
-                    "the server points to another host ({origin}), which is not followed"
-                )))
-            }
-        } else if href.starts_with('/') {
-            Ok(href.to_owned())
+        resolve(&self.origin, &self.base_path, href)
+    }
+}
+
+/// Splits the account's base URL into origin and a base path that ends
+/// with `/`.
+fn base(url: &str) -> Result<(String, String), Error> {
+    let (origin, path) = split_url(url)?;
+    let base_path = if path.ends_with('/') {
+        path
+    } else {
+        format!("{path}/")
+    };
+    Ok((origin, base_path))
+}
+
+/// Turns an href from the server into a path on the server at `origin`.
+/// Relative hrefs count from `base_path`. Hrefs to another origin (host,
+/// port or scheme) are refused, so credentials never leave the account's
+/// server.
+fn resolve(origin: &str, base_path: &str, href: &str) -> Result<String, Error> {
+    if href.contains("://") {
+        let (other, path) = split_url(href)?;
+        if other.eq_ignore_ascii_case(origin) {
+            Ok(path)
         } else {
-            Ok(format!("{}{href}", self.base_path))
+            Err(Error::Url(format!(
+                "the server points to another host ({other}), which is not followed"
+            )))
         }
+    } else if href.starts_with('/') {
+        Ok(href.to_owned())
+    } else {
+        Ok(format!("{base_path}{href}"))
     }
 }
 
@@ -415,14 +427,35 @@ mod tests {
     }
 
     #[test]
+    fn base_path_ends_with_a_slash() {
+        let (origin, path) = base("https://dav.example.org/dav.php").unwrap();
+        assert_eq!(origin, "https://dav.example.org");
+        assert_eq!(path, "/dav.php/");
+        assert_eq!(base("https://dav.example.org").unwrap().1, "/");
+        assert_eq!(
+            base("https://dav.example.org/dav.php/").unwrap().1,
+            "/dav.php/"
+        );
+    }
+
+    #[test]
     fn resolves_hrefs_on_the_same_host_only() {
-        let agent = agent();
-        let client = Client::new(&agent, "https://dav.example.org/dav.php", "a", "b").unwrap();
-        assert_eq!(client.base_path, "/dav.php/");
-        assert_eq!(client.resolve("/x/").unwrap(), "/x/");
-        assert_eq!(client.resolve("https://DAV.example.org/y/").unwrap(), "/y/");
-        assert_eq!(client.resolve("calendars/").unwrap(), "/dav.php/calendars/");
-        assert!(client.resolve("https://evil.example/").is_err());
-        assert!(client.resolve("http://dav.example.org/").is_err());
+        let resolve = |href| resolve("https://dav.example.org", "/dav.php/", href);
+        assert_eq!(resolve("/x/").unwrap(), "/x/");
+        assert_eq!(resolve("https://DAV.example.org/y/").unwrap(), "/y/");
+        assert_eq!(resolve("https://dav.example.org").unwrap(), "/");
+        assert_eq!(resolve("calendars/").unwrap(), "/dav.php/calendars/");
+        // A scheme-relative href stays a path on the same host.
+        assert_eq!(resolve("//evil.example/x").unwrap(), "//evil.example/x");
+        for other in [
+            "https://evil.example/",
+            "http://dav.example.org/",
+            "https://dav.example.org:8443/",
+            "https://dav.example.org.evil.example/",
+            "https://dav.example.org@evil.example/",
+            "ftp://dav.example.org/",
+        ] {
+            assert!(resolve(other).is_err(), "{other}");
+        }
     }
 }

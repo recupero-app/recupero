@@ -6,16 +6,37 @@
 //! cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 //! ```
 //!
+//! The test account comes from `RECUPERO_SANDBOX_USER` and
+//! `RECUPERO_SANDBOX_PASSWORD`; in CI the sandbox action provides both.
 //! `RECUPERO_SANDBOX_URL` overrides the `CalDAV` URL (default
 //! `http://127.0.0.1:8800/dav.php/`). If `RECUPERO_SANDBOX_SEED_DATE` is
 //! set to the sandbox's seed date (`YYYY-MM-DD`), the dates are checked too.
 
 use jiff::{SignedDuration, civil};
-use recupero_caldav::{Client, DateValue, Error, TaskStatus, agent};
+use recupero_caldav::{Agent, Client, DateValue, Error, TaskStatus, agent};
 
-const USER: &str = "alex";
-/// Public test value of the sandbox, not a secret.
-const PASSWORD: &str = "recupero-dev";
+/// A required environment variable; the tests cannot run without it.
+fn required(name: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            panic!("{name} is not set; set it to the sandbox's test account (see README)")
+        })
+}
+
+fn user() -> String {
+    required("RECUPERO_SANDBOX_USER")
+}
+
+fn password() -> String {
+    required("RECUPERO_SANDBOX_PASSWORD")
+}
+
+/// A client for the sandbox's test account at `url`.
+fn client<'a>(agent: &'a Agent, url: &str) -> Client<'a> {
+    Client::new(agent, url, &user(), &password()).unwrap()
+}
 
 fn url() -> String {
     std::env::var("RECUPERO_SANDBOX_URL")
@@ -37,7 +58,7 @@ fn seed_date() -> Option<civil::Date> {
 #[test]
 fn discovers_the_task_list_only() {
     let agent = agent();
-    let client = Client::new(&agent, &url(), USER, PASSWORD).unwrap();
+    let client = client(&agent, &url());
     let lists = client.task_lists().unwrap();
     let hrefs: Vec<&str> = lists.iter().map(|c| c.href.as_str()).collect();
     assert_eq!(hrefs, ["/dav.php/calendars/alex/tasks/"]);
@@ -50,7 +71,7 @@ fn discovers_from_the_server_root() {
     let url = url();
     let root = &url[..url.find("/dav.php").unwrap()];
     let agent = agent();
-    let client = Client::new(&agent, root, USER, PASSWORD).unwrap();
+    let client = client(&agent, root);
     let lists = client.task_lists().unwrap();
     assert_eq!(lists.len(), 1);
     assert_eq!(lists[0].href, "/dav.php/calendars/alex/tasks/");
@@ -59,7 +80,7 @@ fn discovers_from_the_server_root() {
 #[test]
 fn reads_the_seeded_tasks() {
     let agent = agent();
-    let client = Client::new(&agent, &url(), USER, PASSWORD).unwrap();
+    let client = client(&agent, &url());
     let collection = client.collection("/dav.php/calendars/alex/tasks/").unwrap();
     assert!(collection.supports_vtodo);
 
@@ -109,7 +130,10 @@ fn reads_the_seeded_tasks() {
 #[test]
 fn reports_wrong_credentials() {
     let agent = agent();
-    let client = Client::new(&agent, &url(), USER, "wrong").unwrap();
+    // A wrong password derived from the real one (reversed; differs for
+    // any password that is not a palindrome).
+    let wrong: String = password().chars().rev().collect();
+    let client = Client::new(&agent, &url(), &user(), &wrong).unwrap();
     assert!(matches!(
         client.task_lists(),
         Err(Error::Status { status: 401, .. })
@@ -119,7 +143,7 @@ fn reports_wrong_credentials() {
 #[test]
 fn refuses_an_event_calendar_without_tasks() {
     let agent = agent();
-    let client = Client::new(&agent, &url(), USER, PASSWORD).unwrap();
+    let client = client(&agent, &url());
     let personal = client
         .collection("/dav.php/calendars/alex/personal/")
         .unwrap();

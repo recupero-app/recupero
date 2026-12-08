@@ -270,12 +270,12 @@ mod tests {
     use super::*;
     use recupero_config::parse;
 
-    fn instance(url: &str, secret: &str) -> Instance {
+    fn instance(url: &str, username: &str, secret: &str) -> Instance {
         parse(
             format!(
                 r#"{{"schema_version": 1, "timezone": "UTC",
                 "accounts": [{{"id": "home", "type": "caldav", "url": "{url}",
-                    "username": "alex", "password": {{"secret_file": "{secret}"}}}}],
+                    "username": "{username}", "password": {{"secret_file": "{secret}"}}}}],
                 "task_sources": [{{"id": "todos", "account": "home"}}],
                 "sync": {{"interval_seconds": 60}}}}"#
             )
@@ -291,7 +291,11 @@ mod tests {
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
         assert!(syncer.is_due(1));
 
-        let status = syncer.run(&instance("http://127.0.0.1:9/", "missing"), 1, &heartbeat);
+        let status = syncer.run(
+            &instance("http://127.0.0.1:9/", "alex", "missing"),
+            1,
+            &heartbeat,
+        );
         assert_eq!(status.task_count, 0);
         assert_eq!(status.last_success_at, None);
         assert_eq!(status.sources.len(), 1);
@@ -310,7 +314,11 @@ mod tests {
 
         // Nothing listens on port 9: a connection error, also not fatal.
         std::fs::write(dir.path().join("pw"), "x\n").unwrap();
-        let status = syncer.run(&instance("http://127.0.0.1:9/", "pw"), 2, &heartbeat);
+        let status = syncer.run(
+            &instance("http://127.0.0.1:9/", "alex", "pw"),
+            2,
+            &heartbeat,
+        );
         let error = status.sources[0].error.as_deref().unwrap();
         assert!(error.contains("connection failed"), "{error}");
     }
@@ -320,7 +328,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut syncer = Syncer::new(dir.path());
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
-        syncer.run(&instance("http://127.0.0.1:9/", "missing"), 1, &heartbeat);
+        syncer.run(
+            &instance("http://127.0.0.1:9/", "alex", "missing"),
+            1,
+            &heartbeat,
+        );
         let empty = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
         let status = syncer.run(&empty, 2, &heartbeat);
         assert_eq!(status.sources.len(), 0);
@@ -336,12 +348,19 @@ mod tests {
             .ok()
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| "http://127.0.0.1:8800/dav.php/".to_owned());
+        let required = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| panic!("{name} is not set; see README"))
+        };
+        let user = required("RECUPERO_SANDBOX_USER");
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("pw"), "recupero-dev\n").unwrap();
+        std::fs::write(dir.path().join("pw"), required("RECUPERO_SANDBOX_PASSWORD")).unwrap();
         let mut syncer = Syncer::new(dir.path());
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
 
-        let status = syncer.run(&instance(&url, "pw"), 1, &heartbeat);
+        let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
         assert_eq!(status.error, None, "{status:?}");
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
         assert_eq!(
@@ -350,7 +369,7 @@ mod tests {
         );
 
         // A second read with an unchanged change token keeps the to-dos.
-        let status = syncer.run(&instance(&url, "pw"), 1, &heartbeat);
+        let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
     }
 }
