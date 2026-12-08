@@ -1,0 +1,748 @@
+//! Turns tasks and calendar events into a plan.
+//!
+//! The mapping from `CalDAV` data and configuration to the planner's input is
+//! pure and tested here; [`Scheduler`] adds the reading of calendars and the
+//! writing of `plan.json`.
+
+use std::path::{Path, PathBuf};
+
+use jiff::civil::{Date, Time, time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use recupero_caldav::{DateValue, Event, EventStatus, Task};
+use recupero_config::{
+    BusyMode, DayHours, Instance, NextBlock, PlanStatus, Planning, write_atomic,
+};
+use recupero_planner::{self as planner, Outcome, Plan, Split};
+use serde_json::json;
+
+use crate::calendars::Calendars;
+use crate::health::Heartbeat;
+use crate::worker::now;
+
+/// File name of the plan inside the data directory.
+pub const PLAN_FILE_NAME: &str = "plan.json";
+/// Version of the `plan.json` format.
+pub const PLAN_SCHEMA_VERSION: u32 = 1;
+
+pub struct Scheduler {
+    calendars: Calendars,
+    plan_path: PathBuf,
+}
+
+impl Scheduler {
+    pub fn new(secrets_dir: &Path, data_dir: &Path) -> Self {
+        Self {
+            calendars: Calendars::new(secrets_dir),
+            plan_path: data_dir.join(PLAN_FILE_NAME),
+        }
+    }
+
+    /// Reads the busy times, plans `tasks` (with the id of their task
+    /// source), writes `plan.json` and reports the result.
+    pub fn run(
+        &mut self,
+        instance: &Instance,
+        tasks: &[(&str, &Task)],
+        heartbeat: &Heartbeat,
+    ) -> PlanStatus {
+        self.run_at(instance, tasks, heartbeat, Timestamp::now()).0
+    }
+
+    /// [`Scheduler::run`] as if it were `now`; also returns the plan.
+    fn run_at(
+        &mut self,
+        instance: &Instance,
+        tasks: &[(&str, &Task)],
+        heartbeat: &Heartbeat,
+        now: Timestamp,
+    ) -> (PlanStatus, Plan) {
+        let settings = settings(instance);
+        let end = planner::horizon_end(&settings, now);
+        let end = end.checked_add(settings.buffer).unwrap_or(end);
+        self.calendars.run(instance, now, end, heartbeat);
+
+        let events = self.calendars.events();
+        let plan = planner::plan(
+            &planner_tasks(instance, &settings.time_zone, tasks),
+            &busy(instance, &settings.time_zone, &events),
+            &settings,
+            now,
+        );
+        let mut json = serde_json::to_vec_pretty(&plan_json(&plan, &settings))
+            .expect("the plan serialises to JSON");
+        json.push(b'\n');
+        if let Err(error) = write_atomic(&self.plan_path, &json) {
+            eprintln!(
+                "warning: cannot write {}: {error}",
+                self.plan_path.display()
+            );
+        }
+        let mut status = plan_status(&plan);
+        status.error = self.calendars.error();
+        status.calendars = self.calendars.status();
+        (status, plan)
+    }
+}
+
+/// The planner's settings from the configuration.
+pub fn settings(instance: &Instance) -> planner::Settings {
+    let planning = &instance.planning;
+    planner::Settings {
+        // Validation guarantees a known time zone.
+        time_zone: TimeZone::get(&instance.timezone).unwrap_or(TimeZone::UTC),
+        horizon_days: planning.horizon_days,
+        min_block: minutes(planning.min_block_minutes),
+        buffer: minutes(planning.buffer_minutes),
+        contexts: contexts(planning),
+    }
+}
+
+/// Without configured contexts, one: Monday to Friday, 09:00 to 17:00.
+fn contexts(planning: &Planning) -> Vec<planner::Context> {
+    if planning.contexts.is_empty() {
+        let day = planner::Day {
+            windows: vec![planner::Window {
+                start: time(9, 0, 0, 0),
+                end: time(17, 0, 0, 0),
+            }],
+            budget: None,
+        };
+        let mut week: [planner::Day; 7] = Default::default();
+        for d in &mut week[..5] {
+            *d = day.clone();
+        }
+        return vec![planner::Context {
+            id: "default".to_owned(),
+            week,
+        }];
+    }
+    planning
+        .contexts
+        .iter()
+        .map(|c| planner::Context {
+            id: c.id.as_str().to_owned(),
+            week: std::array::from_fn(|i| c.hours.day(i).map_or_default(day)),
+        })
+        .collect()
+}
+
+fn day(hours: &DayHours) -> planner::Day {
+    planner::Day {
+        windows: hours
+            .windows
+            .iter()
+            .map(|w| planner::Window {
+                start: w.start.to_civil(),
+                end: w.end.to_civil(),
+            })
+            .collect(),
+        budget: hours.max_minutes.map(minutes),
+    }
+}
+
+fn default_context(planning: &Planning) -> usize {
+    planning
+        .contexts
+        .iter()
+        .position(|c| c.default)
+        .unwrap_or(0)
+}
+
+fn matches(categories: &[String], wanted: &[String]) -> bool {
+    categories.iter().any(|c| {
+        wanted
+            .iter()
+            .any(|w| w.trim().eq_ignore_ascii_case(c.trim()))
+    })
+}
+
+/// The open tasks as the planner sees them, every default applied.
+pub fn planner_tasks(
+    instance: &Instance,
+    tz: &TimeZone,
+    tasks: &[(&str, &Task)],
+) -> Vec<planner::Task> {
+    let planning = &instance.planning;
+    tasks
+        .iter()
+        .filter(|(_, t)| t.is_open())
+        .map(|&(source, task)| {
+            let rule = planning.categories.iter().find(|r| {
+                task.categories
+                    .iter()
+                    .any(|c| c.trim().eq_ignore_ascii_case(r.name.trim()))
+            });
+            let estimate = task
+                .estimate
+                .map(|e| e.duration)
+                .or_else(|| rule.and_then(|r| r.duration_minutes).map(minutes))
+                .unwrap_or_else(|| minutes(planning.default_duration_minutes));
+            let split = if rule.and_then(|r| r.split).unwrap_or(planning.split.enabled) {
+                Split::Yes {
+                    min_part: minutes(planning.split.min_part_minutes),
+                }
+            } else {
+                Split::No
+            };
+            let context = planning
+                .contexts
+                .iter()
+                .position(|c| matches(&task.categories, &c.task_categories))
+                .or_else(|| {
+                    planning
+                        .contexts
+                        .iter()
+                        .position(|c| c.task_sources.iter().any(|s| s.as_str() == source))
+                })
+                .unwrap_or_else(|| default_context(planning));
+            planner::Task {
+                uid: task.uid.clone(),
+                context,
+                duration: remaining(estimate, task.percent_complete),
+                due: task.due.map(|d| due(d, tz)),
+                earliest_start: task.start.map(|d| start(d, tz)),
+                priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
+                split,
+            }
+        })
+        .collect()
+}
+
+/// What is left of `estimate` after `percent` is done, in whole minutes
+/// (rounded up).
+fn remaining(estimate: SignedDuration, percent: Option<u8>) -> SignedDuration {
+    let done = i64::from(percent.unwrap_or(0).min(100));
+    let secs = estimate.as_secs() * (100 - done) / 100;
+    SignedDuration::from_secs((secs + 59) / 60 * 60)
+}
+
+/// A due date: an all-day value means the end of that day.
+fn due(value: DateValue, tz: &TimeZone) -> Timestamp {
+    match value {
+        DateValue::Date(d) => midnight(tz, d.tomorrow().unwrap_or(d)),
+        other => start(other, tz),
+    }
+}
+
+/// A start: an all-day value means the beginning of that day; a floating
+/// time is read in the configured time zone.
+fn start(value: DateValue, tz: &TimeZone) -> Timestamp {
+    match value {
+        DateValue::Instant(t) => t,
+        DateValue::Floating(dt) => tz.to_timestamp(dt).unwrap_or(Timestamp::MAX),
+        DateValue::Date(d) => midnight(tz, d),
+    }
+}
+
+fn midnight(tz: &TimeZone, date: Date) -> Timestamp {
+    tz.to_timestamp(date.to_datetime(Time::midnight()))
+        .unwrap_or(Timestamp::MAX)
+}
+
+/// The events that block time, with the contexts whose budget they count
+/// toward.
+pub fn busy(instance: &Instance, tz: &TimeZone, events: &[(&str, &Event)]) -> Vec<planner::Busy> {
+    let planning = &instance.planning;
+    events
+        .iter()
+        .filter_map(|&(calendar, event)| {
+            let mode = instance
+                .calendars
+                .iter()
+                .find(|c| c.id.as_str() == calendar)
+                .map_or(BusyMode::Auto, |c| c.busy);
+            let blocks = match mode {
+                BusyMode::Never => false,
+                BusyMode::Always => true,
+                BusyMode::Auto => !event.transparent,
+            };
+            // Cancelled events and Recupero's own blocks never block.
+            if !blocks || event.status == EventStatus::Cancelled || event.recupero_task.is_some() {
+                return None;
+            }
+            let (start, end) = event.span(tz)?;
+            let budget_of = planning
+                .contexts
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    c.calendars.iter().any(|id| id.as_str() == calendar)
+                        || matches(&event.categories, &c.event_categories)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            Some(planner::Busy {
+                start,
+                end,
+                budget_of,
+            })
+        })
+        .collect()
+}
+
+fn minutes(m: u32) -> SignedDuration {
+    SignedDuration::from_mins(i64::from(m))
+}
+
+fn rfc3339(t: Timestamp) -> String {
+    t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn outcome_name(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Scheduled => "scheduled",
+        Outcome::Late => "late",
+        Outcome::NoTime => "no_time",
+        Outcome::Deferred => "deferred",
+    }
+}
+
+/// The content of `plan.json`.
+pub fn plan_json(plan: &Plan, settings: &planner::Settings) -> serde_json::Value {
+    let context = |i: usize| settings.contexts.get(i).map_or("", |c| c.id.as_str());
+    json!({
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "planned_at": rfc3339(plan.start),
+        "horizon_end": rfc3339(plan.end),
+        "blocks": plan.blocks.iter().map(|b| json!({
+            "uid": b.uid,
+            "context": context(b.context),
+            "start": rfc3339(b.start),
+            "end": rfc3339(b.end),
+        })).collect::<Vec<_>>(),
+        "tasks": plan.tasks.iter().map(|t| json!({
+            "uid": t.uid,
+            "outcome": outcome_name(t.outcome),
+            "conflict": t.outcome.is_conflict(),
+            "overdue": t.overdue,
+            "planned_minutes": t.planned.as_secs() / 60,
+            "finish": t.finish.map(rfc3339),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The summary for `status.json`, without the calendar details.
+pub fn plan_status(plan: &Plan) -> PlanStatus {
+    let count = |f: &dyn Fn(&planner::TaskPlan) -> bool| {
+        u32::try_from(plan.tasks.iter().filter(|t| f(t)).count()).unwrap_or(u32::MAX)
+    };
+    PlanStatus {
+        planned_at: now(),
+        horizon_end: rfc3339(plan.end),
+        scheduled_task_count: count(&|t| matches!(t.outcome, Outcome::Scheduled | Outcome::Late)),
+        conflict_count: count(&|t| t.outcome.is_conflict()),
+        deferred_task_count: count(&|t| t.outcome == Outcome::Deferred),
+        overdue_task_count: count(&|t| t.overdue),
+        next_block: plan.blocks.first().map(|b| NextBlock {
+            uid: b.uid.clone(),
+            start: rfc3339(b.start),
+            end: rfc3339(b.end),
+        }),
+        error: None,
+        calendars: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+    use recupero_caldav::{Estimate, EstimateSource, TaskStatus};
+    use recupero_config::parse;
+
+    fn berlin() -> TimeZone {
+        TimeZone::get("Europe/Berlin").unwrap()
+    }
+
+    fn local(d: Date, h: i8, m: i8) -> Timestamp {
+        berlin()
+            .to_timestamp(d.to_datetime(time(h, m, 0, 0)))
+            .unwrap()
+    }
+
+    const CONFIG: &str = r#"{
+        "schema_version": 1, "timezone": "Europe/Berlin",
+        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.org/",
+                      "username": "alex", "password": {"secret_file": "pw"}}],
+        "task_sources": [{"id": "todos", "account": "home"}, {"id": "home-list", "account": "home"}],
+        "calendars": [
+            {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
+            {"id": "work", "account": "home", "collection": "/c/work/", "role": "busy"},
+            {"id": "birthdays", "account": "home", "collection": "/c/b/", "role": "busy", "busy": "never"},
+            {"id": "holidays", "account": "home", "collection": "/c/h/", "role": "busy", "busy": "always"}
+        ],
+        "planning": {
+            "default_duration_minutes": 25,
+            "split": {"enabled": true, "min_part_minutes": 30},
+            "contexts": [
+                {"id": "private", "hours": {"sat": {"windows": [{"start": "10:00", "end": "16:00"}]}},
+                 "task_sources": ["home-list"], "task_categories": ["Private"]},
+                {"id": "work", "default": true,
+                 "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}], "max_minutes": 510}},
+                 "calendars": ["work"], "event_categories": ["Work"]}
+            ],
+            "categories": [
+                {"name": "Call", "duration_minutes": 15, "split": false},
+                {"name": "Focus", "duration_minutes": 120, "priority": 3}
+            ]
+        }
+    }"#;
+
+    fn task(uid: &str) -> Task {
+        Task {
+            uid: uid.into(),
+            href: format!("/t/{uid}.ics"),
+            etag: None,
+            summary: None,
+            due: None,
+            start: None,
+            priority: None,
+            status: TaskStatus::NeedsAction,
+            completed: None,
+            percent_complete: None,
+            estimate: None,
+            categories: Vec::new(),
+        }
+    }
+
+    fn event(start: DateValue, end: DateValue) -> Event {
+        Event {
+            uid: "e".into(),
+            href: "/c/e.ics".into(),
+            start,
+            end: Some(end),
+            duration: None,
+            transparent: false,
+            status: EventStatus::Confirmed,
+            categories: Vec::new(),
+            recupero_task: None,
+            recurring: false,
+        }
+    }
+
+    #[test]
+    fn defaults_and_category_rules() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let tz = berlin();
+        let plain = task("plain");
+        let mut call = task("call");
+        call.categories = vec!["call".into()];
+        let mut focus = task("focus");
+        focus.categories = vec!["Other".into(), "FOCUS".into()];
+        focus.priority = Some(1);
+        let mut estimated = task("estimated");
+        estimated.categories = vec!["Call".into()];
+        estimated.estimate = Some(Estimate {
+            duration: SignedDuration::from_mins(50),
+            source: EstimateSource::EstimatedDuration,
+        });
+        let mut half = task("half");
+        half.estimate = Some(Estimate {
+            duration: SignedDuration::from_mins(45),
+            source: EstimateSource::EstimatedDuration,
+        });
+        half.percent_complete = Some(50);
+        let mut done = task("done");
+        done.status = TaskStatus::Completed;
+
+        let tasks = [plain, call, focus, estimated, half, done];
+        let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
+        let got = planner_tasks(&instance, &tz, &refs);
+        let summary: Vec<(&str, i64, Option<u8>, bool)> = got
+            .iter()
+            .map(|t| {
+                (
+                    t.uid.as_str(),
+                    t.duration.as_secs() / 60,
+                    t.priority,
+                    t.split != Split::No,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("plain", 25, None, true),
+                ("call", 15, None, false),
+                // The task's own priority wins over the rule's.
+                ("focus", 120, Some(1), true),
+                // The task's own estimate wins over the rule's duration.
+                ("estimated", 50, None, false),
+                // 50 % of 45 min done: 22.5 min left, rounded up.
+                ("half", 23, None, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn contexts_by_category_then_source_then_default() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let mut by_category = task("by-category");
+        by_category.categories = vec!["private".into()];
+        let by_source = task("by-source");
+        let other = task("other");
+        let tasks = [
+            ("todos", &by_category),
+            ("home-list", &by_source),
+            ("todos", &other),
+        ];
+        let got = planner_tasks(&instance, &berlin(), &tasks);
+        let contexts: Vec<usize> = got.iter().map(|t| t.context).collect();
+        // 0 = private, 1 = work (the default).
+        assert_eq!(contexts, [0, 0, 1]);
+    }
+
+    #[test]
+    fn all_day_and_floating_dates() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let tz = berlin();
+        let mut t = task("t");
+        t.due = Some(DateValue::Date(date(2027, 3, 27)));
+        t.start = Some(DateValue::Date(date(2027, 3, 26)));
+        let mut f = task("f");
+        f.due = Some(DateValue::Floating(date(2027, 3, 29).at(18, 0, 0, 0)));
+        let got = planner_tasks(&instance, &tz, &[("todos", &t), ("todos", &f)]);
+        // Due on an all-day date: the end of that day (here the start of
+        // the day the clocks change).
+        assert_eq!(got[0].due, Some(local(date(2027, 3, 28), 0, 0)));
+        assert_eq!(got[0].earliest_start, Some(local(date(2027, 3, 26), 0, 0)));
+        // Floating: local time in the configured zone (CEST by then).
+        assert_eq!(got[1].due.unwrap().to_string(), "2027-03-29T16:00:00Z");
+    }
+
+    #[test]
+    fn which_events_block_and_count() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let tz = berlin();
+        let day = date(2027, 3, 29);
+        let timed = event(
+            DateValue::Instant(local(day, 9, 0)),
+            DateValue::Instant(local(day, 10, 0)),
+        );
+        let mut transparent = timed.clone();
+        transparent.transparent = true;
+        let mut cancelled = timed.clone();
+        cancelled.status = EventStatus::Cancelled;
+        let mut own = timed.clone();
+        own.recupero_task = Some("task-1".into());
+        let mut tagged = timed.clone();
+        tagged.categories = vec!["work".into()];
+        let all_day = event(DateValue::Date(day), DateValue::Date(date(2027, 3, 30)));
+        let mut transparent_day = all_day.clone();
+        transparent_day.transparent = true;
+
+        let events = [
+            ("main", &timed),               // blocks
+            ("main", &transparent),         // auto + transparent: free
+            ("main", &cancelled),           // cancelled: free
+            ("main", &own),                 // own block: free
+            ("main", &tagged),              // blocks, counts for work by category
+            ("work", &timed),               // blocks, counts for work by calendar
+            ("birthdays", &timed),          // never
+            ("holidays", &transparent_day), // always, even if transparent
+            ("unknown", &all_day),          // not configured: auto
+        ];
+        let got = busy(&instance, &tz, &events);
+        let summary: Vec<(i64, Vec<usize>)> = got
+            .iter()
+            .map(|b| (b.end.duration_since(b.start).as_mins(), b.budget_of.clone()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (60, vec![]),
+                (60, vec![1]),
+                (60, vec![1]),
+                (24 * 60, vec![]),
+                (24 * 60, vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn implicit_context_without_configuration() {
+        let instance = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
+        let s = settings(&instance);
+        assert_eq!(s.contexts.len(), 1);
+        assert_eq!(s.contexts[0].week[0].windows.len(), 1);
+        assert_eq!(s.contexts[0].week[5].windows, []);
+        assert_eq!(s.horizon_days, 14);
+    }
+
+    #[test]
+    fn plan_output() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let s = settings(&instance);
+        let mut late = task("late");
+        late.due = Some(DateValue::Instant(local(date(2027, 3, 29), 8, 30)));
+        late.estimate = Some(Estimate {
+            duration: SignedDuration::from_mins(60),
+            source: EstimateSource::EstimatedDuration,
+        });
+        let tasks = planner_tasks(&instance, &s.time_zone, &[("todos", &late)]);
+        let plan = planner::plan(&tasks, &[], &s, local(date(2027, 3, 29), 7, 0));
+        let status = plan_status(&plan);
+        assert_eq!((status.scheduled_task_count, status.conflict_count), (1, 1));
+        let next = status.next_block.unwrap();
+        assert_eq!(next.uid, "late");
+        assert_eq!(next.start, "2027-03-29T06:00:00Z");
+
+        let json = plan_json(&plan, &s);
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["blocks"][0]["context"], "work");
+        assert_eq!(json["tasks"][0]["outcome"], "late");
+        assert_eq!(json["tasks"][0]["conflict"], true);
+        assert_eq!(json["tasks"][0]["planned_minutes"], 60);
+    }
+
+    /// Plans the sandbox scenario `full-week` (seed date 2027-03-28, the
+    /// day the clocks change); see crates/recupero-caldav/tests/sandbox.rs.
+    #[cfg(feature = "sandbox-tests")]
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+    fn plans_the_full_week_sandbox() {
+        use std::time::Duration;
+
+        use crate::sync::Syncer;
+
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if env("RECUPERO_SANDBOX_SCENARIO").as_deref() != Some("full-week") {
+            return;
+        }
+        let required =
+            |name: &str| env(name).unwrap_or_else(|| panic!("{name} is not set; see README"));
+        let url = required("RECUPERO_SANDBOX_URL");
+        let user = required("RECUPERO_SANDBOX_USER");
+        let seed: Date = env("RECUPERO_SANDBOX_SEED_DATE")
+            .unwrap_or_else(|| "2027-03-28".to_owned())
+            .parse()
+            .unwrap();
+        assert_eq!(
+            seed,
+            date(2027, 3, 28),
+            "the expectations below assume this seed date"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pw"), required("RECUPERO_SANDBOX_PASSWORD")).unwrap();
+
+        let base = url.trim_end_matches('/');
+        let path = |name: &str| {
+            let rest = base.split_once("://").map_or(base, |(_, r)| r);
+            let root = rest.find('/').map_or("", |i| &rest[i..]);
+            format!("{root}/calendars/{user}/{name}/")
+        };
+        let instance = parse(
+            format!(
+                r#"{{"schema_version": 1, "timezone": "Europe/Berlin",
+                "accounts": [{{"id": "sandbox", "type": "caldav", "url": "{url}",
+                    "username": "{user}", "password": {{"secret_file": "pw"}}}}],
+                "task_sources": [{{"id": "tasks", "account": "sandbox", "collection": "{tasks}"}}],
+                "calendars": [
+                    {{"id": "personal", "account": "sandbox", "collection": "{personal}", "role": "target"}},
+                    {{"id": "work", "account": "sandbox", "collection": "{work}", "role": "busy"}},
+                    {{"id": "birthdays", "account": "sandbox", "collection": "{birthdays}", "role": "busy", "busy": "never"}},
+                    {{"id": "holidays", "account": "sandbox", "collection": "{holidays}", "role": "busy", "busy": "always"}},
+                    {{"id": "absences", "account": "sandbox", "collection": "{absences}", "role": "busy"}}
+                ],
+                "planning": {{"contexts": [{{"id": "work", "default": true, "calendars": ["work"],
+                    "hours": {{
+                        "mon": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
+                        "tue": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
+                        "wed": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
+                        "thu": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
+                        "fri": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}}
+                    }}}}]}}}}"#,
+                tasks = path("tasks"),
+                personal = path("personal"),
+                work = path("work"),
+                birthdays = path("birthdays"),
+                holidays = path("holidays"),
+                absences = path("absences"),
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        let mut syncer = Syncer::new(dir.path());
+        let sync = syncer.run(&instance, 1, &heartbeat);
+        assert_eq!(sync.error, None, "{sync:?}");
+        assert_eq!(sync.open_task_count, 6);
+
+        let mut scheduler = Scheduler::new(dir.path(), dir.path());
+        let now = local(seed, 7, 0);
+        let (status, plan) = scheduler.run_at(&instance, &syncer.tasks(), &heartbeat, now);
+        assert_eq!(status.error, None, "{status:?}");
+        assert!(dir.path().join(PLAN_FILE_NAME).is_file());
+
+        // Monday to Thursday are full of work; Friday (day 5) is the first
+        // free day, in summer time after the clock change on day 0.
+        let outcome = |uid: &str| {
+            let uid = format!("recupero-full-week-task-{uid}");
+            plan.tasks.iter().find(|t| t.uid == uid).unwrap().clone()
+        };
+        let blocks = |uid: &str| {
+            let uid = format!("recupero-full-week-task-{uid}");
+            plan.blocks
+                .iter()
+                .filter(|b| b.uid == uid)
+                .map(|b| (b.start, b.end))
+                .collect::<Vec<_>>()
+        };
+        let friday = date(2027, 4, 2);
+        assert_eq!(
+            blocks("urgent-no-due").first().map(|b| b.0.to_string()),
+            Some("2027-04-02T06:00:00Z".to_owned())
+        );
+        // 6 h due on Tuesday 17:00 and 15 min due on Wednesday 18:00
+        // (floating): the work calendar leaves only gaps that the buffer
+        // eats. Both are planned late and reported.
+        let mut conflicts: Vec<String> = plan.conflicts().map(|t| t.uid.clone()).collect();
+        conflicts.sort();
+        assert_eq!(
+            conflicts,
+            [
+                "recupero-full-week-task-floating-due",
+                "recupero-full-week-task-too-long"
+            ]
+        );
+        assert_eq!(outcome("too-long").outcome, Outcome::Late);
+        // Half done: 2 of 4 h left, due Saturday; the talk may not start
+        // before Friday 09:00 and is due next Tuesday, which is taken by a
+        // conference. Both must go on Friday, ahead of the 6 h task even
+        // though that has the higher priority.
+        assert_eq!(outcome("half-done").planned, SignedDuration::from_hours(2));
+        for uid in ["half-done", "future-start", "urgent-no-due"] {
+            let t = outcome(uid);
+            assert_eq!(t.outcome, Outcome::Scheduled, "{uid}");
+            assert!(
+                blocks(uid)
+                    .iter()
+                    .all(|b| b.0 >= local(friday, 8, 0) && b.1 <= local(friday, 18, 0)),
+                "{uid}"
+            );
+        }
+        assert!(blocks("future-start")[0].0 >= local(friday, 9, 0));
+        // Friday's budget of 8.5 h holds.
+        let friday_minutes: i64 = plan
+            .blocks
+            .iter()
+            .filter(|b| b.start >= local(friday, 0, 0) && b.end <= local(date(2027, 4, 3), 0, 0))
+            .map(|b| b.end.duration_since(b.start).as_mins())
+            .sum();
+        assert!(friday_minutes <= 510, "{friday_minutes}");
+
+        // No block touches a time that is busy.
+        let events = scheduler.calendars.events();
+        let taken = busy(&instance, &berlin(), &events);
+        for block in &plan.blocks {
+            for b in &taken {
+                assert!(
+                    block.end <= b.start || block.start >= b.end,
+                    "{block:?} overlaps {b:?}"
+                );
+            }
+        }
+    }
+}
