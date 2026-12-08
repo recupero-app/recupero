@@ -1,4 +1,4 @@
-use recupero_config::{ConfigError, Instance, diff, parse};
+use recupero_config::{BusyMode, ConfigError, Instance, Planning, diff, parse};
 use serde_json::{Value, json};
 
 const EXAMPLE: &str = include_str!("example.json");
@@ -24,7 +24,7 @@ fn error_after(change: impl FnOnce(&mut Value)) -> ConfigError {
 fn example_is_valid_and_round_trips() {
     let instance = parse(EXAMPLE.as_bytes()).unwrap();
     assert_eq!(instance.accounts.len(), 1);
-    assert_eq!(instance.calendars.len(), 2);
+    assert_eq!(instance.calendars.len(), 4);
     let again = parse(&serde_json::to_vec(&instance).unwrap()).unwrap();
     assert_eq!(instance, again);
 }
@@ -142,7 +142,11 @@ fn diff_reports_only_what_differs() {
 
     let first = diff(None, &old);
     assert_eq!(first.accounts.added, ["home"]);
-    assert_eq!(first.calendars.added, ["main", "work"]);
+    assert_eq!(
+        first.calendars.added,
+        ["main", "work", "birthdays", "holidays"]
+    );
+    assert!(first.planning_changed);
 
     assert!(diff(Some(&old), &old).is_empty());
 
@@ -189,4 +193,266 @@ fn sync_interval_has_a_default_and_is_diffed() {
     assert!(!changes.is_empty());
     let same = parse(br#"{"schema_version": 1, "timezone": "UTC", "sync": {}}"#).unwrap();
     assert!(diff(Some(&old), &same).is_empty());
+}
+
+#[test]
+fn planning_has_defaults_when_missing() {
+    let instance = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
+    let planning = &instance.planning;
+    assert_eq!(*planning, Planning::default());
+    assert_eq!(planning.horizon_days, 14);
+    assert_eq!(planning.default_duration_minutes, 30);
+    assert_eq!(planning.min_block_minutes, 15);
+    assert_eq!(planning.buffer_minutes, 10);
+    assert!(planning.split.enabled);
+    assert_eq!(planning.split.min_part_minutes, 30);
+    assert_eq!(planning.contexts.len(), 0);
+    assert_eq!(planning.categories.len(), 0);
+
+    // Missing fields inside a present block get their defaults too.
+    let partial = parse(
+        br#"{"schema_version": 1, "timezone": "UTC", "planning": {"split": {"enabled": false}}}"#,
+    )
+    .unwrap();
+    assert!(!partial.planning.split.enabled);
+    assert_eq!(partial.planning.split.min_part_minutes, 30);
+    assert_eq!(partial.planning.horizon_days, 14);
+}
+
+#[test]
+fn example_planning_is_read() {
+    let instance = parse(EXAMPLE.as_bytes()).unwrap();
+    let busy: Vec<BusyMode> = instance.calendars.iter().map(|c| c.busy).collect();
+    assert_eq!(
+        busy,
+        [
+            BusyMode::Auto,
+            BusyMode::Auto,
+            BusyMode::Never,
+            BusyMode::Always
+        ]
+    );
+
+    let planning = &instance.planning;
+    assert_eq!(planning.contexts.len(), 2);
+    let work = &planning.contexts[0];
+    assert_eq!(work.id.as_str(), "work");
+    assert!(work.default);
+    let monday = work.hours.day(0).unwrap();
+    assert_eq!(monday.max_minutes, Some(510));
+    assert_eq!(
+        monday.windows[0].start.to_civil(),
+        jiff::civil::time(8, 0, 0, 0)
+    );
+    assert!(work.hours.day(5).is_none());
+    assert!(work.hours.day(7).is_none());
+    assert_eq!(work.calendars[0].as_str(), "work");
+
+    let private = &planning.contexts[1];
+    assert!(!private.default);
+    assert_eq!(
+        private.hours.day(5).unwrap().windows[0].end.to_civil(),
+        jiff::civil::time(16, 0, 0, 0)
+    );
+    assert!(private.hours.day(6).is_none());
+
+    assert_eq!(planning.categories[0].name, "Call");
+    assert_eq!(planning.categories[0].split, Some(false));
+    assert_eq!(planning.categories[1].priority, Some(3));
+}
+
+#[test]
+fn clock_time_24_00_is_end_of_day() {
+    let mut value = example();
+    value["planning"]["contexts"][1]["hours"]["sun"] =
+        json!({"windows": [{"start": "00:00", "end": "24:00"}]});
+    let instance = parse_value(&value).unwrap();
+    let sunday = instance.planning.contexts[1].hours.day(6).unwrap();
+    assert_eq!(sunday.windows[0].start.to_civil(), jiff::civil::Time::MIN);
+    assert_eq!(sunday.windows[0].end.to_civil(), jiff::civil::Time::MAX);
+}
+
+#[test]
+fn planning_round_trips_without_spurious_fields() {
+    let instance = parse(EXAMPLE.as_bytes()).unwrap();
+    let written = serde_json::to_value(&instance).unwrap();
+    // Omitted optional values stay omitted.
+    assert!(
+        written["planning"]["contexts"][1]["hours"]
+            .get("sun")
+            .is_none()
+    );
+    assert!(
+        written["planning"]["contexts"][1]["hours"]["mon"]
+            .get("max_minutes")
+            .is_none()
+    );
+    assert!(
+        written["planning"]["categories"][0]
+            .get("priority")
+            .is_none()
+    );
+    let again = parse_value(&written).unwrap();
+    assert_eq!(instance, again);
+}
+
+#[test]
+fn planning_settings_errors_point_at_the_value() {
+    let cases: [(&str, Change); 12] = [
+        ("/planning/horizon_days", |v| {
+            v["planning"]["horizon_days"] = json!(0);
+        }),
+        ("/planning/horizon_days", |v| {
+            v["planning"]["horizon_days"] = json!(91);
+        }),
+        ("/planning/default_duration_minutes", |v| {
+            v["planning"]["default_duration_minutes"] = json!(0);
+        }),
+        ("/planning/default_duration_minutes", |v| {
+            v["planning"]["default_duration_minutes"] = json!(1441);
+        }),
+        ("/planning/min_block_minutes", |v| {
+            v["planning"]["min_block_minutes"] = json!(4);
+        }),
+        ("/planning/min_block_minutes", |v| {
+            v["planning"]["min_block_minutes"] = json!(481);
+        }),
+        ("/planning/buffer_minutes", |v| {
+            v["planning"]["buffer_minutes"] = json!(241);
+        }),
+        ("/planning/split/min_part_minutes", |v| {
+            v["planning"]["split"]["min_part_minutes"] = json!(4);
+        }),
+        ("/planning/split/min_part_minutes", |v| {
+            v["planning"]["split"]["min_part_minutes"] = json!(1441);
+        }),
+        ("/planning/contexts/1/id", |v| {
+            v["planning"]["contexts"][1]["id"] = json!("work");
+        }),
+        ("/planning/contexts/1/id", |v| {
+            v["planning"]["contexts"][1]["id"] = json!("Private");
+        }),
+        ("/planning/contexts/1/default", |v| {
+            v["planning"]["contexts"][1]["default"] = json!(true);
+        }),
+    ];
+    for (path, change) in cases {
+        let error = error_after(change);
+        assert_eq!(error.path.as_deref(), Some(path), "{error}");
+    }
+}
+
+#[test]
+fn planning_hours_and_rules_errors_point_at_the_value() {
+    let cases: [(&str, Change); 21] = [
+        ("/planning/contexts/0/hours/mon/windows/0/start", |v| {
+            v["planning"]["contexts"][0]["hours"]["mon"]["windows"][0]["start"] = json!("8:00");
+        }),
+        ("/planning/contexts/0/hours/mon/windows/0/end", |v| {
+            v["planning"]["contexts"][0]["hours"]["mon"]["windows"][0]["end"] = json!("24:01");
+        }),
+        ("/planning/contexts/0/hours/tue/windows/0/end", |v| {
+            v["planning"]["contexts"][0]["hours"]["tue"]["windows"][0]["end"] = json!("25:00");
+        }),
+        ("/planning/contexts/0/hours/wed/windows/0/start", |v| {
+            v["planning"]["contexts"][0]["hours"]["wed"]["windows"][0]["start"] = json!("08:60");
+        }),
+        ("/planning/contexts/0/hours/mon/windows/1/end", |v| {
+            v["planning"]["contexts"][0]["hours"]["mon"]["windows"] = json!([
+                {"start": "08:00", "end": "12:00"},
+                {"start": "13:00", "end": "13:00"}
+            ]);
+        }),
+        ("/planning/contexts/0/hours/fri/windows/0/end", |v| {
+            v["planning"]["contexts"][0]["hours"]["fri"]["windows"][0]["end"] = json!("07:00");
+        }),
+        ("/planning/contexts/1/hours/sat/windows/1/start", |v| {
+            v["planning"]["contexts"][1]["hours"]["sat"]["windows"] = json!([
+                {"start": "10:00", "end": "12:00"},
+                {"start": "11:00", "end": "16:00"}
+            ]);
+        }),
+        ("/planning/contexts/1/hours/sat/windows/1/start", |v| {
+            v["planning"]["contexts"][1]["hours"]["sat"]["windows"] = json!([
+                {"start": "14:00", "end": "16:00"},
+                {"start": "10:00", "end": "12:00"}
+            ]);
+        }),
+        ("/planning/contexts/0/hours/thu/max_minutes", |v| {
+            v["planning"]["contexts"][0]["hours"]["thu"]["max_minutes"] = json!(0);
+        }),
+        ("/planning/contexts/0/hours/thu/max_minutes", |v| {
+            v["planning"]["contexts"][0]["hours"]["thu"]["max_minutes"] = json!(1441);
+        }),
+        ("/planning/contexts/0/calendars/0", |v| {
+            v["planning"]["contexts"][0]["calendars"] = json!(["office"]);
+        }),
+        ("/planning/contexts/1/task_sources/1", |v| {
+            v["planning"]["contexts"][1]["task_sources"] = json!(["todos", "chores"]);
+        }),
+        ("/planning/contexts/0/event_categories/0", |v| {
+            v["planning"]["contexts"][0]["event_categories"] = json!(["  "]);
+        }),
+        ("/planning/contexts/1/task_categories/1", |v| {
+            v["planning"]["contexts"][1]["task_categories"] = json!(["Private", ""]);
+        }),
+        ("/planning/categories/0/name", |v| {
+            v["planning"]["categories"][0]["name"] = json!(" ");
+        }),
+        ("/planning/categories/1/name", |v| {
+            v["planning"]["categories"][1]["name"] = json!("call ");
+        }),
+        ("/planning/categories/0/duration_minutes", |v| {
+            v["planning"]["categories"][0]["duration_minutes"] = json!(0);
+        }),
+        ("/planning/categories/0/duration_minutes", |v| {
+            v["planning"]["categories"][0]["duration_minutes"] = json!(1441);
+        }),
+        ("/planning/categories/1/priority", |v| {
+            v["planning"]["categories"][1]["priority"] = json!(0);
+        }),
+        ("/planning/categories/1/priority", |v| {
+            v["planning"]["categories"][1]["priority"] = json!(10);
+        }),
+        ("/calendars/2/busy", |v| {
+            v["calendars"][2]["busy"] = json!("sometimes");
+        }),
+    ];
+    for (path, change) in cases {
+        let error = error_after(change);
+        assert_eq!(error.path.as_deref(), Some(path), "{error}");
+    }
+}
+
+#[test]
+fn planning_unknown_fields_are_rejected() {
+    let error = error_after(|v| v["planning"]["horizon"] = json!(7));
+    assert!(error.message.contains("horizon"), "{error}");
+    let error = error_after(|v| v["planning"]["contexts"][0]["hours"]["monday"] = json!({}));
+    assert!(error.message.contains("monday"), "{error}");
+    let error = error_after(|v| v["planning"]["categories"][0]["colour"] = json!("red"));
+    assert!(error.message.contains("colour"), "{error}");
+}
+
+#[test]
+fn planning_and_busy_changes_are_diffed() {
+    let old = parse(EXAMPLE.as_bytes()).unwrap();
+
+    let mut value = example();
+    value["planning"]["buffer_minutes"] = json!(5);
+    let changes = diff(Some(&old), &parse_value(&value).unwrap());
+    assert!(changes.planning_changed);
+    assert!(!changes.is_empty());
+    assert!(changes.calendars.is_empty());
+
+    let mut value = example();
+    value["calendars"][1]["busy"] = json!("always");
+    let changes = diff(Some(&old), &parse_value(&value).unwrap());
+    assert!(!changes.planning_changed);
+    assert_eq!(changes.calendars.changed, ["work"]);
+
+    // Writing out the default explicitly changes nothing.
+    let mut value = example();
+    value["calendars"][0]["busy"] = json!("auto");
+    assert!(diff(Some(&old), &parse_value(&value).unwrap()).is_empty());
 }

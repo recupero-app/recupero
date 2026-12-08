@@ -2,15 +2,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use ureq::Agent;
 use ureq::http::{Method, Request};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-use crate::ical::{ParseError, parse_task};
-use crate::task::Task;
+use crate::event::Event;
+use crate::ical::{ParseError, parse_events, parse_task};
+use crate::task::{DateValue, Task};
 use crate::xml::{
     CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_HOME_SET, PROPFIND_PRINCIPAL,
-    REPORT_VTODOS, Response, parse_multistatus,
+    REPORT_VTODOS, Response, parse_multistatus, report_vevents,
 };
 
 /// Redirects followed per request, all on the same host.
@@ -100,6 +103,9 @@ pub struct Collection {
     /// Whether the collection may hold to-dos. A calendar that does not
     /// list its components may hold any.
     pub supports_vtodo: bool,
+    /// Whether the collection may hold events. A calendar that does not
+    /// list its components may hold any.
+    pub supports_vevent: bool,
     /// Changes whenever the collection's content changes (`sync-token`, or
     /// `getctag` on servers without one).
     pub change_token: Option<String>,
@@ -119,6 +125,14 @@ pub struct CalendarObject {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tasks {
     pub tasks: Vec<Task>,
+    /// Calendar objects that could not be read, with the reason.
+    pub skipped: Vec<(String, ParseError)>,
+}
+
+/// The events of one collection in a time range.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Events {
+    pub events: Vec<Event>,
     /// Calendar objects that could not be read, with the reason.
     pub skipped: Vec<(String, ParseError)>,
 }
@@ -206,6 +220,32 @@ impl<'a> Client<'a> {
             .collect())
     }
 
+    /// Reads the events of a collection that overlap `start..end`. The
+    /// server expands recurring events into their occurrences in that range
+    /// (RFC 4791, 9.6.5), so each occurrence is an [`Event`] of its own.
+    /// Sorted by `UID`, href and start.
+    pub fn events(&self, path: &str, start: Timestamp, end: Timestamp) -> Result<Events, Error> {
+        let body = report_vevents(&utc_basic(start), &utc_basic(end));
+        let responses = self.multistatus("REPORT", path, "1", &body)?;
+        let mut out = Events::default();
+        for response in &responses {
+            let Some(data) = response.text(CALDAV, "calendar-data") else {
+                continue;
+            };
+            let href = self
+                .resolve(&response.href)
+                .unwrap_or_else(|_| response.href.clone());
+            match parse_events(&href, data) {
+                Ok(events) => out.events.extend(events),
+                Err(e) => out.skipped.push((href, e)),
+            }
+        }
+        out.events.sort_by(|a, b| {
+            (&a.uid, &a.href, sort_key(a.start)).cmp(&(&b.uid, &b.href, sort_key(b.start)))
+        });
+        Ok(out)
+    }
+
     fn principal(&self) -> Result<String, Error> {
         // The error to report: the first one, unless a later one says more
         // than "no WebDAV here" (404/405), e.g. a refused redirect.
@@ -271,6 +311,7 @@ impl<'a> Client<'a> {
             href: self.resolve(&response.href).ok()?,
             display_name: response.text(DAV, "displayname").map(str::to_owned),
             supports_vtodo: components.is_empty() || components.iter().any(|c| c == "VTODO"),
+            supports_vevent: components.is_empty() || components.iter().any(|c| c == "VEVENT"),
             change_token: response
                 .text(DAV, "sync-token")
                 .or_else(|| response.text(CALSERVER, "getctag"))
@@ -405,6 +446,25 @@ fn split_url(url: &str) -> Result<(String, String), Error> {
     ))
 }
 
+/// A point in time in UTC basic format, `YYYYMMDDTHHMMSSZ`, as `CalDAV`
+/// time ranges want it. Fractions of a second are cut off.
+fn utc_basic(t: Timestamp) -> String {
+    TimeZone::UTC
+        .to_datetime(t)
+        .strftime("%Y%m%dT%H%M%SZ")
+        .to_string()
+}
+
+/// A start that sorts in a fixed order without a time zone: instants by
+/// their UTC wall-clock time, dates at midnight.
+fn sort_key(start: DateValue) -> jiff::civil::DateTime {
+    match start {
+        DateValue::Instant(t) => TimeZone::UTC.to_datetime(t),
+        DateValue::Floating(dt) => dt,
+        DateValue::Date(d) => d.to_datetime(jiff::civil::Time::midnight()),
+    }
+}
+
 fn base64(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
@@ -437,6 +497,12 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"alex:recupero-dev"), "YWxleDpyZWN1cGVyby1kZXY=");
+    }
+
+    #[test]
+    fn formats_time_ranges_in_utc() {
+        let t: Timestamp = "2027-03-28T01:30:00.75+01:00".parse().unwrap();
+        assert_eq!(utc_basic(t), "20270328T003000Z");
     }
 
     #[test]

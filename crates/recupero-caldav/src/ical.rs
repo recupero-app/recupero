@@ -1,13 +1,14 @@
-//! Just enough of iCalendar (RFC 5545) to read to-dos.
+//! Just enough of iCalendar (RFC 5545) to read to-dos and events.
 
 use std::fmt;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, civil};
 
+use crate::event::{Event, EventStatus};
 use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 
-/// Why a calendar object could not be read as a task.
+/// Why a calendar object could not be read as a task or event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError(String);
 
@@ -101,7 +102,63 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
             .and_then(|p| p.value.trim().parse::<u8>().ok())
             .filter(|p| *p <= 100),
         estimate,
+        categories: categories(&props),
     }))
+}
+
+/// Reads the events in one calendar object (the text of a `.ics`
+/// resource): every `VEVENT` directly inside `VCALENDAR`, in order.
+///
+/// Each `VEVENT` becomes one [`Event`], overrides (`RECURRENCE-ID`)
+/// included: with server-side expansion (`CALDAV:expand`) every occurrence
+/// is a `VEVENT` with a `RECURRENCE-ID`, the first one too. `href` is
+/// stored in the events as given.
+pub fn parse_events(href: &str, ics: &str) -> Result<Vec<Event>, ParseError> {
+    components(ics, "VEVENT")?
+        .iter()
+        .map(|props| event(href, props))
+        .collect()
+}
+
+fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
+    let first = |name: &str| props.iter().find(|p| p.name == name);
+    let uid = first("UID")
+        .map(|p| p.value.trim())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| error("VEVENT without UID"))?
+        .to_owned();
+    let at = |name: &str| -> Result<Option<DateValue>, ParseError> {
+        first(name)
+            .map(|p| date_value(p).map_err(|e| error(format!("{name}: {e}"))))
+            .transpose()
+    };
+    let start = at("DTSTART")?.ok_or_else(|| error(format!("VEVENT {uid} without DTSTART")))?;
+    let end = at("DTEND")?;
+    let status = match first("STATUS").map(|p| p.value.trim().to_ascii_uppercase()) {
+        Some(s) if s == "TENTATIVE" => EventStatus::Tentative,
+        Some(s) if s == "CANCELLED" => EventStatus::Cancelled,
+        _ => EventStatus::Confirmed,
+    };
+    Ok(Event {
+        href: href.to_owned(),
+        start,
+        // RFC 5545 allows only one of the two; DTEND wins.
+        duration: if end.is_none() {
+            first("DURATION").and_then(|p| parse_duration(p.value.trim()))
+        } else {
+            None
+        },
+        end,
+        transparent: first("TRANSP")
+            .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("TRANSPARENT")),
+        status,
+        categories: categories(props),
+        recupero_task: first("X-RECUPERO-RELATED-TO")
+            .map(|p| unescape_text(p.value.trim()))
+            .filter(|v| !v.is_empty()),
+        recurring: props.iter().any(|p| p.name == "RRULE" || p.name == "RDATE"),
+        uid,
+    })
 }
 
 /// A usable estimate: a positive duration. Anything else is ignored.
@@ -115,7 +172,17 @@ fn estimate(property: Option<&Property>, source: EstimateSource) -> Option<Estim
 /// The properties of the first `VTODO` without `RECURRENCE-ID`, without
 /// those of nested components such as `VALARM`.
 fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
+    Ok(components(ics, "VTODO")?
+        .into_iter()
+        .find(|props| !props.iter().any(|p| p.name == "RECURRENCE-ID")))
+}
+
+/// The properties of every `component` (an upper-case name such as
+/// `VEVENT`) directly inside `VCALENDAR`, in order, each without those of
+/// nested components such as `VALARM`.
+fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseError> {
     let mut stack: Vec<String> = Vec::new();
+    let mut found = Vec::new();
     let mut current: Option<Vec<Property>> = None;
     for line in unfold(ics) {
         if line.trim().is_empty() {
@@ -124,27 +191,26 @@ fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
         let property = content_line(&line)?;
         match property.name.as_str() {
             "BEGIN" => {
-                let component = property.value.trim().to_ascii_uppercase();
-                if component == "VTODO" && stack.last().is_some_and(|c| c == "VCALENDAR") {
+                let name = property.value.trim().to_ascii_uppercase();
+                if name == component && stack.last().is_some_and(|c| c == "VCALENDAR") {
                     current = Some(Vec::new());
                 }
-                stack.push(component);
+                stack.push(name);
             }
             "END" => {
-                let component = property.value.trim().to_ascii_uppercase();
-                if stack.pop().as_deref() != Some(component.as_str()) {
-                    return Err(error(format!("unbalanced END:{component}")));
+                let name = property.value.trim().to_ascii_uppercase();
+                if stack.pop().as_deref() != Some(name.as_str()) {
+                    return Err(error(format!("unbalanced END:{name}")));
                 }
-                if component == "VTODO"
+                if name == component
                     && stack.last().is_some_and(|c| c == "VCALENDAR")
                     && let Some(props) = current.take()
-                    && !props.iter().any(|p| p.name == "RECURRENCE-ID")
                 {
-                    return Ok(Some(props));
+                    found.push(props);
                 }
             }
             _ => {
-                if stack.last().is_some_and(|c| c == "VTODO")
+                if stack.last().is_some_and(|c| c == component)
                     && let Some(props) = current.as_mut()
                 {
                     props.push(property);
@@ -152,7 +218,45 @@ fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
             }
         }
     }
-    Ok(None)
+    Ok(found)
+}
+
+/// `CATEGORIES` of a component: the values of all its `CATEGORIES`
+/// properties, trimmed, without empty ones and without repeats that differ
+/// only in case (the first spelling wins), in order.
+fn categories(props: &[Property]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for property in props.iter().filter(|p| p.name == "CATEGORIES") {
+        for raw in split_unescaped(&property.value, ',') {
+            let category = unescape_text(raw);
+            let category = category.trim();
+            let key = category.to_lowercase();
+            if !category.is_empty() && !out.iter().any(|c| c.to_lowercase() == key) {
+                out.push(category.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Splits a list of TEXT values at separators that are not escaped with a
+/// backslash. The parts are still escaped.
+fn split_unescaped(s: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut escaped = false;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == separator {
+            parts.push(&s[start..i]);
+            start = i + c.len_utf8();
+        }
+    }
+    parts.push(&s[start..]);
+    parts
 }
 
 /// Splits into logical lines: a line break followed by a space or tab
@@ -509,5 +613,213 @@ mod tests {
         assert!(t.is_open());
         assert_eq!(t.href, "/t.ics");
         assert_eq!(t.etag.as_deref(), Some("\"1\""));
+        assert_eq!(t.categories, Vec::<String>::new());
+    }
+
+    #[test]
+    fn reads_categories() {
+        let t = task(&wrap(
+            "UID:a\r\nCATEGORIES:Work, deep work ,,Calls\\, short\r\nCATEGORIES;LANGUAGE=en:work\r\n\
+             CATEGORIES:A\\;B,Back\\\\slash,Two\\nlines, Deep Work,ÄRGER,ärger",
+        ));
+        assert_eq!(
+            t.categories,
+            [
+                "Work",
+                "deep work",
+                "Calls, short",
+                "A;B",
+                "Back\\slash",
+                "Two\nlines",
+                "ÄRGER"
+            ]
+        );
+    }
+
+    fn calendar(events: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    fn one_event(body: &str) -> Event {
+        let mut events = parse_events(
+            "/e.ics",
+            &calendar(&format!("BEGIN:VEVENT\r\n{body}\r\nEND:VEVENT\r\n")),
+        )
+        .unwrap();
+        assert_eq!(events.len(), 1);
+        events.remove(0)
+    }
+
+    fn berlin() -> TimeZone {
+        TimeZone::get("Europe/Berlin").unwrap()
+    }
+
+    fn ts(s: &str) -> jiff::Timestamp {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn reads_event_fields() {
+        let e = one_event(
+            "UID:e1\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T100000Z\r\nSUMMARY:x\r\n\
+             CATEGORIES:Focus,focus",
+        );
+        assert_eq!(e.uid, "e1");
+        assert_eq!(e.href, "/e.ics");
+        assert_eq!(e.start, DateValue::Instant(ts("2027-01-05T09:00:00Z")));
+        assert_eq!(e.duration, None);
+        assert!(!e.transparent);
+        assert_eq!(e.status, EventStatus::Confirmed);
+        assert_eq!(e.categories, ["Focus"]);
+        assert_eq!(e.recupero_task, None);
+        assert!(!e.recurring);
+        assert_eq!(
+            e.span(&berlin()),
+            Some((ts("2027-01-05T09:00:00Z"), ts("2027-01-05T10:00:00Z")))
+        );
+
+        let e = one_event(
+            "UID:e2\r\nDTSTART:20270105T090000Z\r\nTRANSP:transparent\r\nSTATUS:CANCELLED\r\n\
+             X-RECUPERO-RELATED-TO:task-1",
+        );
+        assert!(e.transparent);
+        assert_eq!(e.status, EventStatus::Cancelled);
+        assert_eq!(e.recupero_task.as_deref(), Some("task-1"));
+        let e =
+            one_event("UID:e3\r\nDTSTART:20270105T090000Z\r\nTRANSP:OPAQUE\r\nSTATUS:tentative");
+        assert!(!e.transparent);
+        assert_eq!(e.status, EventStatus::Tentative);
+        let e = one_event("UID:e4\r\nDTSTART:20270105T090000Z\r\nSTATUS:FOO");
+        assert_eq!(e.status, EventStatus::Confirmed);
+    }
+
+    #[test]
+    fn event_ends() {
+        let tz = berlin();
+        // DTEND wins over DURATION.
+        let e = one_event(
+            "UID:a\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\nDURATION:PT2H",
+        );
+        assert_eq!(e.duration, None);
+        assert_eq!(e.span(&tz).unwrap().1, ts("2027-01-05T09:30:00Z"));
+        let e = one_event("UID:a\r\nDTSTART:20270105T090000Z\r\nDURATION:PT2H");
+        assert_eq!(e.end, None);
+        assert_eq!(e.duration, Some(SignedDuration::from_hours(2)));
+        assert_eq!(e.span(&tz).unwrap().1, ts("2027-01-05T11:00:00Z"));
+        // No end and no duration: a date-time event takes no time.
+        let e = one_event("UID:a\r\nDTSTART:20270105T090000Z");
+        assert_eq!(e.span(&tz), None);
+        // End before start.
+        let e = one_event("UID:a\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T080000Z");
+        assert_eq!(e.span(&tz), None);
+        let e = one_event("UID:a\r\nDTSTART:20270105T090000Z\r\nDURATION:-PT1H");
+        assert_eq!(e.span(&tz), None);
+    }
+
+    #[test]
+    fn all_day_events() {
+        let tz = berlin();
+        // One day without DTEND, on the day the clocks go forward.
+        let e = one_event("UID:a\r\nDTSTART;VALUE=DATE:20270328");
+        assert_eq!(e.start, DateValue::Date(civil::date(2027, 3, 28)));
+        assert_eq!(
+            e.span(&tz),
+            Some((ts("2027-03-27T23:00:00Z"), ts("2027-03-28T22:00:00Z")))
+        );
+        // Several days.
+        let e = one_event("UID:a\r\nDTSTART;VALUE=DATE:20270405\r\nDTEND;VALUE=DATE:20270409");
+        assert_eq!(
+            e.span(&tz),
+            Some((ts("2027-04-04T22:00:00Z"), ts("2027-04-08T22:00:00Z")))
+        );
+        assert_eq!(
+            e.span(&TimeZone::UTC),
+            Some((ts("2027-04-05T00:00:00Z"), ts("2027-04-09T00:00:00Z")))
+        );
+        let e = one_event("UID:a\r\nDTSTART;VALUE=DATE:20270405\r\nDURATION:P2D");
+        assert_eq!(e.span(&tz).unwrap().1, ts("2027-04-06T22:00:00Z"));
+    }
+
+    #[test]
+    fn floating_and_zoned_events() {
+        let tz = berlin();
+        let e = one_event("UID:a\r\nDTSTART:20270105T090000\r\nDTEND:20270105T100000");
+        assert_eq!(
+            e.start,
+            DateValue::Floating(civil::date(2027, 1, 5).at(9, 0, 0, 0))
+        );
+        assert_eq!(
+            e.span(&tz),
+            Some((ts("2027-01-05T08:00:00Z"), ts("2027-01-05T09:00:00Z")))
+        );
+        let e = one_event(
+            "UID:a\r\nDTSTART;TZID=Europe/Berlin:20270330T140000\r\nDTEND;TZID=Europe/Berlin:20270330T143000",
+        );
+        assert_eq!(e.start, DateValue::Instant(ts("2027-03-30T12:00:00Z")));
+        assert_eq!(
+            e.span(&TimeZone::UTC),
+            Some((ts("2027-03-30T12:00:00Z"), ts("2027-03-30T12:30:00Z")))
+        );
+    }
+
+    #[test]
+    fn reads_expanded_occurrences() {
+        // As sabre/dav answers with CALDAV:expand: every occurrence carries
+        // a RECURRENCE-ID, the first one too, and none an RRULE.
+        let ics = calendar(
+            "BEGIN:VEVENT\r\nUID:probe-weekly\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T100000Z\r\n\
+             SUMMARY:Weekly\r\nRECURRENCE-ID:20270105T090000Z\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDTSTART:20000101T000000Z\r\nEND:VALARM\r\n\
+             END:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:probe-weekly\r\nRECURRENCE-ID:20270119T090000Z\r\nDTSTART:20270119T140000Z\r\n\
+             DTEND:20270119T150000Z\r\nSUMMARY:Weekly (moved)\r\nEND:VEVENT\r\n",
+        );
+        let events = parse_events("/w.ics", &ics).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|e| e.uid == "probe-weekly" && !e.recurring)
+        );
+        assert_eq!(
+            events[0].start,
+            DateValue::Instant(ts("2027-01-05T09:00:00Z"))
+        );
+        assert_eq!(
+            events[1].span(&TimeZone::UTC),
+            Some((ts("2027-01-19T14:00:00Z"), ts("2027-01-19T15:00:00Z")))
+        );
+    }
+
+    #[test]
+    fn marks_unexpanded_recurrences() {
+        let ics = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
+            RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+            BEGIN:VEVENT\r\nUID:r\r\nDTSTART;TZID=Europe/Berlin:20270105T090000\r\nDURATION:PT30M\r\n\
+            RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20270105\r\nRDATE;VALUE=DATE:20270110\r\nEND:VEVENT\r\n\
+            BEGIN:VTODO\r\nUID:t\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let events = parse_events("/r.ics", ics).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.recurring));
+        assert_eq!(
+            events[0].start,
+            DateValue::Instant(ts("2027-01-05T08:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn rejects_broken_events() {
+        let parse = |body: &str| {
+            parse_events(
+                "/x",
+                &calendar(&format!("BEGIN:VEVENT\r\n{body}\r\nEND:VEVENT\r\n")),
+            )
+        };
+        assert!(parse("UID:a").is_err());
+        assert!(parse("DTSTART:20270105T090000Z").is_err());
+        assert!(parse("UID:a\r\nDTSTART:20270105T090000Z\r\nDTEND:tomorrow").is_err());
+        assert_eq!(parse_events("/x", &wrap("UID:a")).unwrap(), []);
     }
 }

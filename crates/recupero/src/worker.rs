@@ -1,9 +1,10 @@
 //! The worker: keeps the configuration current and reports its state.
 //!
-//! Scheduling is not implemented yet. The worker loads `instance.json`,
-//! reloads it when it changes, keeps the last valid configuration if a new
-//! one is rejected, reads the task sources periodically and after every
-//! change, and writes `status.json`.
+//! The worker loads `instance.json`, reloads it when it changes, keeps the
+//! last valid configuration if a new one is rejected, and periodically and
+//! after every change reads the task sources and calendars, plans the open
+//! tasks into free time (`plan.json` in the data directory) and writes
+//! `status.json`. Writing the plan to the calendar follows later.
 
 use std::fs;
 use std::io;
@@ -15,11 +16,12 @@ use std::time::{Duration, Instant};
 use notify::{RecursiveMode, Watcher};
 use recupero_config::{
     Changes, ConfigDiff, ConfigErrorInfo, ConfigState, ConfigStatus, INSTANCE_FILE_NAME, Instance,
-    STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, SyncStatus, WorkerInfo, content_hash, diff,
-    parse, write_atomic,
+    PlanStatus, STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, SyncStatus, WorkerInfo,
+    content_hash, diff, parse, write_atomic,
 };
 
 use crate::health::{self, Heartbeat};
+use crate::schedule::Scheduler;
 use crate::sync::Syncer;
 
 /// How long the directory must be quiet before a change is acted on.
@@ -87,16 +89,19 @@ pub fn run(options: &Options) -> Result<(), String> {
     );
     loader.check();
     let mut syncer = Syncer::new(&options.secrets_dir);
+    let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
 
     loop {
         heartbeat.beat();
-        // Read the task sources when due. A failed read is recorded in the
-        // status and tried again at the next interval.
+        // Read the task sources and calendars and plan when due. A failed
+        // read is recorded in the status and tried again at the next
+        // interval; planning goes on with what is known.
         if let Some(active) = &loader.active
             && syncer.is_due(loader.generation)
         {
             let status = syncer.run(&active.instance, loader.generation, &heartbeat);
             loader.sync = Some(status);
+            loader.plan = Some(scheduler.run(&active.instance, &syncer.tasks(), &heartbeat));
             loader.write_status();
         }
 
@@ -174,6 +179,7 @@ struct Loader {
     generation: u64,
     last_error: Option<ConfigErrorInfo>,
     sync: Option<SyncStatus>,
+    plan: Option<PlanStatus>,
 }
 
 impl Loader {
@@ -188,6 +194,7 @@ impl Loader {
             generation: 0,
             last_error: None,
             sync: None,
+            plan: None,
         }
     }
 
@@ -280,6 +287,7 @@ impl Loader {
                 last_error: self.last_error.clone(),
             },
             sync: self.sync.clone(),
+            plan: self.plan.clone(),
         }
     }
 
@@ -320,6 +328,9 @@ fn describe(changes: &ConfigDiff) -> String {
     }
     if changes.sync_changed {
         out.push("sync settings set".to_owned());
+    }
+    if changes.planning_changed {
+        out.push("planning settings set".to_owned());
     }
     list(&mut out, "accounts", &changes.accounts);
     list(&mut out, "task sources", &changes.task_sources);
