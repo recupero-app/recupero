@@ -82,12 +82,12 @@ pub fn vtodo_properties(ics: &str) -> BTreeMap<String, Vec<String>> {
             "END" => {
                 if stack.pop().as_deref() == Some(":VTODO") {
                     props.sort();
-                    let uid = props
+                    let todo = props
                         .iter()
                         .find_map(|p| p.strip_prefix("UID:"))
                         .expect("VTODO without UID")
                         .to_owned();
-                    out.insert(uid, std::mem::take(&mut props));
+                    out.insert(todo, std::mem::take(&mut props));
                 }
             }
             _ if stack.last().is_some_and(|c| c == ":VTODO") => {
@@ -141,13 +141,14 @@ pub fn diff(
     use std::fmt::Write;
 
     let mut out = String::new();
-    let uids: std::collections::BTreeSet<&String> = fixtures.keys().chain(sandbox.keys()).collect();
-    for uid in uids {
-        match (fixtures.get(uid), sandbox.get(uid)) {
-            (Some(_), None) => writeln!(out, "UID {uid}: only in the fixtures").unwrap(),
-            (None, Some(_)) => writeln!(out, "UID {uid}: only in the sandbox").unwrap(),
+    let todos: std::collections::BTreeSet<&String> =
+        fixtures.keys().chain(sandbox.keys()).collect();
+    for todo in todos {
+        match (fixtures.get(todo), sandbox.get(todo)) {
+            (Some(_), None) => writeln!(out, "UID {todo}: only in the fixtures").unwrap(),
+            (None, Some(_)) => writeln!(out, "UID {todo}: only in the sandbox").unwrap(),
             (Some(ours), Some(theirs)) if ours != theirs => {
-                writeln!(out, "UID {uid}:").unwrap();
+                writeln!(out, "UID {todo}:").unwrap();
                 for p in ours.iter().filter(|p| !theirs.contains(p)) {
                     writeln!(out, "  - fixture: {p}").unwrap();
                 }
