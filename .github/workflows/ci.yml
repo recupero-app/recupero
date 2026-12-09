@@ -103,6 +103,7 @@ jobs:
           # These write to the sandbox, so they run last.
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::writes_blocks_to_the_sandbox
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::plans_subtasks_and_checklists_in_the_sandbox
+          cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::writes_travel_to_the_sandbox
 
       - name: Stop sandbox
         if: always()

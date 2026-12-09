@@ -15,7 +15,8 @@ use crate::secret::SecretRef;
 /// - 1: the first version.
 /// - 2: rhythms (`planning.rhythms`, `rhythm` in contexts and category
 ///   rules) and `writing.delete_past_blocks`.
-pub const SCHEMA_VERSION: u32 = 2;
+/// - 3: travel time (`planning.travel`).
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// File name of the configuration inside the configuration directory.
 pub const INSTANCE_FILE_NAME: &str = "instance.json";
@@ -24,8 +25,8 @@ pub const INSTANCE_FILE_NAME: &str = "instance.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
-    /// Format version of this document: 1 or 2.
-    #[schemars(range(min = 1, max = 2))]
+    /// Format version of this document: 1 to 3.
+    #[schemars(range(min = 1, max = 3))]
     pub schema_version: u32,
     /// IANA time zone used for scheduling, for example `Europe/Berlin`.
     pub timezone: String,

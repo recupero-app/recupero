@@ -12,17 +12,21 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{ChecklistItem, DateValue, Task, TaskStatus};
 use recupero_config::{CategoryRule, Instance, Planning};
-use recupero_planner::{self as planner, Split};
+use recupero_planner::{self as planner, Leg, Split, Travel};
 
-use crate::blocks::{UNTITLED, short_hash};
+use crate::blocks::short_hash;
+use crate::text::{UNTITLED, item_title};
 
-/// What a block is for: a to-do, or one item of its checklist.
+/// What a block is for: a to-do, or one item of its checklist, or the
+/// travel to or from one of those or an event.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnitKey {
-    /// `UID` of the to-do.
+    /// `UID` of the to-do; for travel to or from an event, the event's.
     pub task: String,
     /// Key of the checklist item (see [`item_keys`]), if the unit is one.
     pub item: Option<String>,
+    /// For a travel block, which way it goes.
+    pub travel: Option<Leg>,
 }
 
 impl UnitKey {
@@ -31,6 +35,7 @@ impl UnitKey {
         Self {
             task: task.to_owned(),
             item: None,
+            travel: None,
         }
     }
 
@@ -39,7 +44,36 @@ impl UnitKey {
         Self {
             task: task.to_owned(),
             item: Some(item.to_owned()),
+            travel: None,
         }
+    }
+
+    /// The key of the travel `leg` to or from what this key stands for.
+    #[must_use]
+    pub fn trip(&self, leg: Leg) -> Self {
+        Self {
+            travel: Some(leg),
+            ..self.clone()
+        }
+    }
+}
+
+/// How a [`Leg`] is written: `X-RECUPERO-TRAVEL` and in `blocks.json`.
+#[must_use]
+pub fn leg_name(leg: Leg) -> &'static str {
+    match leg {
+        Leg::To => "to",
+        Leg::Back => "back",
+    }
+}
+
+/// The [`Leg`] of a written name.
+#[must_use]
+pub fn leg_of(name: &str) -> Option<Leg> {
+    match name {
+        "to" => Some(Leg::To),
+        "back" => Some(Leg::Back),
+        _ => None,
     }
 }
 
@@ -51,6 +85,13 @@ pub struct Unit {
     pub title: String,
     /// Description of its blocks: the to-do's.
     pub description: Option<String>,
+    /// Where the to-do is, as people read it ([`Located::label`]), if it is
+    /// a place to travel to and travel time is on; then
+    /// [`planner::Task::travel`] is set.
+    pub location: Option<String>,
+    /// Its [normalised](planner::place) place, when [`Unit::location`] is
+    /// set; [`planner::Travel::place`] numbers it.
+    pub place: Option<String>,
     /// The unit as the planner sees it. Its `uid` is the to-do's `UID`, or
     /// for a checklist item that and the item's position, so that the items
     /// of a to-do are planned in order.
@@ -118,6 +159,7 @@ pub fn units(
             children.entry(parent).or_default().push(task);
         }
     }
+    let by_uid: BTreeMap<&str, &Task> = tasks.iter().map(|&(_, t)| (t.uid.as_str(), t)).collect();
     let get = |map: &BTreeMap<UnitKey, SignedDuration>, key: &UnitKey| {
         map.get(key).copied().unwrap_or_default()
     };
@@ -141,7 +183,12 @@ pub fn units(
         if !estimate.is_positive() {
             continue;
         }
-        let base = planner_task(instance, tz, source, task, rule);
+        let at = whereabouts(task, &by_uid);
+        let base = planner_task(instance, tz, source, task, rule, at.as_ref());
+        let (location, place) = match at {
+            Some(at) if !base.travel.is_none() => (Some(at.label), Some(at.place)),
+            _ => (None, None),
+        };
         let title = title(task);
         let items = task.checklist();
         let count = i32::try_from(items.len()).unwrap_or(i32::MAX);
@@ -163,6 +210,8 @@ pub fn units(
                 },
                 title,
                 description: task.description.clone(),
+                location: location.clone(),
+                place: place.clone(),
                 key,
             });
             continue;
@@ -182,16 +231,15 @@ pub fn units(
                     split: Split::No,
                     ..base.clone()
                 },
-                title: if item.text.is_empty() {
-                    title.clone()
-                } else {
-                    format!("{title}: {}", item.text)
-                },
+                title: item_title(&title, &item.text),
                 description: task.description.clone(),
+                location: location.clone(),
+                place: place.clone(),
                 key,
             });
         }
     }
+    number_places(&mut out);
     out
 }
 
@@ -202,6 +250,7 @@ fn planner_task(
     source: &str,
     task: &Task,
     rule: Option<&CategoryRule>,
+    at: Option<&Located>,
 ) -> planner::Task {
     let planning = &instance.planning;
     let split = if rule.and_then(|r| r.split).unwrap_or(planning.split.enabled) {
@@ -237,6 +286,13 @@ fn planner_task(
             long_break: minutes(r.long_break_minutes.unwrap_or(0)),
             long_break_after: r.long_break_after.unwrap_or(0),
         });
+    // An errand: one block per trip, without a rhythm.
+    let travel = errand_travel(planning, at);
+    let (split, rhythm) = if travel.is_none() {
+        (split, rhythm)
+    } else {
+        (Split::No, None)
+    };
     planner::Task {
         uid: task.uid.clone(),
         context,
@@ -246,6 +302,109 @@ fn planner_task(
         priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
         split,
         rhythm,
+        travel,
+    }
+}
+
+/// Where an event or to-do is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    /// The [normalised](planner::place) place.
+    pub place: String,
+    /// The place as people read it: the location without links, or the
+    /// coordinates.
+    pub label: String,
+}
+
+/// Where an event or to-do is: its `LOCATION`, if that is a place (not
+/// only links), else its `GEO`, if those are plausible coordinates.
+#[must_use]
+pub fn located(location: Option<&str>, geo: Option<&str>) -> Option<Located> {
+    location
+        .and_then(|l| {
+            Some(Located {
+                place: planner::place(l)?,
+                label: planner::label(l)?,
+            })
+        })
+        .or_else(|| {
+            let place = planner::geo(geo?)?;
+            Some(Located {
+                label: place.clone(),
+                place,
+            })
+        })
+}
+
+/// Where a to-do is: [`located`] by its own `LOCATION` or `GEO`; with
+/// neither, where its parent is (and so on up), as a subtask is done where
+/// its parent is. A to-do whose `LOCATION` is only a link is at no place,
+/// whatever its parent's.
+fn whereabouts(task: &Task, by_uid: &BTreeMap<&str, &Task>) -> Option<Located> {
+    // Deep enough for any real tree; a loop of parents ends here too.
+    const MAX_DEPTH: usize = 32;
+    let mut current = task;
+    for _ in 0..MAX_DEPTH {
+        if current.location.is_some() || current.geo.is_some() {
+            return located(current.location.as_deref(), current.geo.as_deref());
+        }
+        current = current
+            .parent
+            .as_deref()
+            .filter(|p| *p != current.uid)
+            .and_then(|p| by_uid.get(p).copied())?;
+    }
+    None
+}
+
+/// Numbers the places of `units` for the planner ([`planner::Travel::place`]):
+/// units at the [same place](planner::same_place) get the same number.
+fn number_places(units: &mut [Unit]) {
+    let mut seen: Vec<String> = Vec::new();
+    for unit in units {
+        let Some(place) = &unit.place else {
+            continue;
+        };
+        let number = seen
+            .iter()
+            .position(|p| planner::same_place(p, place))
+            .unwrap_or_else(|| {
+                seen.push(place.clone());
+                seen.len() - 1
+            });
+        unit.task.travel.place = u32::try_from(number).ok();
+    }
+}
+
+/// The travel a block of a to-do at `at` needs, if it is at a place and
+/// travel time is on.
+#[must_use]
+pub fn errand_travel(planning: &Planning, at: Option<&Located>) -> Travel {
+    let travel = &planning.travel;
+    match at {
+        Some(at) if travel.enabled => planner::errand(&at.place, &times(planning), legs(planning)),
+        _ => Travel::NONE,
+    }
+}
+
+/// Travel times as configured.
+#[must_use]
+pub fn times(planning: &Planning) -> planner::FixedTimes {
+    let travel = &planning.travel;
+    let places: Vec<(&str, SignedDuration)> = travel
+        .places
+        .iter()
+        .map(|p| (p.location.as_str(), minutes(p.minutes)))
+        .collect();
+    planner::FixedTimes::new(minutes(travel.default_minutes), &places)
+}
+
+/// Which trips are configured.
+#[must_use]
+pub fn legs(planning: &Planning) -> planner::Legs {
+    planner::Legs {
+        to: planning.travel.outbound,
+        back: planning.travel.return_trip,
     }
 }
 
@@ -389,6 +548,8 @@ mod tests {
             etag: None,
             summary: Some(format!("Task {uid}")),
             description: None,
+            location: None,
+            geo: None,
             parent: None,
             due: None,
             start: None,

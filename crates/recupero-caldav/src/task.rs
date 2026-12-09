@@ -13,6 +13,10 @@ pub struct Task {
     pub summary: Option<String>,
     /// `DESCRIPTION`. It may hold a checklist, see [`Task::checklist`].
     pub description: Option<String>,
+    /// `LOCATION`, trimmed: where the task is done, for an errand say.
+    pub location: Option<String>,
+    /// `GEO` (`lat;lon`), trimmed, as written.
+    pub geo: Option<String>,
     /// `RELATED-TO` with `RELTYPE=PARENT` (the default): the `UID` of the
     /// task this one is a subtask of.
     pub parent: Option<String>,
@@ -141,6 +145,8 @@ mod tests {
             etag: None,
             summary: None,
             description: Some(description.into()),
+            location: None,
+            geo: None,
             parent: None,
             due: None,
             start: None,

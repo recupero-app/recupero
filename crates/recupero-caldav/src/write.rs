@@ -15,6 +15,10 @@ pub struct BlockEvent<'a> {
     /// Key of the checklist item the block is for, written as
     /// `X-RECUPERO-ITEM`.
     pub item: Option<&'a str>,
+    /// For a travel block, which way it goes, written as
+    /// `X-RECUPERO-TRAVEL`: `to` the event or task of `task_uid`, or `back`
+    /// from it. Then `task_uid` may be the `UID` of an event.
+    pub travel: Option<&'a str>,
     /// `SUMMARY`: the task's title.
     pub summary: &'a str,
     /// `DESCRIPTION`: the task's description.
@@ -156,6 +160,9 @@ pub fn block_ics(block: &BlockEvent<'_>) -> String {
     if let Some(item) = block.item {
         lines.push(format!("X-RECUPERO-ITEM:{}", escape(item)));
     }
+    if let Some(travel) = block.travel {
+        lines.push(format!("X-RECUPERO-TRAVEL:{}", escape(travel)));
+    }
     lines.extend([
         format!("X-RECUPERO-HASH:{}", escape(block.hash)),
         "END:VEVENT".to_owned(),
@@ -226,6 +233,7 @@ mod tests {
             uid: "recupero-0123456789abcdef-7",
             task_uid: "task,1;x",
             item: Some("0f1e2d3c4b5a6978"),
+            travel: Some("to"),
             summary,
             description,
             start: ts("2027-01-05T09:00:00Z"),
@@ -253,6 +261,7 @@ mod tests {
         assert_eq!(e.uid, block.uid);
         assert_eq!(e.recupero_task.as_deref(), Some("task,1;x"));
         assert_eq!(e.recupero_item.as_deref(), block.item);
+        assert_eq!(e.recupero_travel.as_deref(), Some("to"));
         assert_eq!(e.recupero_hash.as_deref(), Some("abc123"));
         assert_eq!(e.summary.as_deref(), Some(summary.trim()));
         assert_eq!(

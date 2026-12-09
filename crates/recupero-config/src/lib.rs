@@ -23,7 +23,7 @@ pub use instance::{
 };
 pub use planning::{
     CategoryRule, ClockTime, Context, DayHours, Planning, Rhythm, SplitSettings, TimeWindow,
-    WeekHours,
+    TravelPlace, TravelSettings, WeekHours,
 };
 pub use schema::{instance_schema, status_schema};
 pub use secret::SecretRef;

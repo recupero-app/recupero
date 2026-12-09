@@ -23,7 +23,8 @@ use serde_json::json;
 use crate::blocks::{self, Content, LEDGER_FILE_NAME, Ledger};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
-use crate::units::{Unit, UnitKey, is_done, matches, minutes, units};
+use crate::travel;
+use crate::units::{Unit, UnitKey, is_done, leg_name, matches, minutes, units};
 use crate::worker::now;
 
 /// File name of the plan inside the data directory.
@@ -96,7 +97,24 @@ impl Scheduler {
         let tz = settings.time_zone.clone();
         self.load_ledger(instance);
         let target = instance.target();
-        let (open, purge) = self.unit_sets(instance, &tz, tasks);
+        let (mut open, purge, errand_keys) = self.unit_sets(instance, &tz, tasks);
+
+        // Busy time, and the trips to and from events, which depend on the
+        // events alone.
+        let (mut busy, mut trips, mut trip_content) = {
+            let events = self.calendars.events();
+            let blocking = blocking(instance, &tz, &events);
+            let (trips, content) = travel::event_trips(instance, &tz, &blocking);
+            let busy: Vec<planner::Busy> = blocking.into_iter().map(|(_, b)| b).collect();
+            (busy, trips, content)
+        };
+        // Every kind of trip wanted, before the user's decisions count.
+        let travel_keys: BTreeSet<UnitKey> = trips
+            .iter()
+            .map(|w| w.key.clone())
+            .chain(errand_keys)
+            .collect();
+        open.extend(travel_keys.iter().cloned());
 
         let before = self.ledger.clone();
         let readable = self.reconcile(target, &open, &purge, now);
@@ -112,21 +130,8 @@ impl Scheduler {
             .iter()
             .map(|u| (&u.key, u.task.uid.as_str()))
             .collect();
-        // A unit that is not planned gets a UID no planned one has.
-        let uid = |key: &UnitKey| {
-            uids.get(key).map_or_else(
-                || {
-                    format!(
-                        "\n{}\n{}",
-                        key.task,
-                        key.item.as_deref().unwrap_or_default()
-                    )
-                },
-                |u| (*u).to_owned(),
-            )
-        };
-        let events = self.calendars.events();
-        let busy = busy(instance, &tz, &events);
+        let uid = |key: &UnitKey| planner_uid(&uids, key);
+        busy.extend(travel_busy_time(ledger, &mut trips, &travel_keys, now));
         let (existing, indexes) = ledger.existing(now, uid);
         let planned: Vec<planner::Task> = units.iter().map(|u| u.task.clone()).collect();
         let mut plan = planner::replan(
@@ -139,12 +144,23 @@ impl Scheduler {
             minutes(instance.planning.freeze_minutes),
         );
 
+        add_errand_trips(&plan, &units, ledger, &mut trips, &mut trip_content, now);
+        let mut content = content(&units);
+        content.extend(trip_content);
+
         let mut conflicts = plan_conflicts(&plan, &keys, ledger, &busy, now);
+        conflicts.extend(travel::overlaps(&plan, &keys, &trips));
 
         let mut writes = None;
         if let Some(target) = target {
-            let content = content(&units);
-            let ops = blocks::diff(ledger, &indexes, &plan, &keys, &content, &purge, now);
+            let mut ops = blocks::diff(ledger, &indexes, &plan, &keys, &content, &purge, now);
+            ops.extend(blocks::diff_travel(
+                ledger,
+                &trips,
+                &travel_keys,
+                &content,
+                now,
+            ));
             let applied = self.write_blocks(instance, target, readable, &ops, &content, now);
             writes = Some((target, applied));
         }
@@ -171,7 +187,7 @@ impl Scheduler {
         conflicts.sort_by(|a, b| (a.reason, &a.uid).cmp(&(b.reason, &b.uid)));
         conflicts.dedup();
 
-        self.save_plan(&plan_json(&plan, &keys, &settings));
+        self.save_plan(&plan_json(&plan, &keys, &trips, &settings));
         // From here on the plan speaks of to-dos.
         let task_of = |uid: &mut String| {
             if let Some(key) = keys.get(uid.as_str()) {
@@ -188,22 +204,22 @@ impl Scheduler {
         (status, plan)
     }
 
-    /// The units still to be planned, and those whose past blocks are to be
-    /// deleted (`writing.delete_past_blocks`): the units of the ledger's
-    /// blocks that are done.
+    /// The units still to be planned, those whose past blocks are to be
+    /// deleted (`writing.delete_past_blocks`: the units of the ledger's
+    /// blocks that are done, travel included), and the keys of the trips
+    /// the open errands may have.
     fn unit_sets(
         &self,
         instance: &Instance,
         tz: &TimeZone,
         tasks: &[(&str, &Task)],
-    ) -> (BTreeSet<UnitKey>, BTreeSet<UnitKey>) {
+    ) -> (BTreeSet<UnitKey>, BTreeSet<UnitKey>, BTreeSet<UnitKey>) {
         // Which units there are does not depend on the time spent.
-        let open = units(instance, tz, tasks, &BTreeMap::new(), &BTreeMap::new())
-            .into_iter()
-            .map(|u| u.key)
-            .collect();
+        let all = units(instance, tz, tasks, &BTreeMap::new(), &BTreeMap::new());
+        let errands = travel::errand_keys(&all).collect();
+        let open = all.into_iter().map(|u| u.key).collect();
         if !instance.writing.delete_past_blocks {
-            return (open, BTreeSet::new());
+            return (open, BTreeSet::new(), errands);
         }
         let by_uid: BTreeMap<&str, &Task> =
             tasks.iter().map(|(_, t)| (t.uid.as_str(), *t)).collect();
@@ -214,7 +230,7 @@ impl Scheduler {
             .map(blocks::LedgerBlock::key)
             .filter(|k| is_done(&by_uid, k))
             .collect();
-        (open, purge)
+        (open, purge, errands)
     }
 
     /// Sends `ops` to the target calendar, or only counts them (dry run,
@@ -391,7 +407,10 @@ fn plan_conflicts(
         })
         .collect();
     for b in ledger.blocks.iter().filter(|b| b.fixed && b.end > now) {
-        if busy.iter().any(|x| x.start < b.end && x.end > b.start) {
+        if busy
+            .iter()
+            .any(|x| !x.travel && x.start < b.end && x.end > b.start)
+        {
             conflicts.push(Conflict {
                 uid: b.task.clone(),
                 reason: ConflictReason::PinnedOverlap,
@@ -415,6 +434,74 @@ fn content(units: &[Unit]) -> BTreeMap<UnitKey, Content> {
             )
         })
         .collect()
+}
+
+/// The planner's `UID` of a unit. A unit that is not planned gets a `UID`
+/// no planned one has.
+fn planner_uid(uids: &BTreeMap<&UnitKey, &str>, key: &UnitKey) -> String {
+    uids.get(key).map_or_else(
+        || {
+            format!(
+                "\n{}\n{}",
+                key.task,
+                key.item.as_deref().unwrap_or_default()
+            )
+        },
+        |u| (*u).to_owned(),
+    )
+}
+
+/// Adds the trips around the planned blocks of errands to `trips` (sorted
+/// by time) and their titles to `content`, less those the user decided on.
+fn add_errand_trips(
+    plan: &Plan,
+    units: &[Unit],
+    ledger: &Ledger,
+    trips: &mut Vec<blocks::Wanted>,
+    content: &mut BTreeMap<UnitKey, Content>,
+    now: Timestamp,
+) {
+    let by_uid: BTreeMap<&str, &Unit> = units.iter().map(|u| (u.task.uid.as_str(), u)).collect();
+    let (mut errands, errand_content) = travel::errand_trips(plan, &by_uid);
+    blocks::settle_travel(ledger, &mut errands, now);
+    trips.extend(errands);
+    trips.sort_by(|a, b| (a.start, a.end, &a.key).cmp(&(b.start, b.end, &b.key)));
+    content.extend(errand_content);
+}
+
+/// The busy time of travel: the trips to and from events, less those the
+/// user decided on (see [`blocks::settle_travel`]), and the travel blocks
+/// changed by hand whose kind is still wanted.
+fn travel_busy_time(
+    ledger: &Ledger,
+    trips: &mut Vec<blocks::Wanted>,
+    travel_keys: &BTreeSet<UnitKey>,
+    now: Timestamp,
+) -> Vec<planner::Busy> {
+    let fixed: BTreeMap<usize, Vec<usize>> = blocks::settle_travel(ledger, trips, now)
+        .into_iter()
+        .collect();
+    let mut busy: Vec<planner::Busy> = trips
+        .iter()
+        .map(|w| travel_busy(w.start, w.end, &w.budget_of))
+        .collect();
+    for (i, b) in ledger.blocks.iter().enumerate() {
+        if b.travel.is_some() && b.fixed && b.end > now && travel_keys.contains(&b.key()) {
+            let budget_of = fixed.get(&i).map_or(&[][..], Vec::as_slice);
+            busy.push(travel_busy(b.start, b.end, budget_of));
+        }
+    }
+    busy
+}
+
+/// Travel time as busy time.
+fn travel_busy(start: Timestamp, end: Timestamp, budget_of: &[usize]) -> planner::Busy {
+    planner::Busy {
+        start,
+        end,
+        budget_of: budget_of.to_vec(),
+        travel: true,
+    }
 }
 
 /// Whether `now` lies in the working hours of any context.
@@ -487,7 +574,20 @@ fn day(hours: &DayHours) -> planner::Day {
 
 /// The events that block time, with the contexts whose budget they count
 /// toward.
+#[cfg(test)]
 pub fn busy(instance: &Instance, tz: &TimeZone, events: &[(&str, &Event)]) -> Vec<planner::Busy> {
+    blocking(instance, tz, events)
+        .into_iter()
+        .map(|(_, busy)| busy)
+        .collect()
+}
+
+/// The busy times of `events`, each with the event it is.
+pub fn blocking<'e>(
+    instance: &Instance,
+    tz: &TimeZone,
+    events: &[(&str, &'e Event)],
+) -> Vec<(&'e Event, planner::Busy)> {
     let planning = &instance.planning;
     events
         .iter()
@@ -517,11 +617,15 @@ pub fn busy(instance: &Instance, tz: &TimeZone, events: &[(&str, &Event)]) -> Ve
                 })
                 .map(|(i, _)| i)
                 .collect();
-            Some(planner::Busy {
-                start,
-                end,
-                budget_of,
-            })
+            Some((
+                event,
+                planner::Busy {
+                    start,
+                    end,
+                    budget_of,
+                    travel: false,
+                },
+            ))
         })
         .collect()
 }
@@ -543,6 +647,7 @@ fn outcome_name(outcome: Outcome) -> &'static str {
 pub fn plan_json(
     plan: &Plan,
     keys: &BTreeMap<String, UnitKey>,
+    trips: &[blocks::Wanted],
     settings: &planner::Settings,
 ) -> serde_json::Value {
     let context = |i: usize| settings.contexts.get(i).map_or("", |c| c.id.as_str());
@@ -570,6 +675,13 @@ pub fn plan_json(
             "overdue": t.overdue,
             "planned_minutes": t.planned.as_secs() / 60,
             "finish": t.finish.map(rfc3339),
+        })).collect::<Vec<_>>(),
+        "travel": trips.iter().map(|w| json!({
+            "uid": w.key.task,
+            "item": w.key.item,
+            "leg": w.key.travel.map(leg_name),
+            "start": rfc3339(w.start),
+            "end": rfc3339(w.end),
         })).collect::<Vec<_>>(),
     })
 }
@@ -672,6 +784,8 @@ mod tests {
             status: TaskStatus::NeedsAction,
             completed: None,
             description: None,
+            location: None,
+            geo: None,
             parent: None,
             percent_complete: None,
             estimate: None,
@@ -692,9 +806,11 @@ mod tests {
             recupero_task: None,
             recupero_hash: None,
             recupero_item: None,
+            recupero_travel: None,
             summary: None,
             description: None,
             location: None,
+            geo: None,
             recurring: false,
             etag: None,
         }
@@ -888,7 +1004,7 @@ mod tests {
         assert_eq!(next.uid, "late");
         assert_eq!(next.start, "2027-03-29T06:00:00Z");
 
-        let json = plan_json(&plan, &BTreeMap::new(), &s);
+        let json = plan_json(&plan, &BTreeMap::new(), &[], &s);
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["blocks"][0]["context"], "work");
         assert_eq!(json["tasks"][0]["outcome"], "late");
@@ -1543,6 +1659,324 @@ mod tests {
 
         // Nothing left to do: a further run writes nothing.
         let status = run(&mut syncer, &mut scheduler);
+        let writes = status.writes.unwrap();
+        assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+    }
+
+    /// Travel time against the sandbox scenario `default` (seed date
+    /// 2027-01-04, a Monday). Adds events and a to-do of its own and looks
+    /// only at their travel blocks, so it can run after the other writing
+    /// tests in the same sandbox. Changes the sandbox's data.
+    #[cfg(feature = "sandbox-tests")]
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+    fn writes_travel_to_the_sandbox() {
+        use std::time::Duration;
+
+        use recupero_caldav::{Client, Condition, Content, agent};
+
+        use crate::blocks::block_hash;
+        use crate::sync::Syncer;
+
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if env("RECUPERO_SANDBOX_SCENARIO").is_some_and(|s| s != "default") {
+            return;
+        }
+        let required =
+            |name: &str| env(name).unwrap_or_else(|| panic!("{name} is not set; see README"));
+        let url = required("RECUPERO_SANDBOX_URL");
+        let user = required("RECUPERO_SANDBOX_USER");
+        let password = required("RECUPERO_SANDBOX_PASSWORD");
+        let seed: Date = env("RECUPERO_SANDBOX_SEED_DATE")
+            .unwrap_or_else(|| "2027-01-04".to_owned())
+            .parse()
+            .unwrap();
+        assert_eq!(
+            seed,
+            date(2027, 1, 4),
+            "the steps below assume this seed date"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pw"), &password).unwrap();
+
+        let base = url.trim_end_matches('/');
+        let rest = base.split_once("://").map_or(base, |(_, r)| r);
+        let root = rest.find('/').map_or("", |i| &rest[i..]);
+        let personal = format!("{root}/calendars/{user}/personal/");
+        let tasks_path = format!("{root}/calendars/{user}/tasks/");
+        let instance = parse(
+            format!(
+                r#"{{"schema_version": 3, "timezone": "Europe/Berlin",
+                "accounts": [{{"id": "sandbox", "type": "caldav", "url": "{url}",
+                    "username": "{user}", "password": {{"secret_file": "pw"}}}}],
+                "task_sources": [{{"id": "tasks", "account": "sandbox", "collection": "{tasks_path}"}}],
+                "calendars": [{{"id": "personal", "account": "sandbox", "collection": "{personal}", "role": "target"}}],
+                "planning": {{"travel": {{"enabled": true, "default_minutes": 20,
+                    "places": [{{"location": "Main Street 1", "minutes": 40}}]}}}}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let agent = agent();
+        let client = Client::new(&agent, &url, &user, &password).unwrap();
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        let mut syncer = Syncer::new(dir.path());
+        let mut scheduler = Scheduler::new(dir.path(), dir.path());
+        let now = local(seed, 7, 0);
+        let thursday = date(2027, 1, 7);
+        let at = |h: i8, m: i8| local(thursday, h, m);
+        let run = |syncer: &mut Syncer, scheduler: &mut Scheduler| {
+            let sync = syncer.run(&instance, &heartbeat);
+            assert_eq!(sync.error, None, "{sync:?}");
+            scheduler.poll(&instance, now, &heartbeat);
+            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
+            assert_eq!(status.error, None, "{status:?}");
+            let writes = status.writes.clone().unwrap();
+            assert_eq!(writes.conflicts, 0, "{writes:?}");
+            assert_eq!(writes.error, None, "{writes:?}");
+            (status, plan)
+        };
+        let all_blocks = || {
+            client
+                .events(&personal, now, local(date(2027, 1, 20), 0, 0))
+                .unwrap()
+                .events
+                .into_iter()
+                .filter(|e| e.recupero_task.is_some())
+                .collect::<Vec<Event>>()
+        };
+        // The travel blocks of an event or to-do: (way, start, end), by start.
+        let span = |e: &Event| e.span(&TimeZone::UTC).unwrap();
+        let travel_of = |related: &str| {
+            let mut out: Vec<(String, Timestamp, Timestamp)> = all_blocks()
+                .iter()
+                .filter(|e| e.recupero_task.as_deref() == Some(related))
+                .filter_map(|e| {
+                    let (s, end) = span(e);
+                    e.recupero_travel.clone().map(|t| (t, s, end))
+                })
+                .collect();
+            out.sort_by_key(|t| t.1);
+            out
+        };
+        let leg = |way: &str, s: Timestamp, e: Timestamp| (way.to_owned(), s, e);
+        let put_event = |uid: &str, start: Timestamp, end: Timestamp, location: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
+                 UID:{uid}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:{}\r\nDTEND:{}\r\n\
+                 SUMMARY:Appointment\r\nLOCATION:{location}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                recupero_caldav::utc(start),
+                recupero_caldav::utc(end)
+            );
+            let href = format!("{personal}{uid}.ics");
+            match client.etag(&href).unwrap() {
+                Some(etag) => client.put(&href, &ics, Condition::Matches(&etag)),
+                None => client.put(&href, &ics, Condition::Absent),
+            }
+            .unwrap();
+        };
+        let dentist = "test-travel-dentist";
+        let review = "test-travel-review";
+        let errand = "recupero-step5-errand";
+
+        // 1. Events with a place get travel; an online meeting gets none. An
+        // errand gets its way there and back around its block.
+        put_event(dentist, at(10, 0), at(11, 0), "Dentist\\, Main Street 1");
+        put_event(review, at(14, 0), at(15, 0), "Office");
+        put_event(
+            "test-travel-call",
+            at(12, 0),
+            at(12, 30),
+            "https://meet.example.org/abc",
+        );
+        client
+            .put(
+                &format!("{tasks_path}{errand}.ics"),
+                &format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+                     UID:{errand}\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:Post office\r\n\
+                     LOCATION:Station Road 2\r\nX-ESTIMATED-DURATION:PT30M\r\n\
+                     DTSTART:{}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+                    recupero_caldav::utc(at(7, 0))
+                ),
+                Condition::Absent,
+            )
+            .unwrap();
+        // A subtask without a location of its own, at its parent's place
+        // (which has no estimate and is not planned itself): it shares a
+        // visit with the errand there.
+        let put_todo = |uid: &str, body: &str| {
+            client
+                .put(
+                    &format!("{tasks_path}{uid}.ics"),
+                    &format!(
+                        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+                         UID:{uid}\r\nDTSTAMP:20270101T000000Z\r\n{body}\r\n\
+                         DTSTART:{}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+                        recupero_caldav::utc(at(7, 0))
+                    ),
+                    Condition::Absent,
+                )
+                .unwrap();
+        };
+        let town = "recupero-step5-town";
+        let parcel = "recupero-step5-parcel";
+        put_todo(town, "SUMMARY:In town\r\nLOCATION:Station Road 2");
+        put_todo(
+            parcel,
+            &format!("SUMMARY:Parcel\r\nRELATED-TO:{town}\r\nX-ESTIMATED-DURATION:PT15M"),
+        );
+        run(&mut syncer, &mut scheduler);
+        assert_eq!(travel_of(dentist), [leg("to", at(9, 20), at(10, 0))]);
+        // From the dentist's to the office the same day: one trip, the
+        // longer time of the two places.
+        assert_eq!(
+            travel_of(review),
+            [
+                leg("to", at(13, 20), at(14, 0)),
+                leg("back", at(15, 0), at(15, 20))
+            ]
+        );
+        assert_eq!(travel_of("test-travel-call"), []);
+        let trips = all_blocks();
+        for e in trips.iter().filter(|e| e.recupero_travel.is_some()) {
+            assert!(!e.transparent);
+            assert!(e.categories.iter().any(|c| c == "Recupero"));
+            assert!(e.summary.as_deref().unwrap().starts_with("Travel"));
+            assert_eq!(
+                e.recupero_hash.as_deref(),
+                Some(block_hash(&e.hash_input().unwrap()).as_str())
+            );
+        }
+        let block_of = |uid: &str| {
+            trips
+                .iter()
+                .find(|e| e.recupero_task.as_deref() == Some(uid) && e.recupero_travel.is_none())
+                .map(span)
+                .unwrap()
+        };
+        // The errand and the parcel back to back: one way there before the
+        // first, one way back after the last, none between them.
+        let (post, box_) = (block_of(errand), block_of(parcel));
+        let visit = if post.0 <= box_.0 {
+            assert_eq!(post.1, box_.0);
+            (post.0, box_.1)
+        } else {
+            assert_eq!(box_.1, post.0);
+            (box_.0, post.1)
+        };
+        let minutes = SignedDuration::from_mins;
+        let mut legs = travel_of(errand);
+        legs.extend(travel_of(parcel));
+        legs.sort_by_key(|l| l.1);
+        assert_eq!(
+            legs,
+            [
+                leg("to", visit.0.checked_sub(minutes(20)).unwrap(), visit.0),
+                leg("back", visit.1, visit.1.checked_add(minutes(20)).unwrap()),
+            ]
+        );
+        let titles: Vec<String> = trips
+            .iter()
+            .filter(|e| {
+                e.recupero_travel.is_some()
+                    && [Some(errand), Some(parcel)].contains(&e.recupero_task.as_deref())
+            })
+            .filter_map(|e| e.summary.clone())
+            .collect();
+        assert!(
+            titles.iter().all(|t| t.ends_with(": Station Road 2")),
+            "{titles:?}"
+        );
+        assert_eq!(travel_of(town), []);
+        // No block of a to-do lies in the travel time (blocks changed by hand
+        // in the tests before stay where they are).
+        let taken: Vec<(Timestamp, Timestamp)> = trips
+            .iter()
+            .filter(|e| e.recupero_travel.is_some())
+            .map(span)
+            .collect();
+        let untouched = |e: &&Event| {
+            e.recupero_hash.as_deref() == Some(block_hash(&e.hash_input().unwrap()).as_str())
+        };
+        for e in trips
+            .iter()
+            .filter(|e| e.recupero_travel.is_none())
+            .filter(untouched)
+        {
+            let (s, end) = span(e);
+            assert!(
+                taken.iter().all(|t| end <= t.0 || s >= t.1),
+                "a block lies in travel time"
+            );
+        }
+
+        // 2. The event moves: its travel moves with it and keeps its UID.
+        let before: Vec<String> = all_blocks()
+            .iter()
+            .filter(|e| e.recupero_task.as_deref() == Some(dentist))
+            .map(|e| e.uid.clone())
+            .collect();
+        put_event(dentist, at(11, 0), at(12, 0), "Dentist\\, Main Street 1");
+        run(&mut syncer, &mut scheduler);
+        assert_eq!(travel_of(dentist), [leg("to", at(10, 20), at(11, 0))]);
+        let after: Vec<String> = all_blocks()
+            .iter()
+            .filter(|e| e.recupero_task.as_deref() == Some(dentist))
+            .map(|e| e.uid.clone())
+            .collect();
+        assert_eq!(before, after);
+
+        // 3. A travel block changed by hand stays as it is, even when its
+        // event moves.
+        let back = all_blocks()
+            .into_iter()
+            .find(|e| {
+                e.recupero_task.as_deref() == Some(review)
+                    && e.recupero_travel.as_deref() == Some("back")
+            })
+            .unwrap();
+        let object = client
+            .multiget(&personal, std::slice::from_ref(&back.href), Content::Todos)
+            .unwrap()
+            .remove(0);
+        client
+            .put(
+                &back.href,
+                &object.data.replacen("SUMMARY:", "SUMMARY:By bike: ", 1),
+                Condition::Matches(object.etag.as_deref().unwrap()),
+            )
+            .unwrap();
+        put_event(review, at(15, 0), at(16, 0), "Office");
+        let (status, _) = run(&mut syncer, &mut scheduler);
+        assert!(status.writes.unwrap().fixed_count >= 1);
+        assert_eq!(
+            travel_of(review),
+            [
+                leg("to", at(14, 20), at(15, 0)),
+                leg("back", at(15, 0), at(15, 20))
+            ]
+        );
+
+        // 4. The event deleted: its travel goes, the block changed by hand
+        // too. The dentist's way back comes instead.
+        let href = format!("{personal}{review}.ics");
+        client
+            .delete(&href, &client.etag(&href).unwrap().unwrap())
+            .unwrap();
+        run(&mut syncer, &mut scheduler);
+        assert_eq!(travel_of(review), []);
+        assert_eq!(
+            travel_of(dentist),
+            [
+                leg("to", at(10, 20), at(11, 0)),
+                leg("back", at(12, 0), at(12, 40))
+            ]
+        );
+
+        // Nothing left to do: a further run writes nothing.
+        let (status, _) = run(&mut syncer, &mut scheduler);
         let writes = status.writes.unwrap();
         assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
     }

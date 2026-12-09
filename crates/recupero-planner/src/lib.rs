@@ -32,9 +32,28 @@
 //! after [`Rhythm::long_break_after`] units in a row the long break does.
 //! The breaks are no work time: they count neither toward the task nor
 //! toward the daily budget.
+//!
+//! # Travel time
+//!
+//! A task with [`Task::travel`] (an errand at a place) needs time to get
+//! there before each of its blocks and to get back after it. That time is
+//! planned with the block: it must be free and within the working hours
+//! too, and it counts toward the daily budget, as it is no break. Travel to
+//! and from events comes from [`trips`]; given to the planner as [`Busy`]
+//! time with [`Busy::travel`] set, it moves blocks out of its way, but not
+//! the blocks that must stay (running, changed by hand or frozen).
+//!
+//! Blocks at the same place ([`Travel::place`]) in the same context that
+//! lie back to back are one visit: the way there comes before the first of
+//! them and the way back after the last, none in between. A task at a place
+//! goes right before or after a visit to it if it can, keeping its due
+//! date, even if there is free time earlier: one trip is better than two.
+//!
+//! A [place] is text or coordinates, never a link; see there.
 
 mod replan;
 mod state;
+mod travel;
 
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -42,6 +61,10 @@ use jiff::{SignedDuration, Timestamp};
 
 pub use replan::{Avoid, Existing, replan};
 use state::State;
+pub use travel::{
+    Appointment, FixedTimes, Leg, Legs, NEAR_METRES, TravelTimes, Trip, coordinates, errand, geo,
+    label, place, same_place, trips,
+};
 
 /// Every block starts on this grid (counted from the Unix epoch, so on full
 /// five minutes in every time zone with a whole-quarter-hour offset).
@@ -105,7 +128,62 @@ pub struct Task {
     /// Ignored with a [`rhythm`](Task::rhythm): its units are the parts.
     pub split: Split,
     /// Work in units with breaks in between, see the crate documentation.
+    /// Ignored with [`travel`](Task::travel).
     pub rhythm: Option<Rhythm>,
+    /// Travel time around each block, see the crate documentation.
+    pub travel: Travel,
+}
+
+impl Task {
+    /// The rhythm the task is worked in: none with travel.
+    pub(crate) fn worked_in(&self) -> Option<Rhythm> {
+        self.rhythm.filter(|_| self.travel.is_none())
+    }
+}
+
+/// Travel time a block needs around it: to get to its place before it and
+/// back after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Travel {
+    pub before: SignedDuration,
+    pub after: SignedDuration,
+    /// Which place the block is at, as a number the caller chooses: one per
+    /// [same place](crate::same_place). Blocks at the same place in the
+    /// same context that lie back to back are one visit: travel only before
+    /// the first and after the last, see the crate documentation. `None`:
+    /// each block travels on its own.
+    pub place: Option<u32>,
+}
+
+impl Travel {
+    /// No travel at all.
+    pub const NONE: Travel = Travel {
+        before: SignedDuration::ZERO,
+        after: SignedDuration::ZERO,
+        place: None,
+    };
+
+    #[must_use]
+    pub fn is_none(self) -> bool {
+        !self.before.is_positive() && !self.after.is_positive()
+    }
+
+    /// The span a block at `[start, end)` takes with its travel.
+    #[must_use]
+    pub fn around(self, start: Timestamp, end: Timestamp) -> (Timestamp, Timestamp) {
+        let before = self.before.max(SignedDuration::ZERO);
+        let after = self.after.max(SignedDuration::ZERO);
+        (
+            start.checked_sub(before).unwrap_or(Timestamp::MIN),
+            end.checked_add(after).unwrap_or(Timestamp::MAX),
+        )
+    }
+
+    /// Both ways together.
+    #[must_use]
+    pub fn total(self) -> SignedDuration {
+        self.before.max(SignedDuration::ZERO) + self.after.max(SignedDuration::ZERO)
+    }
 }
 
 /// A working rhythm: units of work with breaks in between.
@@ -177,6 +255,10 @@ pub struct Busy {
     /// Contexts whose daily budget this time counts toward (indexes into
     /// [`Settings::contexts`]). It blocks every context either way.
     pub budget_of: Vec<usize>,
+    /// Travel time to or from an event. Blocks that must stay (running,
+    /// changed by hand or frozen) stay even where it covers them; others
+    /// move out of its way.
+    pub travel: bool,
 }
 
 /// The result of [`plan`].

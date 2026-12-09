@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "timezone": "Europe/Berlin",
   "accounts": [
     {
@@ -62,7 +62,17 @@
     "rhythms": [
       { "id": "pomodoro", "work_minutes": 25, "break_minutes": 5, "long_break_minutes": 15, "long_break_after": 4 },
       { "id": "deep-work", "work_minutes": 90, "break_minutes": 20 }
-    ]
+    ],
+    "travel": {
+      "enabled": true,
+      "default_minutes": 20,
+      "outbound": true,
+      "return": true,
+      "places": [
+        { "location": "Main Street 1", "minutes": 35 },
+        { "location": "Home office", "minutes": 0 }
+      ]
+    }
   },
   "writing": { "dry_run": false, "delete_past_blocks": false }
 }

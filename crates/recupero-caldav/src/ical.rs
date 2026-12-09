@@ -96,6 +96,10 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
         description: first("DESCRIPTION")
             .map(|p| p.value.clone())
             .filter(|s| !s.trim().is_empty()),
+        location: first("LOCATION")
+            .map(|p| p.value.trim().to_owned())
+            .filter(|s| !s.is_empty()),
+        geo: geo(first("GEO")),
         parent: props
             .iter()
             .filter(|p| p.name == "RELATED-TO")
@@ -176,13 +180,24 @@ fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
         recupero_item: first("X-RECUPERO-ITEM")
             .map(|p| unescape_text(p.value.trim()))
             .filter(|v| !v.is_empty()),
+        recupero_travel: first("X-RECUPERO-TRAVEL")
+            .map(|p| unescape_text(p.value.trim()))
+            .filter(|v| !v.is_empty()),
         summary: first("SUMMARY").map(|p| p.value.clone()),
         description: first("DESCRIPTION").map(|p| p.value.clone()),
         location: first("LOCATION").map(|p| p.value.clone()),
+        geo: geo(first("GEO")),
         recurring: props.iter().any(|p| p.name == "RRULE" || p.name == "RDATE"),
         etag: None,
         uid,
     })
+}
+
+/// A `GEO` value, trimmed; `None` if empty.
+fn geo(property: Option<&Property>) -> Option<String> {
+    property
+        .map(|p| p.value.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 /// A usable estimate: a positive duration. Anything else is ignored.
@@ -560,6 +575,9 @@ mod tests {
             "UID:a\r\nDESCRIPTION: \r\nRELATED-TO;RELTYPE=SIBLING:s",
         ));
         assert_eq!((t.description, t.parent), (None, None));
+        let t = task(&wrap("UID:a\r\nLOCATION: Post office \r\nGEO:52.5;13.4"));
+        assert_eq!(t.location.as_deref(), Some("Post office"));
+        assert_eq!(t.geo.as_deref(), Some("52.5;13.4"));
     }
 
     #[test]
@@ -756,6 +774,13 @@ mod tests {
         assert_eq!(e.status, EventStatus::Tentative);
         let e = one_event("UID:e4\r\nDTSTART:20270105T090000Z\r\nSTATUS:FOO");
         assert_eq!(e.status, EventStatus::Confirmed);
+        assert_eq!((e.location, e.geo), (None, None));
+        let e = one_event(
+            "UID:e5\r\nDTSTART:20270105T090000Z\r\nLOCATION:Main Street 1\\, Berlin\r\n\
+             GEO: 52.520008;13.404954 ",
+        );
+        assert_eq!(e.location.as_deref(), Some("Main Street 1, Berlin"));
+        assert_eq!(e.geo.as_deref(), Some("52.520008;13.404954"));
     }
 
     #[test]

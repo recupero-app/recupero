@@ -5,6 +5,8 @@ mod calendars;
 mod health;
 mod schedule;
 mod sync;
+mod text;
+mod travel;
 mod units;
 mod watchdog;
 mod worker;

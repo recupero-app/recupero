@@ -38,10 +38,15 @@ pub struct Event {
     /// `X-RECUPERO-ITEM`: for a block of one checklist item, the key of
     /// that item.
     pub recupero_item: Option<String>,
+    /// `X-RECUPERO-TRAVEL`: for a travel block, which way it goes (see
+    /// [`BlockEvent::travel`](crate::BlockEvent::travel)).
+    pub recupero_travel: Option<String>,
     /// `SUMMARY`, `DESCRIPTION` and `LOCATION`, unescaped and unfolded.
     pub summary: Option<String>,
     pub description: Option<String>,
     pub location: Option<String>,
+    /// `GEO` (`lat;lon`), trimmed, as written.
+    pub geo: Option<String>,
     /// Whether the event has an `RRULE` or `RDATE`, which means the server
     /// did not expand it and only the first occurrence is described.
     pub recurring: bool,
