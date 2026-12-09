@@ -22,7 +22,8 @@ pub use instance::{
     WritingSettings, parse,
 };
 pub use planning::{
-    CategoryRule, ClockTime, Context, DayHours, Planning, SplitSettings, TimeWindow, WeekHours,
+    CategoryRule, ClockTime, Context, DayHours, Planning, Rhythm, SplitSettings, TimeWindow,
+    WeekHours,
 };
 pub use schema::{instance_schema, status_schema};
 pub use secret::SecretRef;

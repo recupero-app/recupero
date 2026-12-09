@@ -6,7 +6,8 @@ use jiff::civil::{date, time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use recupero_planner::{
-    Avoid, Busy, Context, Day, Existing, Outcome, Plan, Settings, Split, Task, Window, replan,
+    Avoid, Busy, Context, Day, Existing, Outcome, Plan, Rhythm, Settings, Split, Task, Window,
+    replan,
 };
 
 fn tz() -> TimeZone {
@@ -57,6 +58,7 @@ fn task(uid: &str, minutes: i64) -> Task {
         earliest_start: None,
         priority: None,
         split: Split::Yes { min_part: mins(30) },
+        rhythm: None,
     }
 }
 
@@ -256,4 +258,90 @@ fn a_task_that_may_not_be_split_keeps_only_a_whole_block() {
     let existing = [block("a", at(4, 9, 0), at(4, 10, 0))];
     let p = run(&[a], &[], &existing, at(4, 8, 0));
     assert_eq!(blocks(&p, "a"), [(at(4, 9, 0), at(4, 10, 30), None)]);
+}
+
+#[test]
+fn a_block_lengthened_by_hand_pushes_the_next_ones_later() {
+    // a's block was lengthened by hand to 10:30; b's frozen block at 10:15
+    // and c's block at 11:00 follow.
+    let mut lengthened = block("a", at(4, 9, 30), at(4, 10, 30));
+    lengthened.fixed = true;
+    let existing = [
+        lengthened,
+        block("b", at(4, 10, 15), at(4, 10, 45)),
+        block("c", at(4, 10, 45), at(4, 11, 45)),
+    ];
+    let now = at(4, 10, 0);
+    let p = run(
+        &[task("a", 60), task("b", 30), task("c", 60)],
+        &[],
+        &existing,
+        now,
+    );
+    assert_eq!(blocks(&p, "a"), [(at(4, 9, 30), at(4, 10, 30), Some(0))]);
+    // The frozen block moves behind it with its length; the next one
+    // gives way in turn.
+    assert_eq!(blocks(&p, "b"), [(at(4, 10, 30), at(4, 11, 0), None)]);
+    assert_eq!(blocks(&p, "c"), [(at(4, 11, 0), at(4, 12, 0), None)]);
+}
+
+#[test]
+fn a_pushed_frozen_block_keeps_the_buffer() {
+    let mut s = settings();
+    s.buffer = mins(10);
+    let mut lengthened = block("a", at(4, 9, 30), at(4, 10, 32));
+    lengthened.fixed = true;
+    let existing = [lengthened, block("b", at(4, 10, 15), at(4, 10, 45))];
+    let p = replan(
+        &[task("a", 60), task("b", 30)],
+        &[],
+        &existing,
+        &[],
+        &s,
+        at(4, 10, 0),
+        FREEZE,
+    );
+    // 10:32 plus 10 minutes of buffer, up to the grid.
+    assert_eq!(blocks(&p, "b"), [(at(4, 10, 45), at(4, 11, 15), None)]);
+}
+
+#[test]
+fn units_of_a_rhythm_stay_where_they_are() {
+    let pomodoro = Rhythm {
+        work: mins(25),
+        short_break: mins(5),
+        long_break: mins(15),
+        long_break_after: 4,
+    };
+    let mut s = settings();
+    s.buffer = mins(10);
+    let mut a = task("a", 75);
+    a.rhythm = Some(pomodoro);
+    let first = replan(
+        std::slice::from_ref(&a),
+        &[],
+        &[],
+        &[],
+        &s,
+        at(4, 8, 0),
+        FREEZE,
+    );
+    let existing: Vec<Existing> = first
+        .blocks
+        .iter()
+        .map(|b| block("a", b.start, b.end))
+        .collect();
+    assert_eq!(existing.len(), 3);
+    // Planning again keeps every unit, although the break is shorter than
+    // the buffer.
+    let again = replan(&[a.clone()], &[], &existing, &[], &s, at(4, 8, 0), FREEZE);
+    assert!(
+        again.blocks.iter().all(|b| b.existing.is_some()),
+        "{again:?}"
+    );
+    // A block longer than a unit (from before the rhythm) is planned anew.
+    let long = [block("a", at(4, 9, 0), at(4, 10, 15))];
+    let p = replan(&[a], &[], &long, &[], &s, at(4, 8, 0), FREEZE);
+    assert_eq!(p.blocks.len(), 3);
+    assert!(p.blocks.iter().all(|b| b.existing.is_none()));
 }

@@ -18,6 +18,6 @@ pub use client::{
 };
 pub use event::{Event, EventStatus};
 pub use ical::{ParseError, parse_duration, parse_events, parse_task};
-pub use task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
+pub use task::{ChecklistItem, DateValue, Estimate, EstimateSource, Task, TaskStatus};
 pub use ureq::Agent;
-pub use write::{BLOCK_CATEGORY, BlockEvent, block_ics, utc};
+pub use write::{BLOCK_CATEGORY, BlockEvent, HashFields, block_ics, hash_input, normalize, utc};

@@ -5,6 +5,7 @@ mod calendars;
 mod health;
 mod schedule;
 mod sync;
+mod units;
 mod watchdog;
 mod worker;
 

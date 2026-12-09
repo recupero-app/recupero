@@ -62,6 +62,24 @@ events into your calendar. It replans when something changes. What works:
     `planning.categories` rule or `default_duration_minutes`, less
     `PERCENT-COMPLETE` or the time of its past blocks, whichever is more.
     All-day due dates mean the end of that day.
+  - **Subtasks** (to-dos with `RELATED-TO` a parent) are planned as to-dos
+    of their own, with their own dates. The parent only gets the time its
+    own estimate leaves after its subtasks' estimates; without an estimate
+    of its own it gets no blocks.
+  - **Checklists:** Markdown checklist items in a to-do's `DESCRIPTION`
+    (`- [ ] text`, `- [x] text`, also with `*`, without a bullet or with
+    `[X]`, as `OpenTasks` writes them) each get blocks of their own, an
+    equal share of the estimate (estimate / number of items). Ticked-off
+    items get none; the others keep their share. If the share is shorter
+    than `planning.min_block_minutes`, the to-do is planned as a whole.
+    Item blocks may be shorter than `split.min_part_minutes`.
+  - **Rhythms** (`planning.rhythms`, such as the Pomodoro technique: 25
+    minutes of work, 5 of break, 15 after four units) apply to the tasks of
+    a context or category rule that names one with `rhythm`; a rule's wins
+    over its context's. Each unit of work is a block of its own; the
+    breaks stay free and count neither toward the task nor toward the
+    budget. Between units of the same task the rhythm's break applies
+    instead of `buffer_minutes`.
   - **Order:** overdue first, then by priority, then by due date. A higher
     priority goes first only if no due date breaks because of it.
     To-dos that cannot meet their due date are planned late and counted as
@@ -75,18 +93,34 @@ events into your calendar. It replans when something changes. What works:
   - The plan goes to `plan.json` in the data directory; `status.json` gets
     a summary (planned, conflicts with their reason, next block by UID).
 - **Writing to the calendar:** the calendar with `role: target` (at most
-  one) gets one event per block, titled like the to-do, with category
-  `Recupero` and the markers `X-RECUPERO-RELATED-TO` (the to-do's UID) and
-  `X-RECUPERO-SLOT` (the time written). `blocks.json` in the data directory
-  remembers every block. Recupero only ever changes or deletes its own
-  blocks, and only conditionally (`If-None-Match`/`If-Match`): a block
-  changed on the server meanwhile is read again, never overwritten.
-  - A block you **move or edit** stays as you left it.
-  - A block you **delete or cancel**: the to-do is planned again at once,
-    but not into that time.
+  one) gets one event per block, titled like the to-do (a checklist
+  item's block: to-do and item), with the to-do's description, category
+  `Recupero` and the markers `X-RECUPERO-RELATED-TO` (the to-do's UID),
+  `X-RECUPERO-ITEM` (for a checklist item, a hash of its text) and
+  `X-RECUPERO-HASH`. `blocks.json` in the data directory remembers every
+  block. Recupero only ever changes or deletes its own blocks, and only
+  conditionally (`If-None-Match`/`If-Match`): a block changed on the server
+  meanwhile is read again, never overwritten.
+  - `X-RECUPERO-HASH` is a hash over the block's UID, the to-do's UID,
+    start, end, title, description, `LOCATION` and `STATUS`, normalised
+    (times in UTC, text unescaped and unfolded, fixed order), so that a
+    server or app that only reformats the event changes nothing. Alarms,
+    colours and `TRANSP` are not part of it.
+  - A block you **move or edit** (time, title, a note, location, status)
+    stays as you left it, for good. Only deleting it lets Recupero plan
+    that time anew. A block that has the marker but no hash counts as
+    edited.
+  - A block you **lengthen** gives the task that much more time: its other
+    blocks keep their length, and the blocks after it move later, those
+    starting within `planning.freeze_minutes` too.
+  - A block you **delete or cancel** (`STATUS:CANCELLED`): the to-do is
+    planned again at once, but not into that time.
   - A block whose marker you remove becomes an ordinary event.
-  - **Completed or deleted to-dos** lose their future blocks; past blocks
-    stay.
+  - **Done** is set in the task app only: when a to-do, subtask or
+    checklist item is done (or a to-do deleted), its future blocks are
+    deleted. Past blocks stay as a record; with
+    `writing.delete_past_blocks` (default off) the past blocks of what is
+    done are deleted too.
   - `writing.dry_run` plans and reports what would be written, but writes
     nothing. `status.json` reports what was written under `plan.writes`.
 - `recupero schema instance` and `recupero schema status` print the JSON

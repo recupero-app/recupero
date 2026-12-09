@@ -8,9 +8,14 @@ use crate::error::ConfigError;
 use crate::planning::Planning;
 use crate::secret::SecretRef;
 
-/// Version of the `instance.json` format this build reads and writes. It is
-/// raised only for incompatible changes.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Version of the `instance.json` format this build writes. It reads every
+/// version up to this one. It is raised when a document may use settings an
+/// older build cannot read:
+///
+/// - 1: the first version.
+/// - 2: rhythms (`planning.rhythms`, `rhythm` in contexts and category
+///   rules) and `writing.delete_past_blocks`.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// File name of the configuration inside the configuration directory.
 pub const INSTANCE_FILE_NAME: &str = "instance.json";
@@ -19,8 +24,8 @@ pub const INSTANCE_FILE_NAME: &str = "instance.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
-    /// Format version of this document.
-    #[schemars(range(min = 1))]
+    /// Format version of this document: 1 or 2.
+    #[schemars(range(min = 1, max = 2))]
     pub schema_version: u32,
     /// IANA time zone used for scheduling, for example `Europe/Berlin`.
     pub timezone: String,
@@ -107,6 +112,11 @@ pub struct WritingSettings {
     /// Plan and report what would be written, but write nothing.
     #[serde(default)]
     pub dry_run: bool,
+    /// When a task, subtask or checklist item is done, delete its past
+    /// blocks too. Off: they stay as a record of the work; its future
+    /// blocks are deleted either way.
+    #[serde(default)]
+    pub delete_past_blocks: bool,
 }
 
 /// Stable identifier of a list entry. The worker uses it to tell which

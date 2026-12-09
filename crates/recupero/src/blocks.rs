@@ -1,11 +1,17 @@
 //! Recupero's blocks in the target calendar.
 //!
 //! The ledger (`blocks.json` in the data directory) remembers every block
-//! Recupero wrote: where, for which task, at which time and with which
-//! `ETag`. Comparing it with what the server holds tells what the user did
-//! ([`reconcile`]); comparing it with a new plan gives the writes that bring
-//! the calendar in line ([`diff`]), which [`apply`] sends, each one
-//! conditional, so that nothing the user changed is ever overwritten.
+//! Recupero wrote: where, for which task (and checklist item), at which
+//! time and with which `ETag` and hash. Comparing it with what the server
+//! holds tells what the user did ([`reconcile`]); comparing it with a new
+//! plan gives the writes that bring the calendar in line ([`diff`]), which
+//! [`apply`] sends, each one conditional, so that nothing the user changed
+//! is ever overwritten.
+//!
+//! Every block carries `X-RECUPERO-HASH`, a hash over what Recupero wrote
+//! (see [`recupero_caldav::hash_input`]). If the block's hash no longer
+//! matches it, the user changed the block, and it is fixed for good: only
+//! deleting it lets Recupero plan that time anew.
 //!
 //! Only blocks in the ledger are changed or deleted. Blocks found in the
 //! calendar with Recupero's marker but not in the ledger (after the data
@@ -20,6 +26,8 @@ use recupero_caldav::{BlockEvent, Client, Condition, Event, EventStatus, block_i
 use recupero_config::{content_hash, write_atomic};
 use recupero_planner::{Avoid, Existing, Plan};
 use serde::{Deserialize, Serialize};
+
+use crate::units::UnitKey;
 
 /// File name of the ledger inside the data directory.
 pub const LEDGER_FILE_NAME: &str = "blocks.json";
@@ -56,20 +64,53 @@ pub struct LedgerBlock {
     pub etag: Option<String>,
     /// `UID` of the task.
     pub task: String,
+    /// Key of the checklist item, for a block of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
     pub start: Timestamp,
     pub end: Timestamp,
     /// Changed by hand: never moved or changed again, only deleted with
     /// its task.
     pub fixed: bool,
     pub sequence: u32,
-    /// Hash of the title written, to notice a renamed task.
-    pub title_hash: String,
+    /// `X-RECUPERO-HASH` as last written or seen. Empty for blocks written
+    /// before Recupero wrote the hash; they get it with their next write.
+    #[serde(default)]
+    pub hash: String,
+    /// Length of the block as Recupero last wrote it. A block lengthened by
+    /// hand adds the difference to its task's estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<SignedDuration>,
+}
+
+impl LedgerBlock {
+    #[must_use]
+    pub fn key(&self) -> UnitKey {
+        UnitKey {
+            task: self.task.clone(),
+            item: self.item.clone(),
+        }
+    }
+
+    /// Time this block was lengthened by hand.
+    #[must_use]
+    pub fn extra(&self) -> SignedDuration {
+        match self.written {
+            Some(written) if self.fixed => {
+                (self.end.duration_since(self.start) - written).max(SignedDuration::ZERO)
+            }
+            _ => SignedDuration::ZERO,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvoidEntry {
     /// `UID` of the task.
     pub task: String,
+    /// Key of the checklist item, for a block of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
     pub start: Timestamp,
     pub end: Timestamp,
 }
@@ -124,20 +165,37 @@ impl Ledger {
         write_atomic(path, &json)
     }
 
-    /// Time spent per task: the blocks that have ended.
+    /// Time spent per unit: the blocks that have ended.
     #[must_use]
-    pub fn spent(&self, now: Timestamp) -> BTreeMap<String, SignedDuration> {
-        let mut out: BTreeMap<String, SignedDuration> = BTreeMap::new();
+    pub fn spent(&self, now: Timestamp) -> BTreeMap<UnitKey, SignedDuration> {
+        let mut out: BTreeMap<UnitKey, SignedDuration> = BTreeMap::new();
         for b in self.blocks.iter().filter(|b| b.end <= now) {
-            *out.entry(b.task.clone()).or_default() += b.end.duration_since(b.start);
+            *out.entry(b.key()).or_default() += b.end.duration_since(b.start);
+        }
+        out
+    }
+
+    /// Time per unit by which its blocks were lengthened by hand.
+    #[must_use]
+    pub fn extra(&self) -> BTreeMap<UnitKey, SignedDuration> {
+        let mut out: BTreeMap<UnitKey, SignedDuration> = BTreeMap::new();
+        for b in &self.blocks {
+            let extra = b.extra();
+            if extra.is_positive() {
+                *out.entry(b.key()).or_default() += extra;
+            }
         }
         out
     }
 
     /// The blocks that have not ended, for the planner, with their index in
-    /// [`Ledger::blocks`].
+    /// [`Ledger::blocks`]. `uid` gives the planner's `UID` of a unit.
     #[must_use]
-    pub fn existing(&self, now: Timestamp) -> (Vec<Existing>, Vec<usize>) {
+    pub fn existing(
+        &self,
+        now: Timestamp,
+        uid: impl Fn(&UnitKey) -> String,
+    ) -> (Vec<Existing>, Vec<usize>) {
         self.blocks
             .iter()
             .enumerate()
@@ -145,7 +203,7 @@ impl Ledger {
             .map(|(i, b)| {
                 (
                     Existing {
-                        uid: b.task.clone(),
+                        uid: uid(&b.key()),
                         start: b.start,
                         end: b.end,
                         fixed: b.fixed,
@@ -157,11 +215,14 @@ impl Ledger {
     }
 
     #[must_use]
-    pub fn avoid(&self) -> Vec<Avoid> {
+    pub fn avoid(&self, uid: impl Fn(&UnitKey) -> String) -> Vec<Avoid> {
         self.avoid
             .iter()
             .map(|a| Avoid {
-                uid: a.task.clone(),
+                uid: uid(&UnitKey {
+                    task: a.task.clone(),
+                    item: a.item.clone(),
+                }),
                 start: a.start,
                 end: a.end,
             })
@@ -182,6 +243,54 @@ pub fn block_uid(task: &str, number: u64) -> String {
 pub fn short_hash(text: &str) -> String {
     let hash = content_hash(text.as_bytes());
     hash.strip_prefix("sha256:").unwrap_or(&hash)[..16].to_owned()
+}
+
+/// `X-RECUPERO-HASH` for a [`hash_input`](recupero_caldav::hash_input):
+/// the first 32 hex digits of its SHA-256.
+#[must_use]
+pub fn block_hash(input: &str) -> String {
+    let hash = content_hash(input.as_bytes());
+    hash.strip_prefix("sha256:").unwrap_or(&hash)[..32].to_owned()
+}
+
+/// Whether the user changed a block: its hash no longer matches the one
+/// written into it, or it has the marker but no hash.
+fn changed_by_hand(event: &Event) -> bool {
+    event.recupero_hash.as_ref().is_none_or(|hash| {
+        event
+            .hash_input()
+            .is_none_or(|input| block_hash(&input) != *hash)
+    })
+}
+
+/// What a block's title and description should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Content {
+    pub title: String,
+    pub description: Option<String>,
+}
+
+/// The block as Recupero writes it.
+fn block_event<'a>(
+    uid: &'a str,
+    key: &'a UnitKey,
+    (start, end): (Timestamp, Timestamp),
+    content: Option<&'a Content>,
+    sequence: u32,
+    stamp: Timestamp,
+) -> BlockEvent<'a> {
+    BlockEvent {
+        uid,
+        task_uid: &key.task,
+        item: key.item.as_deref(),
+        summary: content.map_or(UNTITLED, |c| c.title.as_str()),
+        description: content.and_then(|c| c.description.as_deref()),
+        start,
+        end,
+        sequence,
+        stamp,
+        hash: "",
+    }
 }
 
 /// What [`reconcile`] found the user did.
@@ -206,21 +315,25 @@ impl Reconciled {
 
 /// Brings the ledger in line with the target calendar's `events` (as read
 /// for the planning range, which starts before `now`). `open` holds the
-/// `UID`s of the open tasks.
+/// units still to be planned; the past blocks of the units in `purge` are
+/// kept in the ledger, so that [`diff`] can delete them.
 ///
 /// - A block that is gone, or was cancelled, was deleted by hand: it leaves
-///   the ledger and, if it had not ended and its task is open, its time is
-///   kept from that task.
-/// - A block with another `ETag` than the one written was changed by hand:
-///   it becomes fixed, at the time it now has.
+///   the ledger and, if it had not ended and its unit is open, its time is
+///   kept from that unit.
+/// - A block whose hash no longer matches was changed by hand: it becomes
+///   fixed, at the time it now has. Another `ETag` alone (an alarm added, a
+///   server that rewrote the event) is no change.
 /// - A block without the marker belongs to the user now.
 /// - Events with the marker that are not in the ledger are taken in.
-/// - Blocks that have ended are not checked; those of closed tasks, and
-///   avoided times that have passed or whose task is closed, are dropped.
+/// - Blocks that have ended are not checked; those of units neither open
+///   nor to be purged, and avoided times that have passed or whose unit is
+///   not open, are dropped.
 pub fn reconcile(
     ledger: &mut Ledger,
     events: &[&Event],
-    open: &BTreeSet<&str>,
+    open: &BTreeSet<UnitKey>,
+    purge: &BTreeSet<UnitKey>,
     now: Timestamp,
 ) -> Reconciled {
     let tz = TimeZone::UTC;
@@ -232,11 +345,12 @@ pub fn reconcile(
     let mut avoid = Vec::new();
     ledger.blocks.retain_mut(|b| {
         if b.end <= now {
-            return open.contains(b.task.as_str());
+            let key = b.key();
+            return open.contains(&key) || purge.contains(&key);
         }
         let Some(events) = by_href.get(b.href.as_str()) else {
             found.deleted += 1;
-            avoid.push((b.task.clone(), b.start, b.end));
+            avoid.push((b.key(), b.start, b.end));
             return false;
         };
         let Some(event) = events.iter().find(|e| e.recupero_task.is_some()) else {
@@ -245,35 +359,58 @@ pub fn reconcile(
         };
         if event.status == EventStatus::Cancelled {
             found.deleted += 1;
-            avoid.push((b.task.clone(), b.start, b.end));
+            avoid.push((b.key(), b.start, b.end));
             return false;
         }
-        if event.etag != b.etag || event.etag.is_none() {
-            let span = event.span(&tz);
+        if event.etag.is_some() && event.etag == b.etag {
+            return true;
+        }
+        let span = event.span(&tz);
+        if changed_by_hand(event) {
             let moved = span.is_some_and(|s| s != (b.start, b.end));
-            if event.etag != b.etag || moved {
+            if !b.fixed || moved {
                 found.changed += 1;
-                b.fixed = true;
-                b.etag.clone_from(&event.etag);
-                if let Some((start, end)) = span {
-                    b.start = start;
-                    b.end = end;
-                }
             }
+            b.fixed = true;
+        } else if let Some(hash) = &event.recupero_hash {
+            b.hash.clone_from(hash);
+        }
+        b.etag.clone_from(&event.etag);
+        if let Some((start, end)) = span {
+            b.start = start;
+            b.end = end;
         }
         true
     });
-    for (task, start, end) in avoid {
-        if end > now && open.contains(task.as_str()) {
-            ledger.avoid.push(AvoidEntry { task, start, end });
+    for (key, start, end) in avoid {
+        if end > now && open.contains(&key) {
+            ledger.avoid.push(AvoidEntry {
+                task: key.task,
+                item: key.item,
+                start,
+                end,
+            });
         }
     }
-    ledger
-        .avoid
-        .retain(|a| a.end > now && open.contains(a.task.as_str()));
+    ledger.avoid.retain(|a| {
+        a.end > now
+            && open.contains(&UnitKey {
+                task: a.task.clone(),
+                item: a.item.clone(),
+            })
+    });
 
+    found.adopted = adopt(ledger, &by_href, now);
+    found
+}
+
+/// Takes the events with the marker that are not in the ledger into it.
+/// Returns how many.
+fn adopt(ledger: &mut Ledger, by_href: &BTreeMap<&str, Vec<&Event>>, now: Timestamp) -> usize {
+    let tz = TimeZone::UTC;
+    let mut adopted = 0;
     let known: BTreeSet<String> = ledger.blocks.iter().map(|b| b.href.clone()).collect();
-    for (href, events) in &by_href {
+    for (href, events) in by_href {
         if known.contains(*href) {
             continue;
         }
@@ -299,32 +436,36 @@ pub fn reconcile(
         {
             ledger.next_number = ledger.next_number.max(n + 1);
         }
-        found.adopted += 1;
+        adopted += 1;
+        let fixed = changed_by_hand(event);
         ledger.blocks.push(LedgerBlock {
             uid: event.uid.clone(),
             href: (*href).to_owned(),
             etag: event.etag.clone(),
             task: task.clone(),
+            item: event.recupero_item.clone(),
             start,
             end,
-            fixed: event.recupero_slot != Some((start, end)),
+            fixed,
             sequence: 0,
-            title_hash: String::new(),
+            hash: event.recupero_hash.clone().unwrap_or_default(),
+            written: (!fixed).then(|| end.duration_since(start)),
         });
     }
-    found
+    adopted
 }
 
 /// One write to the target calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    /// A new block for a task.
+    /// A new block for a unit.
     Create {
-        task: String,
+        key: UnitKey,
         start: Timestamp,
         end: Timestamp,
     },
-    /// Moves a block, or writes its task's new title (same times).
+    /// Moves a block, or writes its unit's new title or description (same
+    /// times).
     Update {
         index: usize,
         start: Timestamp,
@@ -338,16 +479,20 @@ pub enum Op {
 /// The writes that turn the ledger's blocks into `plan`.
 ///
 /// `existing` maps the planner's existing blocks to ledger indexes (see
-/// [`Ledger::existing`]); `titles` holds the title hash of each open task.
-/// Blocks the plan drops are deleted, unless they have started. A dropped
-/// block and a new one of the same task become a move, so the event keeps
-/// its identity. Blocks changed by hand are never moved or retitled.
+/// [`Ledger::existing`]); `keys` maps the planner's `UID`s to units and
+/// `content` holds the title and description of each open unit. Blocks the
+/// plan drops are deleted, unless they have started; the blocks of the
+/// units in `purge` are deleted even then. A dropped block and a new one of
+/// the same unit become a move, so the event keeps its identity. Blocks
+/// changed by hand are never moved or rewritten.
 #[must_use]
 pub fn diff(
     ledger: &Ledger,
     existing: &[usize],
     plan: &Plan,
-    titles: &BTreeMap<String, String>,
+    keys: &BTreeMap<String, UnitKey>,
+    content: &BTreeMap<UnitKey, Content>,
+    purge: &BTreeSet<UnitKey>,
     now: Timestamp,
 ) -> Vec<Op> {
     let kept: BTreeSet<usize> = plan
@@ -360,13 +505,20 @@ pub fn diff(
         .copied()
         .filter(|i| !kept.contains(i) && ledger.blocks[*i].start >= now)
         .collect();
+    let purged = (0..ledger.blocks.len()).filter(|&i| {
+        let b = &ledger.blocks[i];
+        b.start < now && !kept.contains(&i) && purge.contains(&b.key())
+    });
 
     let mut updates = Vec::new();
     let mut creates = Vec::new();
     for b in plan.blocks.iter().filter(|b| b.existing.is_none()) {
+        let Some(key) = keys.get(&b.uid) else {
+            continue;
+        };
         if let Some(pos) = dropped.iter().position(|&i| {
             let old = &ledger.blocks[i];
-            old.task == b.uid && !old.fixed
+            old.key() == *key && !old.fixed
         }) {
             updates.push(Op::Update {
                 index: dropped.remove(pos),
@@ -375,7 +527,7 @@ pub fn diff(
             });
         } else {
             creates.push(Op::Create {
-                task: b.uid.clone(),
+                key: key.clone(),
                 start: b.start,
                 end: b.end,
             });
@@ -383,12 +535,22 @@ pub fn diff(
     }
     for &i in &kept {
         let block = &ledger.blocks[i];
-        if !block.fixed
-            && block.end > now
-            && titles
-                .get(&block.task)
-                .is_some_and(|t| *t != block.title_hash)
-        {
+        let key = block.key();
+        if block.fixed || block.end <= now {
+            continue;
+        }
+        let Some(content) = content.get(&key) else {
+            continue;
+        };
+        let event = block_event(
+            &block.uid,
+            &key,
+            (block.start, block.end),
+            Some(content),
+            0,
+            now,
+        );
+        if block_hash(&event.hash_input()) != block.hash {
             updates.push(Op::Update {
                 index: i,
                 start: block.start,
@@ -396,7 +558,9 @@ pub fn diff(
             });
         }
     }
-    dropped
+    let mut deletes: Vec<usize> = dropped.into_iter().chain(purged).collect();
+    deletes.sort_unstable();
+    deletes
         .into_iter()
         .map(|index| Op::Delete { index })
         .chain(updates)
@@ -441,28 +605,36 @@ pub fn count(ops: &[Op]) -> Applied {
 /// conditional: a new block only where nothing is (`If-None-Match: *`),
 /// a change or deletion only of the version last seen (`If-Match`). A
 /// refused write (412) leaves the block as it is on the server and in the
-/// ledger; the next read sees the change and the block becomes fixed.
-/// `titles` holds each open task's title.
+/// ledger; the next read sees the change and the block becomes fixed. A
+/// block that has started and cannot be deleted is given up: Recupero no
+/// longer reads it, so it would never learn its new version.
+/// `content` holds each open unit's title and description.
 pub fn apply(
     client: &Client<'_>,
     ledger: &mut Ledger,
     ops: &[Op],
-    titles: &BTreeMap<String, String>,
+    content: &BTreeMap<UnitKey, Content>,
     now: Timestamp,
 ) -> Applied {
     let mut out = Applied::default();
     let mut removed = BTreeSet::new();
-    let title = |task: &str| titles.get(task).map_or(UNTITLED, String::as_str);
     for op in ops {
         let (task, result) = match op {
-            Op::Create { task, start, end } => (
-                task.clone(),
-                create(client, ledger, task, (*start, *end), title(task), now),
+            Op::Create { key, start, end } => (
+                key.task.clone(),
+                create(client, ledger, key, (*start, *end), content.get(key), now),
             ),
             Op::Update { index, start, end } => {
-                let task = ledger.blocks[*index].task.clone();
-                let result = update(client, ledger, *index, (*start, *end), title(&task), now);
-                (task, result)
+                let key = ledger.blocks[*index].key();
+                let result = update(
+                    client,
+                    ledger,
+                    *index,
+                    (*start, *end),
+                    content.get(&key),
+                    now,
+                );
+                (key.task, result)
             }
             Op::Delete { index } => {
                 let block = &ledger.blocks[*index];
@@ -472,6 +644,13 @@ pub fn apply(
                 };
                 if result.is_ok() {
                     removed.insert(*index);
+                } else if block.start < now
+                    && result
+                        .as_ref()
+                        .is_err_and(recupero_caldav::Error::is_precondition_failed)
+                {
+                    removed.insert(*index);
+                    continue;
                 }
                 (block.task.clone(), result)
             }
@@ -512,70 +691,68 @@ fn refused(method: &str, href: &str) -> recupero_caldav::Error {
 fn create(
     client: &Client<'_>,
     ledger: &mut Ledger,
-    task: &str,
-    (start, end): (Timestamp, Timestamp),
-    summary: &str,
+    key: &UnitKey,
+    span: (Timestamp, Timestamp),
+    content: Option<&Content>,
     now: Timestamp,
 ) -> Result<(), recupero_caldav::Error> {
     let number = ledger.next_number;
     ledger.next_number += 1;
-    let uid = block_uid(task, number);
+    let uid = block_uid(&key.task, number);
     let collection = ledger.collection.trim_end_matches('/');
     let href = format!("{collection}/{uid}.ics");
-    let ics = block_ics(&BlockEvent {
-        uid: &uid,
-        task_uid: task,
-        summary,
-        start,
-        end,
-        sequence: 0,
-        stamp: now,
-    });
-    let etag = write(client, &href, &ics, Condition::Absent)?;
+    let mut event = block_event(&uid, key, span, content, 0, now);
+    let hash = block_hash(&event.hash_input());
+    event.hash = &hash;
+    let etag = write(client, &href, &block_ics(&event), Condition::Absent)?;
     ledger.blocks.push(LedgerBlock {
-        uid,
         href,
         etag,
-        task: task.to_owned(),
-        start,
-        end,
+        task: key.task.clone(),
+        item: key.item.clone(),
+        start: span.0,
+        end: span.1,
         fixed: false,
         sequence: 0,
-        title_hash: short_hash(summary),
+        hash,
+        written: Some(span.1.duration_since(span.0)),
+        uid,
     });
     Ok(())
 }
 
-/// Moves or retitles a block, only if it is still the version last seen.
+/// Moves a block or writes its new content, only if it is still the
+/// version last seen.
 fn update(
     client: &Client<'_>,
     ledger: &mut Ledger,
     index: usize,
-    (start, end): (Timestamp, Timestamp),
-    summary: &str,
+    span: (Timestamp, Timestamp),
+    content: Option<&Content>,
     now: Timestamp,
 ) -> Result<(), recupero_caldav::Error> {
     let block = &ledger.blocks[index];
     let Some(etag) = &block.etag else {
         return Err(refused("PUT", &block.href));
     };
+    let key = block.key();
     let sequence = block.sequence + 1;
-    let ics = block_ics(&BlockEvent {
-        uid: &block.uid,
-        task_uid: &block.task,
-        summary,
-        start,
-        end,
-        sequence,
-        stamp: now,
-    });
-    let etag = write(client, &block.href, &ics, Condition::Matches(etag))?;
+    let mut event = block_event(&block.uid, &key, span, content, sequence, now);
+    let hash = block_hash(&event.hash_input());
+    event.hash = &hash;
+    let etag = write(
+        client,
+        &block.href,
+        &block_ics(&event),
+        Condition::Matches(etag),
+    )?;
     let block = &mut ledger.blocks[index];
     block.etag = etag;
-    block.start = start;
-    block.end = end;
+    block.start = span.0;
+    block.end = span.1;
     block.sequence = sequence;
-    block.title_hash = short_hash(summary);
+    block.hash = hash;
+    block.written = Some(span.1.duration_since(span.0));
     Ok(())
 }
 
@@ -605,22 +782,38 @@ mod tests {
             .unwrap()
     }
 
+    fn content(title: &str) -> Content {
+        Content {
+            title: title.into(),
+            description: Some("Notes; with\nlines".into()),
+        }
+    }
+
+    fn hash_of(uid: &str, key: &UnitKey, span: (Timestamp, Timestamp), c: &Content) -> String {
+        block_hash(&block_event(uid, key, span, Some(c), 0, ts(0, 0)).hash_input())
+    }
+
     fn block(task: &str, n: u64, start: Timestamp, end: Timestamp) -> LedgerBlock {
         let uid = block_uid(task, n);
+        let key = UnitKey::task(task);
         LedgerBlock {
             href: format!("/cal/{uid}.ics"),
+            hash: hash_of(&uid, &key, (start, end), &content("Title")),
             uid,
             etag: Some(format!("\"{n}\"")),
             task: task.into(),
+            item: None,
             start,
             end,
             fixed: false,
             sequence: 0,
-            title_hash: short_hash("Title"),
+            written: Some(end.duration_since(start)),
         }
     }
 
+    /// The block as the server holds it, unchanged.
     fn event_of(b: &LedgerBlock) -> Event {
+        let c = content("Title");
         Event {
             uid: b.uid.clone(),
             href: b.href.clone(),
@@ -631,7 +824,11 @@ mod tests {
             status: EventStatus::Confirmed,
             categories: vec![],
             recupero_task: Some(b.task.clone()),
-            recupero_slot: Some((b.start, b.end)),
+            recupero_hash: Some(b.hash.clone()),
+            recupero_item: b.item.clone(),
+            summary: Some(c.title),
+            description: c.description,
+            location: None,
             recurring: false,
             etag: b.etag.clone(),
         }
@@ -642,6 +839,14 @@ mod tests {
         l.next_number = 10;
         l.blocks = blocks;
         l
+    }
+
+    fn keys(tasks: &[&str]) -> BTreeSet<UnitKey> {
+        tasks.iter().map(|t| UnitKey::task(t)).collect()
+    }
+
+    fn none() -> BTreeSet<UnitKey> {
+        BTreeSet::new()
     }
 
     #[test]
@@ -656,12 +861,18 @@ mod tests {
     #[test]
     fn unchanged_blocks_stay_managed() {
         let b = block("a", 1, ts(9, 0), ts(10, 0));
-        let e = event_of(&b);
+        let mut e = event_of(&b);
         let mut l = ledger(vec![b.clone()]);
-        let open = BTreeSet::from(["a"]);
-        let found = reconcile(&mut l, &[&e], &open, ts(8, 0));
+        let found = reconcile(&mut l, &[&e], &keys(&["a"]), &none(), ts(8, 0));
         assert!(!found.any());
-        assert_eq!(l.blocks, [b]);
+        assert_eq!(l.blocks.as_slice(), std::slice::from_ref(&b));
+        // Another ETag with the same content (an alarm added, the server
+        // rewrote the event) is no change by hand.
+        e.etag = Some("\"alarm\"".into());
+        let found = reconcile(&mut l, &[&e], &keys(&["a"]), &none(), ts(8, 0));
+        assert!(!found.any());
+        assert!(!l.blocks[0].fixed);
+        assert_eq!(l.blocks[0].etag.as_deref(), Some("\"alarm\""));
     }
 
     #[test]
@@ -669,38 +880,74 @@ mod tests {
         let b = block("a", 1, ts(9, 0), ts(10, 0));
         let mut e = event_of(&b);
         e.start = DateValue::Instant(ts(14, 0));
-        e.end = Some(DateValue::Instant(ts(15, 0)));
+        e.end = Some(DateValue::Instant(ts(15, 30)));
         e.etag = Some("\"user\"".into());
         let mut l = ledger(vec![b]);
-        let found = reconcile(&mut l, &[&e], &BTreeSet::from(["a"]), ts(8, 0));
+        let found = reconcile(&mut l, &[&e], &keys(&["a"]), &none(), ts(8, 0));
         assert_eq!(found.changed, 1);
         let b = &l.blocks[0];
         assert!(b.fixed);
-        assert_eq!((b.start, b.end), (ts(14, 0), ts(15, 0)));
+        assert_eq!((b.start, b.end), (ts(14, 0), ts(15, 30)));
         assert_eq!(b.etag.as_deref(), Some("\"user\""));
+        // Lengthened by half an hour: that is extra time for the task.
+        assert_eq!(
+            l.extra()[&UnitKey::task("a")],
+            SignedDuration::from_mins(30)
+        );
+    }
+
+    #[test]
+    fn a_note_location_or_status_makes_a_block_fixed() {
+        let edits: [fn(&mut Event); 5] = [
+            |e| e.summary = Some("Title, mine".into()),
+            |e| e.description = Some("My note".into()),
+            |e| e.location = Some("Office".into()),
+            |e| e.status = EventStatus::Tentative,
+            // A client that dropped the hash but kept the marker.
+            |e| e.recupero_hash = None,
+        ];
+        for (n, edit) in edits.into_iter().enumerate() {
+            let b = block("a", 1, ts(9, 0), ts(10, 0));
+            let mut e = event_of(&b);
+            edit(&mut e);
+            e.etag = Some("\"user\"".into());
+            let mut l = ledger(vec![b]);
+            let found = reconcile(&mut l, &[&e], &keys(&["a"]), &none(), ts(8, 0));
+            assert_eq!(found.changed, 1, "edit {n}");
+            assert!(l.blocks[0].fixed, "edit {n}");
+            // Not lengthened: no extra time.
+            assert_eq!(l.extra(), BTreeMap::new(), "edit {n}");
+        }
     }
 
     #[test]
     fn a_deleted_or_cancelled_block_is_avoided() {
         let deleted = block("a", 1, ts(9, 0), ts(10, 0));
-        let cancelled = block("b", 2, ts(11, 0), ts(12, 0));
+        let mut cancelled = block("b", 2, ts(11, 0), ts(12, 0));
+        cancelled.item = Some("item".into());
         let mut e = event_of(&cancelled);
         e.status = EventStatus::Cancelled;
         let done = block("c", 3, ts(13, 0), ts(14, 0));
         let mut l = ledger(vec![deleted, cancelled, done]);
-        let open = BTreeSet::from(["a", "b"]);
-        let found = reconcile(&mut l, &[&e], &open, ts(8, 0));
+        let open = BTreeSet::from([UnitKey::task("a"), UnitKey::item("b", "item")]);
+        let found = reconcile(&mut l, &[&e], &open, &none(), ts(8, 0));
         assert_eq!(found.deleted, 3);
         assert_eq!(l.blocks, []);
         // c's task is closed: nothing to avoid.
-        let avoided: Vec<(&str, Timestamp)> =
-            l.avoid.iter().map(|a| (a.task.as_str(), a.start)).collect();
-        assert_eq!(avoided, [("a", ts(9, 0)), ("b", ts(11, 0))]);
+        let avoided: Vec<(&str, Option<&str>, Timestamp)> = l
+            .avoid
+            .iter()
+            .map(|a| (a.task.as_str(), a.item.as_deref(), a.start))
+            .collect();
+        assert_eq!(
+            avoided,
+            [("a", None, ts(9, 0)), ("b", Some("item"), ts(11, 0))]
+        );
         // The cancelled event is not taken back in.
-        let found = reconcile(&mut l, &[&e], &open, ts(8, 0));
+        let found = reconcile(&mut l, &[&e], &open, &none(), ts(8, 0));
         assert_eq!(found.adopted, 0);
         // Avoided times pass.
-        reconcile(&mut l, &[&e], &open, ts(11, 30));
+        reconcile(&mut l, &[&e], &open, &none(), ts(11, 30));
         assert_eq!(l.avoid.len(), 1);
     }
 
@@ -708,17 +955,24 @@ mod tests {
     fn past_blocks_are_kept_for_open_tasks_and_count_as_spent() {
         let past = block("a", 1, ts(7, 0), ts(8, 0));
         let closed = block("b", 2, ts(7, 0), ts(7, 30));
-        let mut l = ledger(vec![past, closed]);
+        let purged = block("c", 3, ts(7, 0), ts(7, 30));
+        let mut l = ledger(vec![past, closed, purged]);
         // Past blocks are not in the read range: no deletion.
-        let found = reconcile(&mut l, &[], &BTreeSet::from(["a"]), ts(9, 0));
+        let found = reconcile(&mut l, &[], &keys(&["a"]), &keys(&["c"]), ts(9, 0));
         assert!(!found.any());
-        assert_eq!(l.blocks.len(), 1);
-        assert_eq!(l.spent(ts(9, 0))["a"], SignedDuration::from_hours(1));
+        let left: Vec<&str> = l.blocks.iter().map(|b| b.task.as_str()).collect();
+        assert_eq!(left, ["a", "c"]);
+        assert_eq!(
+            l.spent(ts(9, 0))[&UnitKey::task("a")],
+            SignedDuration::from_hours(1)
+        );
     }
 
     #[test]
     fn marked_events_are_adopted_and_unmarked_ones_released() {
-        let lost = block("a", 41, ts(9, 0), ts(10, 0));
+        let mut lost = block("a", 41, ts(9, 0), ts(10, 0));
+        lost.item = Some("k".into());
+        let lost_event = event_of(&lost);
         let mut moved = event_of(&block("a", 42, ts(10, 0), ts(11, 0)));
         moved.start = DateValue::Instant(ts(10, 30));
         moved.end = Some(DateValue::Instant(ts(11, 30)));
@@ -728,18 +982,26 @@ mod tests {
         let mut l = ledger(vec![taken]);
         let found = reconcile(
             &mut l,
-            &[&event_of(&lost), &moved, &unmarked],
-            &BTreeSet::from(["a", "b"]),
+            &[&lost_event, &moved, &unmarked],
+            &keys(&["a", "b"]),
+            &none(),
             ts(8, 0),
         );
         assert_eq!((found.adopted, found.released), (2, 1));
         assert_eq!(l.next_number, 43);
-        let fixed: Vec<(u64, bool)> = l
+        let got: Vec<(u64, Option<&str>, bool)> = l
             .blocks
             .iter()
-            .map(|b| (b.uid.rsplit('-').next().unwrap().parse().unwrap(), b.fixed))
+            .map(|b| {
+                (
+                    b.uid.rsplit('-').next().unwrap().parse().unwrap(),
+                    b.item.as_deref(),
+                    b.fixed,
+                )
+            })
             .collect();
-        assert_eq!(fixed, [(41, false), (42, true)]);
+        assert_eq!(got, [(41, Some("k"), false), (42, None, true)]);
+        assert_eq!(l.blocks[0].hash, lost.hash);
     }
 
     fn plan_of(blocks: Vec<Block>) -> Plan {
@@ -761,51 +1023,66 @@ mod tests {
         }
     }
 
+    fn key_map(tasks: &[&str]) -> BTreeMap<String, UnitKey> {
+        tasks
+            .iter()
+            .map(|t| ((*t).to_owned(), UnitKey::task(t)))
+            .collect()
+    }
+
     #[test]
-    fn diff_moves_creates_deletes_and_retitles() {
+    fn diff_moves_creates_deletes_and_rewrites() {
         let mut fixed = block("c", 3, ts(13, 0), ts(14, 0));
         fixed.fixed = true;
+        let mut old = block("f", 5, ts(17, 0), ts(18, 0));
+        old.hash = String::new();
         let l = ledger(vec![
             block("a", 1, ts(9, 0), ts(10, 0)),
             block("b", 2, ts(10, 0), ts(11, 0)),
             fixed,
             block("d", 4, ts(15, 0), ts(16, 0)),
+            old,
         ]);
-        let (_, existing) = l.existing(ts(8, 0));
+        let (_, existing) = l.existing(ts(8, 0), |k| k.task.clone());
         let plan = plan_of(vec![
             // a stays; b moves; c (fixed) is dropped; d stays but its task
-            // was renamed; e is new.
+            // was renamed; e is new; f stays but was written before the
+            // hash.
             planned("a", ts(9, 0), ts(10, 0), Some(0)),
             planned("b", ts(11, 0), ts(12, 0), None),
             planned("d", ts(15, 0), ts(16, 0), Some(3)),
             planned("e", ts(16, 0), ts(17, 0), None),
+            planned("f", ts(17, 0), ts(18, 0), Some(4)),
         ]);
-        let titles: BTreeMap<String, String> = [
+        let content: BTreeMap<UnitKey, Content> = [
             ("a", "Title"),
             ("b", "Title"),
             ("d", "Renamed"),
             ("e", "New"),
+            ("f", "Title"),
         ]
         .into_iter()
-        .map(|(t, s)| (t.to_owned(), short_hash(s)))
+        .map(|(t, s)| (UnitKey::task(t), content(s)))
         .collect();
-        let ops = diff(&l, &existing, &plan, &titles, ts(8, 0));
+        let ops = diff(
+            &l,
+            &existing,
+            &plan,
+            &key_map(&["a", "b", "d", "e", "f"]),
+            &content,
+            &none(),
+            ts(8, 0),
+        );
+        let update = |index, start, end| Op::Update { index, start, end };
         assert_eq!(
             ops,
             [
                 Op::Delete { index: 2 },
-                Op::Update {
-                    index: 1,
-                    start: ts(11, 0),
-                    end: ts(12, 0)
-                },
-                Op::Update {
-                    index: 3,
-                    start: ts(15, 0),
-                    end: ts(16, 0)
-                },
+                update(1, ts(11, 0), ts(12, 0)),
+                update(3, ts(15, 0), ts(16, 0)),
+                update(4, ts(17, 0), ts(18, 0)),
                 Op::Create {
-                    task: "e".into(),
+                    key: UnitKey::task("e"),
                     start: ts(16, 0),
                     end: ts(17, 0)
                 },
@@ -814,10 +1091,53 @@ mod tests {
     }
 
     #[test]
-    fn running_blocks_are_never_deleted() {
-        let l = ledger(vec![block("a", 1, ts(9, 0), ts(10, 0))]);
-        let (_, existing) = l.existing(ts(9, 30));
-        let ops = diff(&l, &existing, &plan_of(vec![]), &BTreeMap::new(), ts(9, 30));
-        assert_eq!(ops, []);
+    fn running_blocks_are_never_deleted_unless_purged() {
+        let l = ledger(vec![
+            block("a", 1, ts(7, 0), ts(8, 0)),
+            block("a", 2, ts(9, 0), ts(10, 0)),
+            block("a", 3, ts(11, 0), ts(12, 0)),
+        ]);
+        let now = ts(9, 30);
+        let (_, existing) = l.existing(now, |k| k.task.clone());
+        let plan = plan_of(vec![]);
+        let none_map = BTreeMap::new();
+        let ops = diff(&l, &existing, &plan, &none_map, &none_map_c(), &none(), now);
+        assert_eq!(ops, [Op::Delete { index: 2 }]);
+        // Done, with `writing.delete_past_blocks`: the past and the
+        // running block go too.
+        let ops = diff(
+            &l,
+            &existing,
+            &plan,
+            &none_map,
+            &none_map_c(),
+            &keys(&["a"]),
+            now,
+        );
+        assert_eq!(
+            ops,
+            [
+                Op::Delete { index: 0 },
+                Op::Delete { index: 1 },
+                Op::Delete { index: 2 }
+            ]
+        );
+    }
+
+    fn none_map_c() -> BTreeMap<UnitKey, Content> {
+        BTreeMap::new()
+    }
+
+    #[test]
+    fn written_blocks_hash_like_what_is_read_back() {
+        let key = UnitKey::item("task-1", "0123456789abcdef");
+        let c = content("Tax return: Receipts");
+        let span = (ts(9, 0), ts(9, 15));
+        let mut event = block_event("recupero-x-1", &key, span, Some(&c), 3, ts(8, 0));
+        let hash = block_hash(&event.hash_input());
+        event.hash = &hash;
+        let read = recupero_caldav::parse_events("/cal/x.ics", &block_ics(&event)).unwrap();
+        assert!(!changed_by_hand(&read[0]));
+        assert_eq!(read[0].recupero_item.as_deref(), key.item.as_deref());
     }
 }

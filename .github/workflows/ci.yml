@@ -100,8 +100,9 @@ jobs:
         run: |
           cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
           cargo test --locked -p recupero --features sandbox-tests -- sync::
-          # Writes to the sandbox, so it runs last.
+          # These write to the sandbox, so they run last.
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::writes_blocks_to_the_sandbox
+          cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::plans_subtasks_and_checklists_in_the_sandbox
 
       - name: Stop sandbox
         if: always()

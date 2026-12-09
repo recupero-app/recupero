@@ -1,12 +1,40 @@
 //! What is taken so far: busy and planned time, and each context's budget.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{Busy, GRID, Settings, Split, Task, horizon_end, weekday_index};
+use crate::{Busy, GRID, Rhythm, Settings, Split, Task, horizon_end, weekday_index};
+
+/// How many units of a task lie in a row right before `at`, and when the
+/// last of them ends. `own` holds the task's blocks, sorted. `None` if no
+/// block ends before `at`, or the last one ended a long break or more
+/// earlier.
+fn row_before(
+    own: &[(Timestamp, Timestamp)],
+    at: Timestamp,
+    rhythm: Rhythm,
+) -> Option<(u32, Timestamp)> {
+    let gap = rhythm.row_gap();
+    let before: Vec<&(Timestamp, Timestamp)> = own.iter().filter(|b| b.1 <= at).collect();
+    let last = **before.last()?;
+    if at.duration_since(last.1) >= gap {
+        return None;
+    }
+    let mut in_row = 1;
+    let mut start = last.0;
+    for &&(s, e) in before.iter().rev().skip(1) {
+        if e > start || start.duration_since(e) >= gap {
+            break;
+        }
+        in_row += 1;
+        start = s;
+    }
+    Some((in_row, last.1))
+}
 
 /// One working-hours window on one day, as absolute times.
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +51,10 @@ pub(crate) struct State<'a> {
     slots: Vec<Vec<Slot>>,
     /// Busy times and blocks, widened by the buffer, sorted, merged.
     occupied: Vec<(Timestamp, Timestamp)>,
+    /// Busy times alone, widened by the buffer, sorted, merged.
+    busy: Vec<(Timestamp, Timestamp)>,
+    /// Blocks taken so far with the UID of their task (empty if unknown).
+    blocks: Vec<(String, Timestamp, Timestamp)>,
     /// Budget already used per context and local day.
     used: BTreeMap<(usize, Date), SignedDuration>,
     /// Per task UID, times that task must not be planned into.
@@ -99,7 +131,9 @@ impl<'a> State<'a> {
         Self {
             settings,
             slots,
+            busy: occupied.clone(),
             occupied,
+            blocks: Vec::new(),
             used,
             avoid: BTreeMap::new(),
             end,
@@ -128,21 +162,14 @@ impl<'a> State<'a> {
     /// Returns fewer blocks than needed if it does not fit completely; a task
     /// that may not be split gets one block or none.
     pub(crate) fn place(&self, task: &Task, now: Timestamp) -> Vec<(Timestamp, Timestamp)> {
+        if let Some(rhythm) = task.rhythm {
+            return self.place_units(task, rhythm, now);
+        }
         let from = task.earliest_start.map_or(now, |s| s.max(now));
         let mut remaining = task.duration;
         let mut blocks = Vec::new();
         let mut spent: BTreeMap<Date, SignedDuration> = BTreeMap::new();
-        let occupied: std::borrow::Cow<'_, [(Timestamp, Timestamp)]> =
-            match self.avoid.get(&task.uid) {
-                Some(avoid) => {
-                    let mut all = self.occupied.clone();
-                    for &interval in avoid {
-                        insert(&mut all, interval);
-                    }
-                    all.into()
-                }
-                None => self.occupied.as_slice().into(),
-            };
+        let occupied = self.occupied_for(task);
 
         for slot in &self.slots[task.context] {
             if slot.end <= from {
@@ -198,16 +225,120 @@ impl<'a> State<'a> {
         blocks
     }
 
-    /// Takes the blocks: they become occupied and use the budget.
-    pub(crate) fn commit(&mut self, task: &Task, blocks: &[(Timestamp, Timestamp)]) {
-        self.occupy(Some(task.context), blocks);
+    /// [`State::place`] for a task with a rhythm: one block per unit, the
+    /// rhythm's breaks kept free between them.
+    fn place_units(
+        &self,
+        task: &Task,
+        rhythm: Rhythm,
+        now: Timestamp,
+    ) -> Vec<(Timestamp, Timestamp)> {
+        let from = task.earliest_start.map_or(now, |s| s.max(now));
+        let min_block = self.settings.min_block;
+        let mut remaining = task.duration;
+        let mut blocks: Vec<(Timestamp, Timestamp)> = Vec::new();
+        let mut spent: BTreeMap<Date, SignedDuration> = BTreeMap::new();
+        let occupied = self.occupied_for(task);
+        let committed: Vec<(Timestamp, Timestamp)> = self
+            .blocks
+            .iter()
+            .filter(|(uid, _, _)| *uid == task.uid)
+            .map(|&(_, s, e)| (s, e))
+            .collect();
+
+        for slot in &self.slots[task.context] {
+            if slot.end <= from {
+                continue;
+            }
+            for (gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
+                let mut cursor = round_up(gap_start);
+                loop {
+                    let mut own: Vec<(Timestamp, Timestamp)> =
+                        committed.iter().chain(&blocks).copied().collect();
+                    own.sort_unstable();
+                    if let Some((in_row, last_end)) = row_before(&own, cursor, rhythm) {
+                        cursor = cursor.max(round_up(add(last_end, rhythm.break_after(in_row))));
+                    }
+                    if cursor >= gap_end {
+                        break;
+                    }
+                    let gap = gap_end.duration_since(cursor);
+                    let piece = rhythm.unit(remaining, min_block);
+                    if gap < piece || gap < min_block {
+                        break;
+                    }
+                    let used = spent
+                        .get(&slot.date)
+                        .copied()
+                        .unwrap_or(SignedDuration::ZERO);
+                    if self
+                        .budget_left(task.context, slot.date)
+                        .is_some_and(|left| left - used < piece)
+                    {
+                        break;
+                    }
+                    let end = add(cursor, piece);
+                    blocks.push((cursor, end));
+                    *spent.entry(slot.date).or_insert(SignedDuration::ZERO) += piece;
+                    remaining -= piece;
+                    if !remaining.is_positive() {
+                        return blocks;
+                    }
+                    cursor = end;
+                }
+            }
+        }
+        blocks
     }
 
-    /// Takes the blocks: they become occupied and, with a context, use its
-    /// budget.
-    pub(crate) fn occupy(&mut self, context: Option<usize>, blocks: &[(Timestamp, Timestamp)]) {
+    /// What `task` must keep out of: everything occupied, its own blocks
+    /// with the rhythm's break around them instead of the buffer, and the
+    /// times it must avoid.
+    fn occupied_for(&self, task: &Task) -> Cow<'_, [(Timestamp, Timestamp)]> {
+        let own_break = task
+            .rhythm
+            .filter(|_| self.blocks.iter().any(|(uid, _, _)| *uid == task.uid));
+        let avoid = self.avoid.get(&task.uid);
+        if own_break.is_none() && avoid.is_none() {
+            return Cow::Borrowed(&self.occupied);
+        }
+        let mut all = match own_break {
+            Some(rhythm) => {
+                let mut all = self.busy.clone();
+                for (uid, start, end) in &self.blocks {
+                    let pad = if *uid == task.uid {
+                        rhythm.short_break
+                    } else {
+                        self.settings.buffer
+                    };
+                    insert(&mut all, (sub(*start, pad), add(*end, pad)));
+                }
+                all
+            }
+            None => self.occupied.clone(),
+        };
+        for &interval in avoid.into_iter().flatten() {
+            insert(&mut all, interval);
+        }
+        Cow::Owned(all)
+    }
+
+    /// Takes the blocks: they become occupied and use the budget.
+    pub(crate) fn commit(&mut self, task: &Task, blocks: &[(Timestamp, Timestamp)]) {
+        self.occupy(&task.uid, Some(task.context), blocks);
+    }
+
+    /// Takes the blocks of the task `owner` (empty if unknown): they become
+    /// occupied and, with a context, use its budget.
+    pub(crate) fn occupy(
+        &mut self,
+        owner: &str,
+        context: Option<usize>,
+        blocks: &[(Timestamp, Timestamp)],
+    ) {
         let tz = self.settings.time_zone.clone();
         for &(start, end) in blocks {
+            self.blocks.push((owner.to_owned(), start, end));
             insert(
                 &mut self.occupied,
                 (
@@ -225,15 +356,12 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Whether nothing occupied, and no time `task_uid` must avoid,
-    /// overlaps `[start, end)`.
-    pub(crate) fn is_free(&self, task_uid: &str, start: Timestamp, end: Timestamp) -> bool {
+    /// Whether `[start, end)` is free for a block of `task`: nothing
+    /// occupied overlaps it, no time the task must avoid, and with a rhythm
+    /// its break to the task's other blocks is kept.
+    pub(crate) fn is_free(&self, task: &Task, start: Timestamp, end: Timestamp) -> bool {
         let overlaps = |&(s, e): &(Timestamp, Timestamp)| s < end && e > start;
-        !self.occupied.iter().any(overlaps)
-            && !self
-                .avoid
-                .get(task_uid)
-                .is_some_and(|avoid| avoid.iter().any(overlaps))
+        !self.occupied_for(task).iter().any(overlaps)
     }
 
     /// The local day of the working-hours window of `context` that holds
@@ -306,7 +434,7 @@ fn insert(intervals: &mut Vec<(Timestamp, Timestamp)>, new: (Timestamp, Timestam
     *intervals = merged;
 }
 
-fn round_up(t: Timestamp) -> Timestamp {
+pub(crate) fn round_up(t: Timestamp) -> Timestamp {
     let grid = GRID.as_secs();
     let secs = t.as_second();
     let exact = t.subsec_nanosecond() == 0 && secs.rem_euclid(grid) == 0;

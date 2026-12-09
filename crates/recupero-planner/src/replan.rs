@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::state::State;
+use crate::state::{State, round_up};
 use crate::{Busy, Plan, Settings, Split, Task, assemble, schedule};
 
 /// A block that is already in the calendar.
@@ -37,7 +37,10 @@ pub struct Avoid {
 ///   [`Task::duration`] must already be what is left after them.
 /// - A running block stays. So does a block changed by hand
 ///   ([`Existing::fixed`]) and one that starts within `freeze` of `now`,
-///   unless a busy time now covers it.
+///   unless a busy time now covers it. A frozen block that a running or
+///   fixed block now reaches into (one lengthened by hand, say) moves
+///   later, behind it, with its length, if it fits there; else its time is
+///   planned anew.
 /// - Any other block stays if it still fits: its task is open and needs the
 ///   time, no busy time or other block is too close, it lies in the
 ///   working hours and the daily budget of its context, after the task's
@@ -99,6 +102,10 @@ struct Input<'a> {
 
 /// One plan: with `keep_movable`, valid movable blocks stay; without, only
 /// the blocks that must stay do.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the kinds of existing blocks in the order they are kept, read top to bottom"
+)]
 fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
     let &Input {
         tasks,
@@ -131,33 +138,65 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         .collect();
     order.sort_by_key(|&i| (existing[i].start, i));
 
-    // First the blocks that must stay, so that the movable ones are checked
-    // against them.
+    // First the blocks that must stay (running or changed by hand), then
+    // the frozen ones, which give way to those, so that the movable ones
+    // are checked against all of them.
+    let mut frozen = Vec::new();
     let mut movable = Vec::new();
+    // Blocks that stay, with their task, to push frozen blocks away from.
+    let mut pinned: Vec<(Option<usize>, Timestamp, Timestamp)> = Vec::new();
     for &i in &order {
         let e = &existing[i];
         let task = index.get(e.uid.as_str()).copied();
-        let stays = match task {
-            None => e.start < now,
-            Some(_) if e.start < now || e.fixed => true,
-            Some(_) if e.start < frozen_until => !covered(e.start, e.end),
+        match task {
+            None if e.start < now => {}
+            None => continue,
+            Some(_) if e.start < now || e.fixed => {}
+            Some(_) if e.start < frozen_until => {
+                if !covered(e.start, e.end) {
+                    frozen.push(i);
+                }
+                continue;
+            }
             Some(_) => {
                 if keep_movable {
                     movable.push(i);
                 }
-                false
+                continue;
             }
-        };
-        if !stays {
-            continue;
         }
         let context = task
             .map(|t| tasks[t].context)
             .filter(|&c| c < settings.contexts.len());
-        state.occupy(context, &[(e.start, e.end)]);
+        state.occupy(&e.uid, context, &[(e.start, e.end)]);
+        pinned.push((task, e.start, e.end));
         if let Some(t) = task {
             blocks[t].push((e.start, e.end, Some(i)));
             taken[t] += e.end.duration_since(e.start);
+        }
+    }
+
+    // A frozen block stays, unless a block that must stay (one lengthened
+    // by hand, say) now reaches into it: then it moves later, behind that
+    // block, with its length, if it fits there.
+    for i in frozen {
+        let e = &existing[i];
+        let t = index[e.uid.as_str()];
+        let task = &tasks[t];
+        let length = e.end.duration_since(e.start);
+        let start = push_back(&pinned, t, task, e.start, length, settings.buffer);
+        let end = start.checked_add(length).unwrap_or(start);
+        let shifted = start != e.start;
+        let fits = !shifted
+            || (task.context < settings.contexts.len()
+                && !covered(start, end)
+                && room(&state, task, start, end));
+        if fits {
+            let context = Some(task.context).filter(|&c| c < settings.contexts.len());
+            state.occupy(&task.uid, context, &[(start, end)]);
+            pinned.push((Some(t), start, end));
+            blocks[t].push((start, end, (!shifted).then_some(i)));
+            taken[t] += length;
         }
     }
 
@@ -166,22 +205,21 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let t = index[e.uid.as_str()];
         let task = &tasks[t];
         let length = e.end.duration_since(e.start);
+        let shape = match task.rhythm {
+            Some(rhythm) => length <= rhythm.max_unit(settings.min_block),
+            None => {
+                matches!(task.split, Split::Yes { .. })
+                    || (length == task.duration && taken[t] == SignedDuration::ZERO)
+            }
+        };
         let fits = task.context < settings.contexts.len()
             && task.earliest_start.is_none_or(|s| e.start >= s)
             && task.due.is_none_or(|due| due <= now || e.end <= due)
             && taken[t] + length <= task.duration
-            && (matches!(task.split, Split::Yes { .. })
-                || (length == task.duration && taken[t] == SignedDuration::ZERO))
-            && state.is_free(&task.uid, e.start, e.end)
-            && state
-                .window_date(task.context, e.start, e.end)
-                .is_some_and(|date| {
-                    state
-                        .budget_left(task.context, date)
-                        .is_none_or(|left| left >= length)
-                });
+            && shape
+            && room(&state, task, e.start, e.end);
         if fits {
-            state.occupy(Some(task.context), &[(e.start, e.end)]);
+            state.occupy(&task.uid, Some(task.context), &[(e.start, e.end)]);
             blocks[t].push((e.start, e.end, Some(i)));
             taken[t] += length;
         }
@@ -229,4 +267,47 @@ fn adopt(plan: &mut Plan, existing: &[Existing]) {
             b.existing = Some(i);
         }
     }
+}
+
+/// Where a frozen block of task `t` that starts at `start` can begin
+/// without reaching into a `pinned` block: `start` itself, or later, behind
+/// the blocks in the way. The gap kept is the buffer, or between blocks of
+/// the same task with a rhythm, its break.
+fn push_back(
+    pinned: &[(Option<usize>, Timestamp, Timestamp)],
+    t: usize,
+    task: &Task,
+    mut start: Timestamp,
+    length: SignedDuration,
+    buffer: SignedDuration,
+) -> Timestamp {
+    let gap = |other: Option<usize>| match task.rhythm {
+        Some(rhythm) if other == Some(t) => rhythm.short_break,
+        _ => buffer,
+    };
+    let add = |t: Timestamp, d: SignedDuration| t.checked_add(d).unwrap_or(Timestamp::MAX);
+    let sub = |t: Timestamp, d: SignedDuration| t.checked_sub(d).unwrap_or(Timestamp::MIN);
+    while let Some(end) = pinned
+        .iter()
+        .filter(|&&(o, s, e)| sub(s, gap(o)) < add(start, length) && add(e, gap(o)) > start)
+        .map(|&(o, _, e)| add(e, gap(o)))
+        .max()
+    {
+        start = round_up(end);
+    }
+    start
+}
+
+/// Whether a block of `task` at `[start, end)` is free, lies in a window of
+/// the working hours of its context and fits that day's budget.
+fn room(state: &State<'_>, task: &Task, start: Timestamp, end: Timestamp) -> bool {
+    let length = end.duration_since(start);
+    state.is_free(task, start, end)
+        && state
+            .window_date(task.context, start, end)
+            .is_some_and(|date| {
+                state
+                    .budget_left(task.context, date)
+                    .is_none_or(|left| left >= length)
+            })
 }
