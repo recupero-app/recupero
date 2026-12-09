@@ -93,6 +93,18 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
         summary: first("SUMMARY")
             .map(|p| p.value.clone())
             .filter(|s| !s.is_empty()),
+        description: first("DESCRIPTION")
+            .map(|p| p.value.clone())
+            .filter(|s| !s.trim().is_empty()),
+        parent: props
+            .iter()
+            .filter(|p| p.name == "RELATED-TO")
+            .filter(|p| {
+                p.param("RELTYPE")
+                    .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
+            })
+            .map(|p| unescape_text(p.value.trim()))
+            .find(|v| !v.is_empty()),
         due: at("DUE")?,
         start: at("DTSTART")?,
         priority: first("PRIORITY")
@@ -158,25 +170,19 @@ fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
         recupero_task: first("X-RECUPERO-RELATED-TO")
             .map(|p| unescape_text(p.value.trim()))
             .filter(|v| !v.is_empty()),
-        recupero_slot: first("X-RECUPERO-SLOT").and_then(|p| parse_slot(p.value.trim())),
+        recupero_hash: first("X-RECUPERO-HASH")
+            .map(|p| p.value.trim().to_owned())
+            .filter(|v| !v.is_empty()),
+        recupero_item: first("X-RECUPERO-ITEM")
+            .map(|p| unescape_text(p.value.trim()))
+            .filter(|v| !v.is_empty()),
+        summary: first("SUMMARY").map(|p| p.value.clone()),
+        description: first("DESCRIPTION").map(|p| p.value.clone()),
+        location: first("LOCATION").map(|p| p.value.clone()),
         recurring: props.iter().any(|p| p.name == "RRULE" || p.name == "RDATE"),
         etag: None,
         uid,
     })
-}
-
-/// `X-RECUPERO-SLOT`: two UTC date-times, `start/end`. Anything else is
-/// ignored.
-fn parse_slot(value: &str) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
-    let (start, end) = value.split_once('/')?;
-    let utc = |s: &str| -> Option<jiff::Timestamp> {
-        let s = s.trim().strip_suffix('Z')?;
-        let (d, t) = s.split_once('T')?;
-        let dt = parse_date(d).ok()?.to_datetime(parse_time(t).ok()?);
-        TimeZone::UTC.to_timestamp(dt).ok()
-    };
-    let (start, end) = (utc(start)?, utc(end)?);
-    (end > start).then_some((start, end))
 }
 
 /// A usable estimate: a positive duration. Anything else is ignored.
@@ -539,6 +545,24 @@ mod tests {
     }
 
     #[test]
+    fn reads_description_and_parent() {
+        let t = task(&wrap(
+            "UID:a\r\nDESCRIPTION:Steps:\\n- [ ] One\\n- [x] Two\r\n\
+             RELATED-TO;RELTYPE=CHILD:c\r\nRELATED-TO:p\\,1",
+        ));
+        assert_eq!(
+            t.description.as_deref(),
+            Some("Steps:\n- [ ] One\n- [x] Two")
+        );
+        assert_eq!(t.parent.as_deref(), Some("p,1"));
+        assert_eq!(t.checklist().len(), 2);
+        let t = task(&wrap(
+            "UID:a\r\nDESCRIPTION: \r\nRELATED-TO;RELTYPE=SIBLING:s",
+        ));
+        assert_eq!((t.description, t.parent), (None, None));
+    }
+
+    #[test]
     fn unfolds_and_unescapes() {
         let t = task(&wrap(
             "UID:a\r\nSUMMARY:Call\\, then\r\n  write\\nnotes\\; done",
@@ -726,25 +750,6 @@ mod tests {
         assert!(e.transparent);
         assert_eq!(e.status, EventStatus::Cancelled);
         assert_eq!(e.recupero_task.as_deref(), Some("task-1"));
-        assert_eq!(e.recupero_slot, None);
-        let e = one_event(
-            "UID:e5\r\nDTSTART:20270105T090000Z\r\n\
-             X-RECUPERO-SLOT:20270105T090000Z/20270105T093000Z",
-        );
-        assert_eq!(
-            e.recupero_slot,
-            Some((ts("2027-01-05T09:00:00Z"), ts("2027-01-05T09:30:00Z")))
-        );
-        for bad in [
-            "20270105T090000Z",
-            "20270105T090000/20270105T093000Z",
-            "x/y",
-        ] {
-            let e = one_event(&format!(
-                "UID:e6\r\nDTSTART:20270105T090000Z\r\nX-RECUPERO-SLOT:{bad}"
-            ));
-            assert_eq!(e.recupero_slot, None, "{bad}");
-        }
         let e =
             one_event("UID:e3\r\nDTSTART:20270105T090000Z\r\nTRANSP:OPAQUE\r\nSTATUS:tentative");
         assert!(!e.transparent);

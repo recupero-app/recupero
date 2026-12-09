@@ -31,6 +31,7 @@
         "freeze_minutes": 30,
         "horizon_days": 14,
         "min_block_minutes": 15,
+        "rhythms": [],
         "split": {
           "enabled": true,
           "min_part_minutes": 30
@@ -38,9 +39,10 @@
       }
     },
     "schema_version": {
-      "description": "Format version of this document.",
+      "description": "Format version of this document: 1 or 2.",
       "type": "integer",
       "format": "uint32",
+      "maximum": 2,
       "minimum": 1
     },
     "sync": {
@@ -68,6 +70,7 @@
       "description": "How the plan is written to the target calendar.",
       "$ref": "#/$defs/WritingSettings",
       "default": {
+        "delete_past_blocks": false,
         "dry_run": false
       }
     }
@@ -208,6 +211,17 @@
           "maximum": 9,
           "minimum": 1
         },
+        "rhythm": {
+          "description": "Id of the rhythm in `rhythms` that such tasks are worked in;\noverrides the rhythm of their context.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "split": {
           "description": "Whether such tasks may be split; overrides `split.enabled`.",
           "type": [
@@ -257,6 +271,17 @@
         },
         "id": {
           "$ref": "#/$defs/Id"
+        },
+        "rhythm": {
+          "description": "Id of the rhythm in `rhythms` that tasks of this context are worked\nin. A category rule with a rhythm wins over this.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "task_categories": {
           "description": "Tasks with one of these categories belong to this context\n(case-insensitive). This wins over `task_sources`.",
@@ -373,6 +398,14 @@
           "maximum": 480,
           "minimum": 5
         },
+        "rhythms": {
+          "description": "Working rhythms (such as the Pomodoro technique) that contexts and\ncategory rules refer to by id. Without a reference a task has no\nrhythm.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Rhythm"
+          }
+        },
         "split": {
           "description": "Whether and how a task may be split into several blocks.",
           "$ref": "#/$defs/SplitSettings",
@@ -383,6 +416,55 @@
         }
       },
       "additionalProperties": false
+    },
+    "Rhythm": {
+      "description": "A working rhythm: units of work with breaks in between, for example\n25 minutes of work, 5 minutes of break and a long break of 15 minutes\nafter four units (the Pomodoro technique). Every unit becomes a block of\nits own; the breaks stay free.",
+      "type": "object",
+      "properties": {
+        "break_minutes": {
+          "description": "Free time between two units of the same task. It replaces\n`buffer_minutes` there.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 240,
+          "minimum": 0
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "long_break_after": {
+          "description": "After how many units in a row the long break comes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1
+        },
+        "long_break_minutes": {
+          "description": "Free time after `long_break_after` units in a row. Give both or\nneither.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 480,
+          "minimum": 0
+        },
+        "work_minutes": {
+          "description": "Length of one unit of work.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 480,
+          "minimum": 5
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "work_minutes",
+        "break_minutes"
+      ]
     },
     "SecretRef": {
       "description": "A reference to a secret. The configuration never contains the secret\nitself, only the name of a file in the secrets directory.",
@@ -574,6 +656,11 @@
       "description": "How the plan is written to the target calendar (the calendar with\n`role: target`).",
       "type": "object",
       "properties": {
+        "delete_past_blocks": {
+          "description": "When a task, subtask or checklist item is done, delete its past\nblocks too. Off: they stay as a record of the work; its future\nblocks are deleted either way.",
+          "type": "boolean",
+          "default": false
+        },
         "dry_run": {
           "description": "Plan and report what would be written, but write nothing.",
           "type": "boolean",

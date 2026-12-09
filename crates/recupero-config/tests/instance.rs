@@ -48,7 +48,7 @@ fn schema_version_is_checked_first() {
 
     // A newer document is reported as such, even if it has unknown fields.
     let error = error_after(|v| {
-        v["schema_version"] = json!(2);
+        v["schema_version"] = json!(3);
         v["future_field"] = json!(true);
     });
     assert_eq!(error.path.as_deref(), Some("/schema_version"));
@@ -481,4 +481,81 @@ fn planning_and_busy_changes_are_diffed() {
     let mut value = example();
     value["calendars"][0]["busy"] = json!("auto");
     assert!(diff(Some(&old), &parse_value(&value).unwrap()).is_empty());
+}
+
+#[test]
+fn rhythms_are_read_and_referenced() {
+    let instance = parse(EXAMPLE.as_bytes()).unwrap();
+    let planning = &instance.planning;
+    let pomodoro = &planning.rhythms[0];
+    assert_eq!(pomodoro.id.as_str(), "pomodoro");
+    assert_eq!(
+        (
+            pomodoro.work_minutes,
+            pomodoro.break_minutes,
+            pomodoro.long_break_minutes,
+            pomodoro.long_break_after
+        ),
+        (25, 5, Some(15), Some(4))
+    );
+    assert_eq!(planning.rhythms[1].long_break_after, None);
+    assert_eq!(planning.contexts[0].rhythm, None);
+    assert_eq!(
+        planning.contexts[1]
+            .rhythm
+            .as_ref()
+            .map(recupero_config::Id::as_str),
+        Some("deep-work")
+    );
+    assert_eq!(
+        planning.categories[1]
+            .rhythm
+            .as_ref()
+            .map(recupero_config::Id::as_str),
+        Some("pomodoro")
+    );
+    assert!(!instance.writing.delete_past_blocks);
+    // Version 1 documents are still read.
+    let old = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
+    assert_eq!(old.planning.rhythms.len(), 0);
+}
+
+#[test]
+fn rhythm_errors_point_at_the_value() {
+    let cases: [(&str, Change); 8] = [
+        ("/planning/rhythms/1/id", |v| {
+            v["planning"]["rhythms"][1]["id"] = json!("pomodoro");
+        }),
+        ("/planning/rhythms/0/id", |v| {
+            v["planning"]["rhythms"][0]["id"] = json!("Pomodoro");
+        }),
+        ("/planning/rhythms/0/work_minutes", |v| {
+            v["planning"]["rhythms"][0]["work_minutes"] = json!(4);
+        }),
+        ("/planning/rhythms/0/break_minutes", |v| {
+            v["planning"]["rhythms"][0]["break_minutes"] = json!(241);
+        }),
+        ("/planning/rhythms/0/long_break_after", |v| {
+            v["planning"]["rhythms"][0]["long_break_after"] = json!(0);
+        }),
+        ("/planning/rhythms/1/long_break_after", |v| {
+            v["planning"]["rhythms"][1]["long_break_minutes"] = json!(30);
+        }),
+        ("/planning/contexts/1/rhythm", |v| {
+            v["planning"]["contexts"][1]["rhythm"] = json!("unknown");
+        }),
+        ("/planning/categories/1/rhythm", |v| {
+            v["planning"]["categories"][1]["rhythm"] = json!("unknown");
+        }),
+    ];
+    for (path, change) in cases {
+        let error = error_after(change);
+        assert_eq!(error.path.as_deref(), Some(path), "{error}");
+    }
+    let error = error_after(|v| v["planning"]["rhythms"][0]["pause"] = json!(5));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/planning/rhythms/0/pause"),
+        "{error}"
+    );
 }

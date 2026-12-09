@@ -42,3 +42,11 @@ fn example_matches_documented_shape() {
     let deployed = fs::read_to_string(deployed).unwrap().replace("\r\n", "\n");
     assert_eq!(deployed, include_str!("example.json").replace("\r\n", "\n"));
 }
+
+#[test]
+fn schema_allows_versions_up_to_the_current_one() {
+    let schema: serde_json::Value = serde_json::from_str(&instance_schema()).unwrap();
+    let version = &schema["properties"]["schema_version"];
+    assert_eq!(version["minimum"], 1);
+    assert_eq!(version["maximum"], recupero_config::SCHEMA_VERSION);
+}

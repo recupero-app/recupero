@@ -23,6 +23,15 @@
 //! Earliest-deadline-first alone would ignore priority; priority alone would
 //! break deadlines. The check combines both at a cost that does not matter
 //! for the few dozen tasks of one person (a few milliseconds).
+//!
+//! # Rhythms
+//!
+//! A task with a [`Rhythm`] (such as the Pomodoro technique) is planned in
+//! work units of [`Rhythm::work`], each a block of its own. Between two
+//! units of the task the rhythm's break stays free instead of the buffer;
+//! after [`Rhythm::long_break_after`] units in a row the long break does.
+//! The breaks are no work time: they count neither toward the task nor
+//! toward the daily budget.
 
 mod replan;
 mod state;
@@ -93,7 +102,61 @@ pub struct Task {
     pub earliest_start: Option<Timestamp>,
     /// 1 (highest) to 9; `None` comes after 9.
     pub priority: Option<u8>,
+    /// Ignored with a [`rhythm`](Task::rhythm): its units are the parts.
     pub split: Split,
+    /// Work in units with breaks in between, see the crate documentation.
+    pub rhythm: Option<Rhythm>,
+}
+
+/// A working rhythm: units of work with breaks in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rhythm {
+    /// Length of one unit. The last unit of a task is what is left; a rest
+    /// shorter than [`Settings::min_block`] joins the unit before it.
+    pub work: SignedDuration,
+    /// Free time between two units of the same task.
+    pub short_break: SignedDuration,
+    /// Free time after [`Rhythm::long_break_after`] units in a row.
+    pub long_break: SignedDuration,
+    /// After how many units in a row the long break comes. `0`: never.
+    /// Units are in a row while less than the long break lies between
+    /// them.
+    pub long_break_after: u32,
+}
+
+impl Rhythm {
+    /// The next unit of a task that still needs `remaining`.
+    pub(crate) fn unit(
+        &self,
+        remaining: SignedDuration,
+        min_block: SignedDuration,
+    ) -> SignedDuration {
+        if remaining <= self.work || remaining - self.work < min_block {
+            remaining
+        } else {
+            self.work
+        }
+    }
+
+    /// A block of a task with this rhythm is never longer than this.
+    pub(crate) fn max_unit(&self, min_block: SignedDuration) -> SignedDuration {
+        self.work + min_block
+    }
+
+    /// The break needed before a unit that follows `in_row` units in a
+    /// row.
+    pub(crate) fn break_after(&self, in_row: u32) -> SignedDuration {
+        if self.long_break_after > 0 && in_row > 0 && in_row.is_multiple_of(self.long_break_after) {
+            self.long_break.max(self.short_break)
+        } else {
+            self.short_break
+        }
+    }
+
+    /// Up to this gap, units count as in a row.
+    pub(crate) fn row_gap(&self) -> SignedDuration {
+        self.long_break.max(self.short_break)
+    }
 }
 
 /// Whether a task may be spread over several blocks.

@@ -4,7 +4,9 @@
 use jiff::civil::{Date, date, time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use recupero_planner::{Busy, Context, Day, Outcome, Plan, Settings, Split, Task, Window, plan};
+use recupero_planner::{
+    Busy, Context, Day, Outcome, Plan, Rhythm, Settings, Split, Task, Window, plan,
+};
 
 fn tz() -> TimeZone {
     TimeZone::get("Europe/Berlin").unwrap()
@@ -70,6 +72,7 @@ fn task(uid: &str, minutes: i64) -> Task {
         earliest_start: None,
         priority: None,
         split: Split::No,
+        rhythm: None,
     }
 }
 
@@ -415,4 +418,73 @@ fn ignores_tasks_without_duration_or_context() {
     assert_eq!(p.blocks, []);
     assert_eq!(outcome(&p, "zero"), Outcome::Scheduled);
     assert_eq!(outcome(&p, "nowhere"), Outcome::Deferred);
+}
+
+/// Pomodoro: 25 minutes of work, 5 of break, 15 after four units.
+fn pomodoro() -> Rhythm {
+    Rhythm {
+        work: mins(25),
+        short_break: mins(5),
+        long_break: mins(15),
+        long_break_after: 4,
+    }
+}
+
+#[test]
+fn a_rhythm_plans_units_with_breaks() {
+    let mut s = settings();
+    s.buffer = mins(10);
+    let mut a = task("a", 150);
+    a.rhythm = Some(pomodoro());
+    let p = plan(&[a, task("b", 30)], &[], &s, at(4, 8, 0));
+    // Five units in a row: the short break between them, the long one
+    // after the fourth; the breaks stay free.
+    assert_eq!(
+        blocks(&p, "a"),
+        [
+            (at(4, 9, 0), at(4, 9, 25)),
+            (at(4, 9, 30), at(4, 9, 55)),
+            (at(4, 10, 0), at(4, 10, 25)),
+            (at(4, 10, 30), at(4, 10, 55)),
+            (at(4, 11, 10), at(4, 11, 35)),
+            (at(4, 11, 40), at(4, 12, 5)),
+        ]
+    );
+    // Toward other work the buffer applies.
+    assert_eq!(blocks(&p, "b"), [(at(4, 12, 15), at(4, 12, 45))]);
+    assert_eq!(outcome(&p, "a"), Outcome::Scheduled);
+}
+
+#[test]
+fn a_short_rest_joins_the_last_unit() {
+    let mut a = task("a", 60);
+    a.rhythm = Some(pomodoro());
+    let p = plan(&[a], &[], &settings(), at(4, 8, 0));
+    // 25 + 35: a rest of 10 minutes is shorter than the minimum block.
+    assert_eq!(
+        blocks(&p, "a"),
+        [(at(4, 9, 0), at(4, 9, 25)), (at(4, 9, 30), at(4, 10, 5))]
+    );
+}
+
+#[test]
+fn units_go_whole_into_gaps_and_breaks_do_not_use_the_budget() {
+    let mut s = settings();
+    s.contexts = vec![weekdays("work", &[window((9, 0), (17, 0))], Some(60))];
+    let mut a = task("a", 100);
+    a.rhythm = Some(pomodoro());
+    // A 20 minute gap at 09:00 is too short for a unit.
+    let meeting = busy(at(4, 9, 20), at(4, 10, 0));
+    let p = plan(&[a], &[meeting], &s, at(4, 8, 0));
+    // Two units fit Monday's hour of budget (the break does not count),
+    // the rest goes to Tuesday.
+    assert_eq!(
+        blocks(&p, "a"),
+        [
+            (at(4, 10, 0), at(4, 10, 25)),
+            (at(4, 10, 30), at(4, 10, 55)),
+            (at(5, 9, 0), at(5, 9, 25)),
+            (at(5, 9, 30), at(5, 9, 55)),
+        ]
+    );
 }

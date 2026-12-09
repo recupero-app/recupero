@@ -11,6 +11,11 @@ pub struct Task {
     pub etag: Option<String>,
     /// `SUMMARY`.
     pub summary: Option<String>,
+    /// `DESCRIPTION`. It may hold a checklist, see [`Task::checklist`].
+    pub description: Option<String>,
+    /// `RELATED-TO` with `RELTYPE=PARENT` (the default): the `UID` of the
+    /// task this one is a subtask of.
+    pub parent: Option<String>,
     /// `DUE`: by when the task must be done.
     pub due: Option<DateValue>,
     /// `DTSTART`: when work on the task can start.
@@ -79,4 +84,110 @@ pub enum EstimateSource {
     /// `DURATION`: RFC 5545 defines it as the span from `DTSTART` to the
     /// end of the task. Used when there is no explicit estimate.
     Duration,
+}
+
+/// One item of a Markdown checklist in a task's `DESCRIPTION`, as task apps
+/// such as `OpenTasks` write them: `- [ ] text`, `- [x] text`, also with `*`
+/// or no bullet and with `[X]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecklistItem {
+    /// The text after the box, trimmed.
+    pub text: String,
+    pub done: bool,
+}
+
+impl Task {
+    /// The checklist items in the description, in order.
+    #[must_use]
+    pub fn checklist(&self) -> Vec<ChecklistItem> {
+        self.description
+            .as_deref()
+            .map_or_else(Vec::new, |d| d.lines().filter_map(checklist_item).collect())
+    }
+}
+
+fn checklist_item(line: &str) -> Option<ChecklistItem> {
+    let line = line.trim_start();
+    let line = match line.strip_prefix(['-', '*']) {
+        Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
+        Some(_) => return None,
+        None => line,
+    };
+    let rest = line.strip_prefix('[')?;
+    let (mark, rest) = rest.split_at_checked(1)?;
+    let rest = rest.strip_prefix(']')?;
+    let done = match mark {
+        " " => false,
+        "x" | "X" => true,
+        _ => return None,
+    };
+    if !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    Some(ChecklistItem {
+        text: rest.trim().to_owned(),
+        done,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(description: &str) -> Vec<(String, bool)> {
+        let task = Task {
+            uid: "t".into(),
+            href: "/t.ics".into(),
+            etag: None,
+            summary: None,
+            description: Some(description.into()),
+            parent: None,
+            due: None,
+            start: None,
+            priority: None,
+            status: TaskStatus::NeedsAction,
+            completed: None,
+            percent_complete: None,
+            estimate: None,
+            categories: Vec::new(),
+        };
+        task.checklist()
+            .into_iter()
+            .map(|i| (i.text, i.done))
+            .collect()
+    }
+
+    #[test]
+    fn reads_checklists_in_every_form() {
+        let got = items(
+            "Notes first\n- [ ] Receipts\n- [x] Form A\n  * [X] Form B\n[ ] Sign\r\n\t- [ ]  Send  \n",
+        );
+        let want = [
+            ("Receipts", false),
+            ("Form A", true),
+            ("Form B", true),
+            ("Sign", false),
+            ("Send", false),
+        ];
+        assert_eq!(
+            got,
+            want.map(|(t, d)| (t.to_owned(), d)).to_vec(),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn ignores_what_is_no_checklist_item() {
+        for line in [
+            "-[ ] no space after the bullet",
+            "- [y] other mark",
+            "- [] empty box",
+            "+ [ ] other bullet",
+            "[x]glued",
+            "Text - [ ] in the middle",
+            "- plain list item",
+        ] {
+            assert_eq!(items(line), [], "{line}");
+        }
+    }
 }

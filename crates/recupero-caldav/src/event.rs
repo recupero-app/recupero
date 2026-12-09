@@ -31,9 +31,17 @@ pub struct Event {
     /// `X-RECUPERO-RELATED-TO`: the `UID` of the task this event is a time
     /// block of, for the blocks Recupero writes itself.
     pub recupero_task: Option<String>,
-    /// `X-RECUPERO-SLOT`: the time Recupero wrote into the block. If
-    /// `DTSTART`/`DTEND` differ from it, the block was moved by hand.
-    pub recupero_slot: Option<(Timestamp, Timestamp)>,
+    /// `X-RECUPERO-HASH`: the hash of what Recupero wrote into the block
+    /// (see [`hash_input`](crate::hash_input)). If the block's hash now
+    /// differs from it, the block was changed by hand.
+    pub recupero_hash: Option<String>,
+    /// `X-RECUPERO-ITEM`: for a block of one checklist item, the key of
+    /// that item.
+    pub recupero_item: Option<String>,
+    /// `SUMMARY`, `DESCRIPTION` and `LOCATION`, unescaped and unfolded.
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
     /// Whether the event has an `RRULE` or `RDATE`, which means the server
     /// did not expand it and only the first occurrence is described.
     pub recurring: bool,

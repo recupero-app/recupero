@@ -44,6 +44,11 @@ pub struct Planning {
     /// Defaults for tasks by category.
     #[serde(default)]
     pub categories: Vec<CategoryRule>,
+    /// Working rhythms (such as the Pomodoro technique) that contexts and
+    /// category rules refer to by id. Without a reference a task has no
+    /// rhythm.
+    #[serde(default)]
+    pub rhythms: Vec<Rhythm>,
 }
 
 impl Default for Planning {
@@ -57,6 +62,7 @@ impl Default for Planning {
             split: SplitSettings::default(),
             contexts: Vec::new(),
             categories: Vec::new(),
+            rhythms: Vec::new(),
         }
     }
 }
@@ -137,6 +143,10 @@ pub struct Context {
     /// (case-insensitive). This wins over `task_sources`.
     #[serde(default)]
     pub task_categories: Vec<String>,
+    /// Id of the rhythm in `rhythms` that tasks of this context are worked
+    /// in. A category rule with a rhythm wins over this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<Id>,
 }
 
 /// Planning hours per weekday. On a missing day nothing is planned.
@@ -259,6 +269,36 @@ pub struct CategoryRule {
     /// Whether such tasks may be split; overrides `split.enabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<bool>,
+    /// Id of the rhythm in `rhythms` that such tasks are worked in;
+    /// overrides the rhythm of their context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<Id>,
+}
+
+/// A working rhythm: units of work with breaks in between, for example
+/// 25 minutes of work, 5 minutes of break and a long break of 15 minutes
+/// after four units (the Pomodoro technique). Every unit becomes a block of
+/// its own; the breaks stay free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rhythm {
+    pub id: Id,
+    /// Length of one unit of work.
+    #[schemars(range(min = 5, max = 480))]
+    pub work_minutes: u32,
+    /// Free time between two units of the same task. It replaces
+    /// `buffer_minutes` there.
+    #[schemars(range(min = 0, max = 240))]
+    pub break_minutes: u32,
+    /// Free time after `long_break_after` units in a row. Give both or
+    /// neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 480))]
+    pub long_break_minutes: Option<u32>,
+    /// After how many units in a row the long break comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
+    pub long_break_after: Option<u32>,
 }
 
 fn check_range<T: Copy + PartialOrd + fmt::Display>(
@@ -370,6 +410,14 @@ impl Planning {
             "/planning/split/min_part_minutes",
         )?;
 
+        let rhythms = self.check_rhythms()?;
+        let check_rhythm = |rhythm: Option<&Id>, at: String| match rhythm {
+            Some(id) if !rhythms.contains(id.as_str()) => {
+                Err(ConfigError::at(at, format!("no rhythm with id \"{id}\"")))
+            }
+            _ => Ok(()),
+        };
+
         let mut ids = HashSet::new();
         let mut has_default = false;
         for (i, context) in self.contexts.iter().enumerate() {
@@ -403,6 +451,7 @@ impl Planning {
                 &format!("{at}/task_sources"),
             )?;
             check_names(&context.task_categories, &format!("{at}/task_categories"))?;
+            check_rhythm(context.rhythm.as_ref(), format!("{at}/rhythm"))?;
         }
 
         let mut names = HashSet::new();
@@ -424,7 +473,39 @@ impl Planning {
             if let Some(priority) = rule.priority {
                 check_range(priority, 1, 9, format!("{at}/priority"))?;
             }
+            check_rhythm(rule.rhythm.as_ref(), format!("{at}/rhythm"))?;
         }
         Ok(())
+    }
+
+    /// Checks the rhythms and returns their ids.
+    fn check_rhythms(&self) -> Result<HashSet<&str>, ConfigError> {
+        let mut rhythms = HashSet::new();
+        for (i, rhythm) in self.rhythms.iter().enumerate() {
+            let at = format!("/planning/rhythms/{i}");
+            check_id(&rhythm.id, &mut rhythms, &at)?;
+            check_range(rhythm.work_minutes, 5, 480, format!("{at}/work_minutes"))?;
+            check_range(rhythm.break_minutes, 0, 240, format!("{at}/break_minutes"))?;
+            match (rhythm.long_break_minutes, rhythm.long_break_after) {
+                (Some(minutes), Some(after)) => {
+                    check_range(minutes, 0, 480, format!("{at}/long_break_minutes"))?;
+                    check_range(after, 1, 100, format!("{at}/long_break_after"))?;
+                }
+                (None, None) => {}
+                (Some(_), None) => {
+                    return Err(ConfigError::at(
+                        format!("{at}/long_break_after"),
+                        "missing; give it together with long_break_minutes",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(ConfigError::at(
+                        format!("{at}/long_break_minutes"),
+                        "missing; give it together with long_break_after",
+                    ));
+                }
+            }
+        }
+        Ok(rhythms)
     }
 }

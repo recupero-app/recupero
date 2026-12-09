@@ -1,0 +1,580 @@
+//! From to-dos to what the planner plans: units of work.
+//!
+//! A unit is a to-do, or one open item of the Markdown checklist in its
+//! description. Subtasks (to-dos with `RELATED-TO` a parent) are to-dos of
+//! their own; their parent only gets the time its own estimate leaves after
+//! theirs.
+
+use std::collections::BTreeMap;
+
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use recupero_caldav::{ChecklistItem, DateValue, Task, TaskStatus};
+use recupero_config::{CategoryRule, Instance, Planning};
+use recupero_planner::{self as planner, Split};
+
+use crate::blocks::{UNTITLED, short_hash};
+
+/// What a block is for: a to-do, or one item of its checklist.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnitKey {
+    /// `UID` of the to-do.
+    pub task: String,
+    /// Key of the checklist item (see [`item_keys`]), if the unit is one.
+    pub item: Option<String>,
+}
+
+impl UnitKey {
+    #[must_use]
+    pub fn task(task: &str) -> Self {
+        Self {
+            task: task.to_owned(),
+            item: None,
+        }
+    }
+
+    #[must_use]
+    pub fn item(task: &str, item: &str) -> Self {
+        Self {
+            task: task.to_owned(),
+            item: Some(item.to_owned()),
+        }
+    }
+}
+
+/// One unit as it is planned and written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub key: UnitKey,
+    /// Title of its blocks.
+    pub title: String,
+    /// Description of its blocks: the to-do's.
+    pub description: Option<String>,
+    /// The unit as the planner sees it. Its `uid` is the to-do's `UID`, or
+    /// for a checklist item that and the item's position, so that the items
+    /// of a to-do are planned in order.
+    pub task: planner::Task,
+}
+
+/// Keys of checklist items, in order: the first 16 hex digits of the hash
+/// of the item's text, so that an item keeps its blocks when items before
+/// it are added, removed or ticked off. A text that occurs again gets
+/// `-2`, `-3` and so on.
+#[must_use]
+pub fn item_keys(items: &[ChecklistItem]) -> Vec<String> {
+    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+    items
+        .iter()
+        .map(|item| {
+            let hash = short_hash(&item.text);
+            let n = seen.entry(hash.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 { hash } else { format!("{hash}-{n}") }
+        })
+        .collect()
+}
+
+/// Whether the work a block stands for is done: its to-do is completed or
+/// cancelled, or its checklist item is ticked off. A to-do that is gone (or
+/// an item that was removed) is not done: nobody said so.
+#[must_use]
+pub fn is_done(tasks: &BTreeMap<&str, &Task>, key: &UnitKey) -> bool {
+    let Some(task) = tasks.get(key.task.as_str()) else {
+        return false;
+    };
+    if !task.is_open() {
+        return true;
+    }
+    let Some(item) = &key.item else {
+        return false;
+    };
+    let items = task.checklist();
+    item_keys(&items)
+        .iter()
+        .zip(&items)
+        .any(|(k, i)| k == item && i.done)
+}
+
+/// The units of the open to-dos, every default applied. `spent` holds the
+/// time of each unit's blocks that have ended, `extra` the time its blocks
+/// were lengthened by hand, which adds to its estimate.
+#[must_use]
+pub fn units(
+    instance: &Instance,
+    tz: &TimeZone,
+    tasks: &[(&str, &Task)],
+    spent: &BTreeMap<UnitKey, SignedDuration>,
+    extra: &BTreeMap<UnitKey, SignedDuration>,
+) -> Vec<Unit> {
+    let planning = &instance.planning;
+    let min_block = minutes(planning.min_block_minutes);
+    let mut children: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
+    for &(_, task) in tasks {
+        if let Some(parent) = task.parent.as_deref()
+            && parent != task.uid
+            && task.status != TaskStatus::Cancelled
+        {
+            children.entry(parent).or_default().push(task);
+        }
+    }
+    let get = |map: &BTreeMap<UnitKey, SignedDuration>, key: &UnitKey| {
+        map.get(key).copied().unwrap_or_default()
+    };
+
+    let mut out = Vec::new();
+    for &(source, task) in tasks.iter().filter(|(_, t)| t.is_open()) {
+        let rule = rule_for(planning, task);
+        let own = task.estimate.map(|e| e.duration);
+        let estimate = match children.get(task.uid.as_str()) {
+            // A parent gets what its own estimate leaves after its
+            // subtasks; without an estimate of its own, nothing.
+            Some(subtasks) => {
+                let Some(own) = own else { continue };
+                let theirs = subtasks.iter().fold(SignedDuration::ZERO, |sum, t| {
+                    sum + estimate_of(planning, t)
+                });
+                own - theirs
+            }
+            None => own.unwrap_or_else(|| default_estimate(planning, rule)),
+        };
+        if !estimate.is_positive() {
+            continue;
+        }
+        let base = planner_task(instance, tz, source, task, rule);
+        let title = title(task);
+        let items = task.checklist();
+        let count = i32::try_from(items.len()).unwrap_or(i32::MAX);
+        // Each item gets an equal share, unless that is too short to be a
+        // block: then the to-do is planned as a whole.
+        let share = (count > 0)
+            .then(|| whole_minutes(estimate / count))
+            .filter(|share| *share >= min_block);
+        let Some(share) = share else {
+            let key = UnitKey::task(&task.uid);
+            out.push(Unit {
+                task: planner::Task {
+                    duration: remaining(
+                        estimate + get(extra, &key),
+                        task.percent_complete,
+                        get(spent, &key),
+                    ),
+                    ..base
+                },
+                title,
+                description: task.description.clone(),
+                key,
+            });
+            continue;
+        };
+        let keys = item_keys(&items);
+        for (position, (item, item_key)) in items.iter().zip(&keys).enumerate() {
+            if item.done {
+                continue;
+            }
+            let key = UnitKey::item(&task.uid, item_key);
+            out.push(Unit {
+                task: planner::Task {
+                    uid: format!("{}\n{position:04}", task.uid),
+                    duration: remaining(share + get(extra, &key), None, get(spent, &key)),
+                    // One block per item, which may be shorter than
+                    // `split.min_part_minutes`.
+                    split: Split::No,
+                    ..base.clone()
+                },
+                title: if item.text.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title}: {}", item.text)
+                },
+                description: task.description.clone(),
+                key,
+            });
+        }
+    }
+    out
+}
+
+/// The planner's view of a to-do, without its duration.
+fn planner_task(
+    instance: &Instance,
+    tz: &TimeZone,
+    source: &str,
+    task: &Task,
+    rule: Option<&CategoryRule>,
+) -> planner::Task {
+    let planning = &instance.planning;
+    let split = if rule.and_then(|r| r.split).unwrap_or(planning.split.enabled) {
+        Split::Yes {
+            min_part: minutes(planning.split.min_part_minutes),
+        }
+    } else {
+        Split::No
+    };
+    let context = planning
+        .contexts
+        .iter()
+        .position(|c| matches(&task.categories, &c.task_categories))
+        .or_else(|| {
+            planning
+                .contexts
+                .iter()
+                .position(|c| c.task_sources.iter().any(|s| s.as_str() == source))
+        })
+        .unwrap_or_else(|| default_context(planning));
+    let rhythm = rule
+        .and_then(|r| r.rhythm.as_ref())
+        .or_else(|| {
+            planning
+                .contexts
+                .get(context)
+                .and_then(|c| c.rhythm.as_ref())
+        })
+        .and_then(|id| planning.rhythms.iter().find(|r| r.id == *id))
+        .map(|r| planner::Rhythm {
+            work: minutes(r.work_minutes),
+            short_break: minutes(r.break_minutes),
+            long_break: minutes(r.long_break_minutes.unwrap_or(0)),
+            long_break_after: r.long_break_after.unwrap_or(0),
+        });
+    planner::Task {
+        uid: task.uid.clone(),
+        context,
+        duration: SignedDuration::ZERO,
+        due: task.due.map(|d| due(d, tz)),
+        earliest_start: task.start.map(|d| start(d, tz)),
+        priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
+        split,
+        rhythm,
+    }
+}
+
+/// The title of a to-do's blocks.
+#[must_use]
+pub fn title(task: &Task) -> String {
+    task.summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(UNTITLED)
+        .to_owned()
+}
+
+/// The first category rule that matches one of the to-do's categories.
+fn rule_for<'a>(planning: &'a Planning, task: &Task) -> Option<&'a CategoryRule> {
+    planning.categories.iter().find(|r| {
+        task.categories
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case(r.name.trim()))
+    })
+}
+
+fn default_estimate(planning: &Planning, rule: Option<&CategoryRule>) -> SignedDuration {
+    rule.and_then(|r| r.duration_minutes)
+        .map_or_else(|| minutes(planning.default_duration_minutes), minutes)
+}
+
+/// The whole estimate of a to-do: its own, else its category's, else the
+/// default.
+fn estimate_of(planning: &Planning, task: &Task) -> SignedDuration {
+    task.estimate.map_or_else(
+        || default_estimate(planning, rule_for(planning, task)),
+        |e| e.duration,
+    )
+}
+
+pub fn default_context(planning: &Planning) -> usize {
+    planning
+        .contexts
+        .iter()
+        .position(|c| c.default)
+        .unwrap_or(0)
+}
+
+pub fn matches(categories: &[String], wanted: &[String]) -> bool {
+    categories.iter().any(|c| {
+        wanted
+            .iter()
+            .any(|w| w.trim().eq_ignore_ascii_case(c.trim()))
+    })
+}
+
+/// What is left of `estimate`, in whole minutes (rounded up): less the
+/// part `percent` says is done, or less the time `spent` in past blocks if
+/// that is more. The two are not added up, as a user who updates the
+/// percentage reports the same work the blocks stand for.
+#[must_use]
+pub fn remaining(
+    estimate: SignedDuration,
+    percent: Option<u8>,
+    spent: SignedDuration,
+) -> SignedDuration {
+    let done = i64::from(percent.unwrap_or(0).min(100));
+    let by_percent = estimate.as_secs() * done / 100;
+    whole_minutes(SignedDuration::from_secs(
+        (estimate.as_secs() - by_percent.max(spent.as_secs())).max(0),
+    ))
+}
+
+/// A duration rounded up to whole minutes.
+fn whole_minutes(d: SignedDuration) -> SignedDuration {
+    let secs = d.as_secs().max(0) + i64::from(d.subsec_nanos() > 0);
+    SignedDuration::from_secs((secs + 59) / 60 * 60)
+}
+
+/// A due date: an all-day value means the end of that day.
+#[must_use]
+pub fn due(value: DateValue, tz: &TimeZone) -> Timestamp {
+    match value {
+        DateValue::Date(d) => midnight(tz, d.tomorrow().unwrap_or(d)),
+        other => start(other, tz),
+    }
+}
+
+/// A start: an all-day value means the beginning of that day; a floating
+/// time is read in the configured time zone.
+#[must_use]
+pub fn start(value: DateValue, tz: &TimeZone) -> Timestamp {
+    match value {
+        DateValue::Instant(t) => t,
+        DateValue::Floating(dt) => tz.to_timestamp(dt).unwrap_or(Timestamp::MAX),
+        DateValue::Date(d) => midnight(tz, d),
+    }
+}
+
+fn midnight(tz: &TimeZone, date: Date) -> Timestamp {
+    tz.to_timestamp(date.to_datetime(Time::midnight()))
+        .unwrap_or(Timestamp::MAX)
+}
+
+pub fn minutes(m: u32) -> SignedDuration {
+    SignedDuration::from_mins(i64::from(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recupero_caldav::{Estimate, EstimateSource};
+    use recupero_config::parse;
+
+    const CONFIG: &str = r#"{
+        "schema_version": 2, "timezone": "Europe/Berlin",
+        "planning": {
+            "default_duration_minutes": 30,
+            "min_block_minutes": 15,
+            "contexts": [
+                {"id": "work", "default": true, "rhythm": "deep",
+                 "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}]}}}
+            ],
+            "categories": [
+                {"name": "Focus", "rhythm": "pomodoro"},
+                {"name": "Errand", "duration_minutes": 20}
+            ],
+            "rhythms": [
+                {"id": "pomodoro", "work_minutes": 25, "break_minutes": 5,
+                 "long_break_minutes": 15, "long_break_after": 4},
+                {"id": "deep", "work_minutes": 90, "break_minutes": 20}
+            ]
+        }
+    }"#;
+
+    fn mins(m: i64) -> SignedDuration {
+        SignedDuration::from_mins(m)
+    }
+
+    fn task(uid: &str, estimate: Option<i64>) -> Task {
+        Task {
+            uid: uid.into(),
+            href: format!("/t/{uid}.ics"),
+            etag: None,
+            summary: Some(format!("Task {uid}")),
+            description: None,
+            parent: None,
+            due: None,
+            start: None,
+            priority: None,
+            status: TaskStatus::NeedsAction,
+            completed: None,
+            percent_complete: None,
+            estimate: estimate.map(|m| Estimate {
+                duration: mins(m),
+                source: EstimateSource::EstimatedDuration,
+            }),
+            categories: Vec::new(),
+        }
+    }
+
+    fn with_list(uid: &str, estimate: i64, list: &str) -> Task {
+        let mut t = task(uid, Some(estimate));
+        t.description = Some(format!("Notes\n{list}"));
+        t
+    }
+
+    /// The units of `tasks`: key, title and minutes.
+    fn plan(tasks: &[Task]) -> Vec<(UnitKey, String, i64)> {
+        plan_with(tasks, &BTreeMap::new(), &BTreeMap::new())
+    }
+
+    fn plan_with(
+        tasks: &[Task],
+        spent: &BTreeMap<UnitKey, SignedDuration>,
+        extra: &BTreeMap<UnitKey, SignedDuration>,
+    ) -> Vec<(UnitKey, String, i64)> {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
+        units(&instance, &TimeZone::UTC, &refs, spent, extra)
+            .into_iter()
+            .map(|u| (u.key, u.title, u.task.duration.as_mins()))
+            .collect()
+    }
+
+    fn keys_of(list: &str) -> Vec<String> {
+        let mut t = task("x", None);
+        t.description = Some(list.into());
+        item_keys(&t.checklist())
+    }
+
+    #[test]
+    fn checklist_items_share_the_estimate() {
+        // Tax return, 1 h, 4 items: 4 blocks of 15 min; 2 h: 30 min each.
+        let list = "- [ ] Receipts\n- [ ] Form A\n- [ ] Form B\n- [ ] Send";
+        let keys = keys_of(list);
+        for (hours, each) in [(1, 15), (2, 30)] {
+            let got = plan(&[with_list("tax", hours * 60, list)]);
+            let want: Vec<(UnitKey, String, i64)> = ["Receipts", "Form A", "Form B", "Send"]
+                .iter()
+                .zip(&keys)
+                .map(|(text, key)| (UnitKey::item("tax", key), format!("Task tax: {text}"), each))
+                .collect();
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn short_shares_plan_the_task_as_a_whole() {
+        // Shopping, 45 min, 15 items: one block of 45 min.
+        let list = (1..=15)
+            .map(|i| format!("- [ ] Item {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let got = plan(&[with_list("shop", 45, &list)]);
+        assert_eq!(got, [(UnitKey::task("shop"), "Task shop".to_owned(), 45)]);
+    }
+
+    #[test]
+    fn done_items_lose_their_share_and_others_keep_theirs() {
+        let list = "- [x] Receipts\n- [ ] Form A\n* [X] Form B\n[ ] Send";
+        let keys = keys_of(list);
+        let got = plan(&[with_list("tax", 60, list)]);
+        let got: Vec<(&str, i64)> = got
+            .iter()
+            .map(|(k, _, m)| (k.item.as_deref().unwrap(), *m))
+            .collect();
+        assert_eq!(got, [(keys[1].as_str(), 15), (keys[3].as_str(), 15)]);
+        // The percentage (which task apps derive from the list) is ignored
+        // then, but time spent and time added by hand count per item.
+        let mut t = with_list("tax", 60, list);
+        t.percent_complete = Some(50);
+        let item = UnitKey::item("tax", &keys[1]);
+        let spent = BTreeMap::from([(item.clone(), mins(10))]);
+        let extra = BTreeMap::from([(item, mins(20))]);
+        let got: Vec<i64> = plan_with(&[t], &spent, &extra)
+            .iter()
+            .map(|u| u.2)
+            .collect();
+        assert_eq!(got, [25, 15]);
+    }
+
+    #[test]
+    fn item_keys_survive_edits_around_them() {
+        let before = keys_of("- [ ] A\n- [ ] B\n- [ ] B\n");
+        let after = keys_of("- [ ] New\n- [x] A\n- [ ] B\n- [ ] B\n");
+        assert_eq!(after[1..], before[..]);
+        assert_eq!(before[2], format!("{}-2", before[1]));
+    }
+
+    #[test]
+    fn a_parent_gets_what_its_subtasks_leave() {
+        let mut parent = task("p", Some(120));
+        let mut a = task("a", Some(45));
+        a.parent = Some("p".into());
+        // No estimate of its own: the default (30 min).
+        let mut b = task("b", None);
+        b.parent = Some("p".into());
+        // Done subtasks still count; cancelled ones do not.
+        let mut c = task("c", Some(15));
+        c.parent = Some("p".into());
+        c.status = TaskStatus::Completed;
+        let mut d = task("d", Some(60));
+        d.parent = Some("p".into());
+        d.status = TaskStatus::Cancelled;
+        let got = |tasks: &[Task]| -> Vec<(String, i64)> {
+            plan(tasks)
+                .into_iter()
+                .map(|(k, _, m)| (k.task, m))
+                .collect()
+        };
+        let all = [parent.clone(), a.clone(), b.clone(), c.clone(), d.clone()];
+        assert_eq!(
+            got(&all),
+            [("p".into(), 30), ("a".into(), 45), ("b".into(), 30)]
+        );
+        // Without an estimate of its own, or with nothing left: no blocks.
+        parent.estimate = None;
+        assert_eq!(got(&[parent.clone(), a.clone()]), [("a".into(), 45)]);
+        parent.estimate = Some(Estimate {
+            duration: mins(40),
+            source: EstimateSource::Duration,
+        });
+        assert_eq!(got(&[parent, a]), [("a".into(), 45)]);
+    }
+
+    #[test]
+    fn a_parent_splits_what_is_left_over_its_checklist() {
+        let parent = with_list("p", 90, "- [ ] One\n- [ ] Two");
+        let mut child = task("c", Some(30));
+        child.parent = Some("p".into());
+        let got: Vec<i64> = plan(&[parent, child]).iter().map(|u| u.2).collect();
+        assert_eq!(got, [30, 30, 30]);
+    }
+
+    #[test]
+    fn rhythm_from_the_category_rule_else_the_context() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let mut focus = task("f", None);
+        focus.categories = vec!["focus".into()];
+        let plain = task("p", None);
+        let refs = [("todos", &focus), ("todos", &plain)];
+        let got = units(
+            &instance,
+            &TimeZone::UTC,
+            &refs,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let rhythm = |i: usize| got[i].task.rhythm.unwrap();
+        assert_eq!(rhythm(0).work, mins(25));
+        assert_eq!(rhythm(0).long_break, mins(15));
+        assert_eq!(rhythm(0).long_break_after, 4);
+        assert_eq!(rhythm(1).work, mins(90));
+        assert_eq!(rhythm(1).long_break_after, 0);
+    }
+
+    #[test]
+    fn what_is_done() {
+        let list = "- [x] Paid\n- [ ] Filed";
+        let open = with_list("open", 60, list);
+        let mut closed = task("closed", None);
+        closed.status = TaskStatus::Completed;
+        let keys = keys_of(list);
+        let by_uid = BTreeMap::from([("open", &open), ("closed", &closed)]);
+        assert!(is_done(&by_uid, &UnitKey::task("closed")));
+        assert!(is_done(&by_uid, &UnitKey::item("closed", "any")));
+        assert!(is_done(&by_uid, &UnitKey::item("open", &keys[0])));
+        assert!(!is_done(&by_uid, &UnitKey::item("open", &keys[1])));
+        assert!(!is_done(&by_uid, &UnitKey::task("open")));
+        // Gone or removed: not done, nobody said so.
+        assert!(!is_done(&by_uid, &UnitKey::task("gone")));
+        assert!(!is_done(&by_uid, &UnitKey::item("open", "removed")));
+    }
+}
