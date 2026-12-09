@@ -33,6 +33,71 @@ pub fn report_vevents(start: &str, end: &str) -> String {
     )
 }
 
+/// Changes of a collection since `token` (`REPORT sync-collection`,
+/// RFC 6578): the hrefs and `ETag`s of changed members, removed members as
+/// `404` responses, and the new token.
+pub fn sync_collection(token: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:sync-collection xmlns:d="DAV:"><d:sync-token>{}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>"#,
+        escape(token)
+    )
+}
+
+/// The `ETag`s of a collection's to-dos, without their data.
+pub const REPORT_VTODO_ETAGS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VTODO"/></c:comp-filter></c:filter></c:calendar-query>"#;
+
+/// The `ETag`s of the events that overlap `start..end`, without their data.
+pub fn report_vevent_etags(start: &str, end: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start}" end="{end}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
+    )
+}
+
+/// Several calendar objects by href (`REPORT calendar-multiget`, RFC 4791,
+/// 7.9). With `expand` (`start`, `end` as in [`report_vevents`]), recurring
+/// events come back as their occurrences in that range.
+pub fn calendar_multiget(hrefs: &[String], expand: Option<(&str, &str)>) -> String {
+    let data = match expand {
+        Some((start, end)) => {
+            format!(r#"<c:calendar-data><c:expand start="{start}" end="{end}"/></c:calendar-data>"#)
+        }
+        None => "<c:calendar-data/>".to_owned(),
+    };
+    let hrefs = hrefs.iter().fold(String::new(), |mut out, h| {
+        out.push_str("<d:href>");
+        out.push_str(&escape(h));
+        out.push_str("</d:href>");
+        out
+    });
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/>{data}</d:prop>{hrefs}</c:calendar-multiget>"#
+    )
+}
+
+/// The `ETag` of one resource.
+pub const PROPFIND_ETAG: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#;
+
+/// Text as XML character data.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// One property of a response, reduced to what a client needs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Prop {
@@ -63,6 +128,9 @@ impl Prop {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Response {
     pub href: String,
+    /// Status of the whole response, for responses without properties,
+    /// such as a removed member in a `sync-collection` answer (`404`).
+    pub status: Option<u16>,
     pub props: Vec<Prop>,
 }
 
@@ -98,6 +166,8 @@ struct Parser {
     path: Vec<(String, String)>,
     responses: Vec<Response>,
     response: Option<Response>,
+    /// `DAV:sync-token` directly inside `multistatus` (RFC 6578).
+    sync_token: Option<String>,
     propstat: Vec<Prop>,
     propstat_ok: bool,
     prop: Option<Prop>,
@@ -174,6 +244,17 @@ impl Parser {
                 .split_whitespace()
                 .nth(1)
                 .is_some_and(|code| code.starts_with('2'));
+        } else if namespace == DAV && name == "status" && depth == 2 && self.is(1, DAV, "response")
+        {
+            if let Some(r) = self.response.as_mut() {
+                r.status = text.split_whitespace().nth(1).and_then(|c| c.parse().ok());
+            }
+        } else if namespace == DAV
+            && name == "sync-token"
+            && depth == 1
+            && self.is(0, DAV, "multistatus")
+        {
+            self.sync_token = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         } else if depth == 4 && self.in_prop_list() {
             if let Some(p) = self.prop.take() {
                 self.propstat.push(p);
@@ -212,9 +293,10 @@ fn start(e: &BytesStart<'_>) -> (String, Option<String>) {
     (name, comp_name)
 }
 
-/// Parses a `multistatus` body. Properties in a `propstat` with a status
-/// other than 2xx are left out.
-pub fn parse_multistatus(body: &str) -> Result<Vec<Response>, String> {
+/// Parses a `multistatus` body, and the `sync-token` of a
+/// `sync-collection` answer. Properties in a `propstat` with a status other
+/// than 2xx are left out.
+pub fn parse_multistatus_with_token(body: &str) -> Result<(Vec<Response>, Option<String>), String> {
     let mut reader = NsReader::from_str(body);
     let mut parser = Parser::default();
     loop {
@@ -257,7 +339,7 @@ pub fn parse_multistatus(body: &str) -> Result<Vec<Response>, String> {
     if !parser.path.is_empty() {
         return Err("unexpected end of document".to_owned());
     }
-    Ok(parser.responses)
+    Ok((parser.responses, parser.sync_token))
 }
 
 #[cfg(test)]
@@ -292,7 +374,7 @@ mod tests {
   </d:propstat>
  </d:response>
 </d:multistatus>"#;
-        let responses = parse_multistatus(body).unwrap();
+        let responses = parse_multistatus_with_token(body).unwrap().0;
         assert_eq!(responses.len(), 2);
         let tasks = &responses[0];
         assert_eq!(tasks.href, "/dav.php/calendars/alex/tasks/");
@@ -326,7 +408,7 @@ mod tests {
         let body = "<multistatus xmlns=\"DAV:\"><response><href>/a.ics</href><propstat><prop>\
             <C:calendar-data xmlns:C=\"urn:ietf:params:xml:ns:caldav\">BEGIN:VCALENDAR&#13;\nX:a&lt;b&#13;\n</C:calendar-data>\
             <getetag>&quot;e1&quot;</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>";
-        let responses = parse_multistatus(body).unwrap();
+        let responses = parse_multistatus_with_token(body).unwrap().0;
         assert_eq!(
             responses[0].text(CALDAV, "calendar-data"),
             Some("BEGIN:VCALENDAR\r\nX:a<b")
@@ -335,8 +417,37 @@ mod tests {
     }
 
     #[test]
+    fn reads_sync_collection_answers() {
+        let body = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+ <d:response>
+  <d:href>/cal/a.ics</d:href>
+  <d:propstat><d:prop><d:getetag>"2"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+ </d:response>
+ <d:response><d:href>/cal/b.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+ <d:sync-token>http://sabre.io/ns/sync/9</d:sync-token>
+</d:multistatus>"#;
+        let (responses, token) = parse_multistatus_with_token(body).unwrap();
+        assert_eq!(token.as_deref(), Some("http://sabre.io/ns/sync/9"));
+        assert_eq!(responses[0].status, None);
+        assert_eq!(responses[0].text(DAV, "getetag"), Some("\"2\""));
+        assert_eq!(responses[1].href, "/cal/b.ics");
+        assert_eq!(responses[1].status, Some(404));
+    }
+
+    #[test]
+    fn escapes_request_values() {
+        let body = calendar_multiget(&["/c/a&b.ics".to_owned()], Some(("1", "2")));
+        assert!(body.contains("<d:href>/c/a&amp;b.ics</d:href>"), "{body}");
+        assert!(body.contains(r#"<c:expand start="1" end="2"/>"#), "{body}");
+        assert!(sync_collection("<t>").contains("&lt;t&gt;"));
+    }
+
+    #[test]
     fn rejects_broken_xml() {
-        assert!(parse_multistatus("<d:multistatus xmlns:d=\"DAV:\"><d:response>").is_err());
-        assert!(parse_multistatus("<a><b></a>").is_err());
+        assert!(
+            parse_multistatus_with_token("<d:multistatus xmlns:d=\"DAV:\"><d:response>").is_err()
+        );
+        assert!(parse_multistatus_with_token("<a><b></a>").is_err());
     }
 }

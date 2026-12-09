@@ -25,6 +25,8 @@ pub(crate) struct State<'a> {
     occupied: Vec<(Timestamp, Timestamp)>,
     /// Budget already used per context and local day.
     used: BTreeMap<(usize, Date), SignedDuration>,
+    /// Per task UID, times that task must not be planned into.
+    avoid: BTreeMap<String, Vec<(Timestamp, Timestamp)>>,
     end: Timestamp,
 }
 
@@ -99,8 +101,23 @@ impl<'a> State<'a> {
             slots,
             occupied,
             used,
+            avoid: BTreeMap::new(),
             end,
         }
+    }
+
+    /// Keeps `task_uid` out of `[start, end)`.
+    pub(crate) fn avoid(&mut self, task_uid: &str, start: Timestamp, end: Timestamp) {
+        if end > start {
+            insert(
+                self.avoid.entry(task_uid.to_owned()).or_default(),
+                (start, end),
+            );
+        }
+    }
+
+    pub(crate) fn context_count(&self) -> usize {
+        self.settings.contexts.len()
     }
 
     pub(crate) fn end(&self) -> Timestamp {
@@ -115,12 +132,23 @@ impl<'a> State<'a> {
         let mut remaining = task.duration;
         let mut blocks = Vec::new();
         let mut spent: BTreeMap<Date, SignedDuration> = BTreeMap::new();
+        let occupied: std::borrow::Cow<'_, [(Timestamp, Timestamp)]> =
+            match self.avoid.get(&task.uid) {
+                Some(avoid) => {
+                    let mut all = self.occupied.clone();
+                    for &interval in avoid {
+                        insert(&mut all, interval);
+                    }
+                    all.into()
+                }
+                None => self.occupied.as_slice().into(),
+            };
 
         for slot in &self.slots[task.context] {
             if slot.end <= from {
                 continue;
             }
-            for (gap_start, gap_end) in self.free(slot.start.max(from), slot.end) {
+            for (gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
                 let start = round_up(gap_start);
                 if gap_end <= start {
                     continue;
@@ -172,6 +200,12 @@ impl<'a> State<'a> {
 
     /// Takes the blocks: they become occupied and use the budget.
     pub(crate) fn commit(&mut self, task: &Task, blocks: &[(Timestamp, Timestamp)]) {
+        self.occupy(Some(task.context), blocks);
+    }
+
+    /// Takes the blocks: they become occupied and, with a context, use its
+    /// budget.
+    pub(crate) fn occupy(&mut self, context: Option<usize>, blocks: &[(Timestamp, Timestamp)]) {
         let tz = self.settings.time_zone.clone();
         for &(start, end) in blocks {
             insert(
@@ -181,15 +215,43 @@ impl<'a> State<'a> {
                     add(end, self.settings.buffer),
                 ),
             );
-            let date = tz.to_datetime(start).date();
-            *self
-                .used
-                .entry((task.context, date))
-                .or_insert(SignedDuration::ZERO) += end.duration_since(start);
+            if let Some(context) = context {
+                let date = tz.to_datetime(start).date();
+                *self
+                    .used
+                    .entry((context, date))
+                    .or_insert(SignedDuration::ZERO) += end.duration_since(start);
+            }
         }
     }
 
-    fn budget_left(&self, context: usize, date: Date) -> Option<SignedDuration> {
+    /// Whether nothing occupied, and no time `task_uid` must avoid,
+    /// overlaps `[start, end)`.
+    pub(crate) fn is_free(&self, task_uid: &str, start: Timestamp, end: Timestamp) -> bool {
+        let overlaps = |&(s, e): &(Timestamp, Timestamp)| s < end && e > start;
+        !self.occupied.iter().any(overlaps)
+            && !self
+                .avoid
+                .get(task_uid)
+                .is_some_and(|avoid| avoid.iter().any(overlaps))
+    }
+
+    /// The local day of the working-hours window of `context` that holds
+    /// `[start, end)` completely, if one does.
+    pub(crate) fn window_date(
+        &self,
+        context: usize,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Option<Date> {
+        self.slots
+            .get(context)?
+            .iter()
+            .find(|s| s.start <= start && end <= s.end)
+            .map(|s| s.date)
+    }
+
+    pub(crate) fn budget_left(&self, context: usize, date: Date) -> Option<SignedDuration> {
         let budget = self.settings.contexts[context].week[weekday_index(date)].budget?;
         let used = self
             .used
@@ -198,31 +260,36 @@ impl<'a> State<'a> {
             .unwrap_or(SignedDuration::ZERO);
         Some(budget - used)
     }
+}
 
-    /// Free parts of `[from, to)`, in order.
-    fn free(&self, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Timestamp)> {
-        let mut gaps = Vec::new();
-        let mut cursor = from;
-        for &(s, e) in &self.occupied {
-            if e <= cursor {
-                continue;
-            }
-            if s >= to {
-                break;
-            }
-            if s > cursor {
-                gaps.push((cursor, s));
-            }
-            cursor = cursor.max(e);
-            if cursor >= to {
-                break;
-            }
+/// Free parts of `[from, to)` between the sorted `occupied` intervals, in
+/// order.
+fn free(
+    occupied: &[(Timestamp, Timestamp)],
+    from: Timestamp,
+    to: Timestamp,
+) -> Vec<(Timestamp, Timestamp)> {
+    let mut gaps = Vec::new();
+    let mut cursor = from;
+    for &(s, e) in occupied {
+        if e <= cursor {
+            continue;
         }
-        if cursor < to {
-            gaps.push((cursor, to));
+        if s >= to {
+            break;
         }
-        gaps
+        if s > cursor {
+            gaps.push((cursor, s));
+        }
+        cursor = cursor.max(e);
+        if cursor >= to {
+            break;
+        }
     }
+    if cursor < to {
+        gaps.push((cursor, to));
+    }
+    gaps
 }
 
 /// Adds an interval to a sorted list of disjoint intervals, merging overlaps.

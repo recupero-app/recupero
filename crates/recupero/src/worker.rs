@@ -1,10 +1,11 @@
 //! The worker: keeps the configuration current and reports its state.
 //!
 //! The worker loads `instance.json`, reloads it when it changes, keeps the
-//! last valid configuration if a new one is rejected, and periodically and
-//! after every change reads the task sources and calendars, plans the open
-//! tasks into free time (`plan.json` in the data directory) and writes
-//! `status.json`. Writing the plan to the calendar follows later.
+//! last valid configuration if a new one is rejected, and watches the task
+//! sources and calendars for changes (see [`crate::watchdog`]). After a
+//! change it plans the open tasks into free time, writes the blocks to the
+//! target calendar (`plan.json` and `blocks.json` in the data directory)
+//! and writes `status.json`.
 
 use std::fs;
 use std::io;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use notify::{RecursiveMode, Watcher};
 use recupero_config::{
     Changes, ConfigDiff, ConfigErrorInfo, ConfigState, ConfigStatus, INSTANCE_FILE_NAME, Instance,
@@ -21,8 +23,9 @@ use recupero_config::{
 };
 
 use crate::health::{self, Heartbeat};
-use crate::schedule::Scheduler;
+use crate::schedule::{Scheduler, in_working_hours, settings};
 use crate::sync::Syncer;
+use crate::watchdog::Watch;
 
 /// How long the directory must be quiet before a change is acted on.
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -90,23 +93,45 @@ pub fn run(options: &Options) -> Result<(), String> {
     loader.check();
     let mut syncer = Syncer::new(&options.secrets_dir);
     let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
+    let mut watch = Watch::default();
+    let mut tasks_seen: Option<u64> = None;
 
     loop {
         heartbeat.beat();
-        // Read the task sources and calendars and plan when due. A failed
-        // read is recorded in the status and tried again at the next
-        // interval; planning goes on with what is known.
-        if let Some(active) = &loader.active
-            && syncer.is_due(loader.generation)
-        {
-            let status = syncer.run(&active.instance, loader.generation, &heartbeat);
-            loader.sync = Some(status);
-            loader.plan = Some(scheduler.run(&active.instance, &syncer.tasks(), &heartbeat));
-            loader.write_status();
+        // Check the task sources and calendars for changes and plan when
+        // due. A failed read is recorded in the status and tried again at
+        // the next check; planning goes on with what is known.
+        if let Some(instance) = loader.active.as_ref().map(|a| a.instance.clone()) {
+            let generation = loader.generation;
+            if watch.poll_due(generation, Instant::now()) {
+                let status = syncer.run(&instance, &heartbeat);
+                let tasks = syncer.fingerprint();
+                let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
+                let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
+                let working = in_working_hours(&settings(&instance), Timestamp::now());
+                watch.polled(
+                    tasks_changed || calendars_changed,
+                    Instant::now(),
+                    &instance.sync,
+                    working,
+                );
+                let error_changed = loader.sync.as_ref().map(|s| &s.error) != Some(&status.error);
+                loader.sync = Some(status);
+                if error_changed {
+                    loader.write_status();
+                }
+            }
+            if watch.plan_due(generation, Instant::now(), &instance.sync) {
+                let (status, _) = scheduler.plan(&instance, &syncer.tasks(), Timestamp::now());
+                let retry = status.writes.as_ref().is_some_and(|w| w.conflicts > 0);
+                loader.plan = Some(status);
+                loader.write_status();
+                watch.planned(generation, Instant::now(), retry, &instance.sync);
+            }
         }
 
         let wait = if loader.active.is_some() {
-            syncer.wait(options.poll_interval)
+            watch.wait(Instant::now(), options.poll_interval)
         } else {
             options.poll_interval
         };

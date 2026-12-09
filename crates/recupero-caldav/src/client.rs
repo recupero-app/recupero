@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,12 +13,56 @@ use crate::event::Event;
 use crate::ical::{ParseError, parse_events, parse_task};
 use crate::task::{DateValue, Task};
 use crate::xml::{
-    CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_HOME_SET, PROPFIND_PRINCIPAL,
-    REPORT_VTODOS, Response, parse_multistatus, report_vevents,
+    CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_ETAG, PROPFIND_HOME_SET,
+    PROPFIND_PRINCIPAL, REPORT_VTODO_ETAGS, REPORT_VTODOS, Response, calendar_multiget,
+    parse_multistatus_with_token, report_vevent_etags, report_vevents, sync_collection,
 };
 
 /// Redirects followed per request, all on the same host.
 const MAX_REDIRECTS: usize = 5;
+/// Hrefs asked for in one `calendar-multiget`.
+const MULTIGET_CHUNK: usize = 100;
+
+/// What a collection is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    /// Its to-dos.
+    Todos,
+    /// Its events that overlap `start..end`, recurring ones expanded.
+    Events { start: Timestamp, end: Timestamp },
+}
+
+/// What changed in a collection, see [`Client::delta`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Delta {
+    /// New and changed members, with their data.
+    pub changed: Vec<CalendarObject>,
+    /// Hrefs of known members that are gone.
+    pub removed: Vec<String>,
+    /// The token to ask with next time, from a `sync-collection` answer.
+    pub sync_token: Option<String>,
+    /// Whether the server told the changes (`sync-collection`), rather than
+    /// all `ETag`s being compared.
+    pub incremental: bool,
+}
+
+/// When a [`Client::put`] may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition<'a> {
+    /// Only if nothing is at the href yet (`If-None-Match: *`).
+    Absent,
+    /// Only if the object still has this `ETag` (`If-Match`).
+    Matches(&'a str),
+}
+
+impl Error {
+    /// Whether a conditional request failed because someone else changed
+    /// the object (HTTP 412).
+    #[must_use]
+    pub fn is_precondition_failed(&self) -> bool {
+        matches!(self, Error::Status { status: 412, .. })
+    }
+}
 /// Largest response body read; a task list is far smaller.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 
@@ -109,6 +154,9 @@ pub struct Collection {
     /// Changes whenever the collection's content changes (`sync-token`, or
     /// `getctag` on servers without one).
     pub change_token: Option<String>,
+    /// `DAV:sync-token`, for [`Client::delta`]; `None` if the server has
+    /// no `sync-collection`.
+    pub sync_token: Option<String>,
 }
 
 /// One calendar object (`.ics` resource) as the server sent it.
@@ -235,8 +283,12 @@ impl<'a> Client<'a> {
             let href = self
                 .resolve(&response.href)
                 .unwrap_or_else(|_| response.href.clone());
+            let etag = response.text(DAV, "getetag");
             match parse_events(&href, data) {
-                Ok(events) => out.events.extend(events),
+                Ok(events) => out.events.extend(events.into_iter().map(|mut e| {
+                    e.etag = etag.map(str::to_owned);
+                    e
+                })),
                 Err(e) => out.skipped.push((href, e)),
             }
         }
@@ -316,7 +368,207 @@ impl<'a> Client<'a> {
                 .text(DAV, "sync-token")
                 .or_else(|| response.text(CALSERVER, "getctag"))
                 .map(str::to_owned),
+            sync_token: response.text(DAV, "sync-token").map(str::to_owned),
         })
+    }
+
+    /// What changed in a collection since the last read.
+    ///
+    /// `known` holds the members read so far with their `ETag`s. With a
+    /// `sync_token`, the server is asked for the changes since then
+    /// (`sync-collection`, RFC 6578). Without one, or if the server refuses
+    /// it (an expired token, no support), the `ETag`s of all members are
+    /// listed and compared, which finds removed members too. Changed
+    /// members are then fetched with `calendar-multiget`; members whose
+    /// `ETag` is the known one are not.
+    pub fn delta(
+        &self,
+        path: &str,
+        content: Content,
+        sync_token: Option<&str>,
+        known: &BTreeMap<String, Option<String>>,
+    ) -> Result<Delta, Error> {
+        let mut delta = Delta::default();
+        let mut listed: Vec<(String, Option<String>)> = Vec::new();
+        let synced = match sync_token {
+            Some(token) => self
+                .multistatus_with_token("REPORT", path, "0", &sync_collection(token))
+                .ok(),
+            None => None,
+        };
+        if let Some((responses, token)) = synced {
+            delta.incremental = true;
+            delta.sync_token = token;
+            for response in responses {
+                let Ok(href) = self.resolve(&response.href) else {
+                    continue;
+                };
+                if href == path {
+                    continue;
+                }
+                if response.status == Some(404) {
+                    if known.contains_key(&href) {
+                        delta.removed.push(href);
+                    }
+                } else {
+                    listed.push((href, response.text(DAV, "getetag").map(str::to_owned)));
+                }
+            }
+        } else {
+            let body = match content {
+                Content::Todos => REPORT_VTODO_ETAGS.to_owned(),
+                Content::Events { start, end } => {
+                    report_vevent_etags(&utc_basic(start), &utc_basic(end))
+                }
+            };
+            for response in self.multistatus("REPORT", path, "1", &body)? {
+                let Ok(href) = self.resolve(&response.href) else {
+                    continue;
+                };
+                if href != path {
+                    listed.push((href, response.text(DAV, "getetag").map(str::to_owned)));
+                }
+            }
+            let present: std::collections::BTreeSet<&str> =
+                listed.iter().map(|(h, _)| h.as_str()).collect();
+            delta.removed = known
+                .keys()
+                .filter(|h| !present.contains(h.as_str()))
+                .cloned()
+                .collect();
+        }
+        let changed: Vec<String> = listed
+            .into_iter()
+            .filter(|(href, etag)| etag.is_none() || known.get(href) != Some(etag))
+            .map(|(href, _)| href)
+            .collect();
+        delta.changed = self.multiget(path, &changed, content)?;
+        // Listed but gone by the time of the multiget: removed after all.
+        for href in &changed {
+            if !delta.changed.iter().any(|o| &o.href == href) && known.contains_key(href) {
+                delta.removed.push(href.clone());
+            }
+        }
+        delta.removed.sort();
+        delta.removed.dedup();
+        Ok(delta)
+    }
+
+    /// Fetches calendar objects by href (`calendar-multiget`), recurring
+    /// events expanded into `start..end` for [`Content::Events`]. Objects
+    /// the server does not have are left out.
+    pub fn multiget(
+        &self,
+        path: &str,
+        hrefs: &[String],
+        content: Content,
+    ) -> Result<Vec<CalendarObject>, Error> {
+        let range = match content {
+            Content::Todos => None,
+            Content::Events { start, end } => Some((utc_basic(start), utc_basic(end))),
+        };
+        let mut out = Vec::new();
+        for chunk in hrefs.chunks(MULTIGET_CHUNK) {
+            let body =
+                calendar_multiget(chunk, range.as_ref().map(|(s, e)| (s.as_str(), e.as_str())));
+            for response in self.multistatus("REPORT", path, "1", &body)? {
+                let Some(data) = response.text(CALDAV, "calendar-data") else {
+                    continue;
+                };
+                out.push(CalendarObject {
+                    href: self
+                        .resolve(&response.href)
+                        .unwrap_or_else(|_| response.href.clone()),
+                    etag: response.text(DAV, "getetag").map(str::to_owned),
+                    data: data.to_owned(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes a calendar object, only if `condition` holds, and returns its
+    /// new `ETag` if the server tells it. A failed condition is
+    /// [`Error::Status`] with status 412: someone else changed the object.
+    pub fn put(
+        &self,
+        href: &str,
+        ics: &str,
+        condition: Condition<'_>,
+    ) -> Result<Option<String>, Error> {
+        let (name, value) = match condition {
+            Condition::Absent => ("If-None-Match", "*"),
+            Condition::Matches(etag) => ("If-Match", etag),
+        };
+        let response = self.send(
+            "PUT",
+            href,
+            &[
+                (name, value),
+                ("Content-Type", "text/calendar; charset=utf-8"),
+            ],
+            ics,
+        )?;
+        match response.status().as_u16() {
+            200 | 201 | 204 => Ok(response
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)),
+            status => Err(Error::Status {
+                method: "PUT".to_owned(),
+                path: href.to_owned(),
+                status,
+            }),
+        }
+    }
+
+    /// Deletes a calendar object, only if its `ETag` is still `etag`. An
+    /// object that is already gone counts as deleted.
+    pub fn delete(&self, href: &str, etag: &str) -> Result<(), Error> {
+        let response = self.send("DELETE", href, &[("If-Match", etag)], "")?;
+        match response.status().as_u16() {
+            200 | 202 | 204 | 404 | 410 => Ok(()),
+            status => Err(Error::Status {
+                method: "DELETE".to_owned(),
+                path: href.to_owned(),
+                status,
+            }),
+        }
+    }
+
+    /// The current `ETag` of a calendar object; `None` if it is gone.
+    pub fn etag(&self, href: &str) -> Result<Option<String>, Error> {
+        match self.multistatus("PROPFIND", href, "0", PROPFIND_ETAG) {
+            Ok(responses) => Ok(responses
+                .iter()
+                .find_map(|r| r.text(DAV, "getetag"))
+                .map(str::to_owned)),
+            Err(Error::Status { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sends one request to `path` as it is, without following redirects:
+    /// writes go to hrefs the server gave out itself.
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Result<ureq::http::Response<ureq::Body>, Error> {
+        let mut request = Request::builder()
+            .method(Method::from_bytes(method.as_bytes()).map_err(|e| Error::Url(e.to_string()))?)
+            .uri(format!("{}{path}", self.origin))
+            .header("Authorization", &self.authorization);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(body).map_err(|e| Error::Url(e.to_string()))?;
+        self.agent
+            .run(request)
+            .map_err(|e| Error::Transport(e.to_string()))
     }
 
     /// Sends a `WebDAV` request and parses the `207 Multi-Status` answer.
@@ -327,6 +579,18 @@ impl<'a> Client<'a> {
         depth: &str,
         body: &str,
     ) -> Result<Vec<Response>, Error> {
+        self.multistatus_with_token(method, path, depth, body)
+            .map(|(responses, _)| responses)
+    }
+
+    /// [`Client::multistatus`], plus the answer's `sync-token`.
+    fn multistatus_with_token(
+        &self,
+        method: &str,
+        path: &str,
+        depth: &str,
+        body: &str,
+    ) -> Result<(Vec<Response>, Option<String>), Error> {
         let mut path = path.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             let request = Request::builder()
@@ -352,7 +616,7 @@ impl<'a> Client<'a> {
                         .limit(MAX_BODY)
                         .read_to_string()
                         .map_err(|e| Error::Transport(e.to_string()))?;
-                    return parse_multistatus(&text)
+                    return parse_multistatus_with_token(&text)
                         .map_err(|e| Error::Protocol(format!("{method} {path}: {e}")));
                 }
                 301 | 302 | 307 | 308 => {

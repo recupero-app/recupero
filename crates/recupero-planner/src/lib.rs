@@ -24,12 +24,14 @@
 //! break deadlines. The check combines both at a cost that does not matter
 //! for the few dozen tasks of one person (a few milliseconds).
 
+mod replan;
 mod state;
 
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
+pub use replan::{Avoid, Existing, replan};
 use state::State;
 
 /// Every block starts on this grid (counted from the Unix epoch, so on full
@@ -141,6 +143,9 @@ pub struct Block {
     pub context: usize,
     pub start: Timestamp,
     pub end: Timestamp,
+    /// With [`replan`]: the index of the [`Existing`] block this block is,
+    /// unchanged. `None` for a new block.
+    pub existing: Option<usize>,
 }
 
 /// What became of one task.
@@ -186,10 +191,25 @@ impl Outcome {
 #[must_use]
 pub fn plan(tasks: &[Task], busy: &[Busy], settings: &Settings, now: Timestamp) -> Plan {
     let mut state = State::new(settings, busy, now);
-    let end = state.end();
+    let placed = schedule(&mut state, tasks, now);
+    let blocks: Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> = placed
+        .into_iter()
+        .map(|b| b.into_iter().map(|(s, e)| (s, e, None)).collect())
+        .collect();
+    assemble(tasks, &blocks, now, state.end())
+}
 
+/// Places `tasks` one after the other into what `state` leaves free, in
+/// the order described in the crate documentation, and takes their time.
+/// Returns the blocks per task.
+pub(crate) fn schedule(
+    state: &mut State<'_>,
+    tasks: &[Task],
+    now: Timestamp,
+) -> Vec<Vec<(Timestamp, Timestamp)>> {
+    let contexts = state.context_count();
     let mut pending: Vec<usize> = (0..tasks.len())
-        .filter(|&i| tasks[i].duration.is_positive() && tasks[i].context < settings.contexts.len())
+        .filter(|&i| tasks[i].duration.is_positive() && tasks[i].context < contexts)
         .collect();
     pending.sort_by(|&a, &b| order_key(&tasks[a], now).cmp(&order_key(&tasks[b], now)));
 
@@ -201,7 +221,7 @@ pub fn plan(tasks: &[Task], busy: &[Busy], settings: &Settings, now: Timestamp) 
             .copied()
             .filter(|&i| has_open_deadline(&tasks[i], now))
             .collect();
-        let baseline = on_time_edf(&state, tasks, &deadlines, now);
+        let baseline = on_time_edf(state, tasks, &deadlines, now);
 
         let mut chosen = None;
         for (pos, &i) in pending.iter().enumerate() {
@@ -235,21 +255,34 @@ pub fn plan(tasks: &[Task], busy: &[Busy], settings: &Settings, now: Timestamp) 
         state.commit(&tasks[i], &blocks);
         placed[i] = blocks;
     }
+    placed
+}
 
+/// The plan from the blocks of every task (with the index of the existing
+/// block each one keeps, if any).
+pub(crate) fn assemble(
+    tasks: &[Task],
+    blocks: &[Vec<(Timestamp, Timestamp, Option<usize>)>],
+    now: Timestamp,
+    end: Timestamp,
+) -> Plan {
     let mut all_blocks = Vec::new();
     let results = tasks
         .iter()
-        .zip(&placed)
+        .zip(blocks)
         .map(|(task, blocks)| {
-            for &(start, end) in blocks {
+            for &(start, stop, existing) in blocks {
                 all_blocks.push(Block {
                     uid: task.uid.clone(),
                     context: task.context,
                     start,
-                    end,
+                    end: stop,
+                    existing,
                 });
             }
-            outcome(task, blocks, now, end)
+            let spans: Vec<(Timestamp, Timestamp)> =
+                blocks.iter().map(|&(s, e, _)| (s, e)).collect();
+            outcome(task, &spans, now, end)
         })
         .collect();
     all_blocks.sort_by(|a, b| (a.start, &a.uid).cmp(&(b.start, &b.uid)));

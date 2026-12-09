@@ -1,21 +1,26 @@
-//! Turns tasks and calendar events into a plan.
+//! Turns tasks and calendar events into a plan, and the plan into blocks in
+//! the target calendar.
 //!
 //! The mapping from `CalDAV` data and configuration to the planner's input is
-//! pure and tested here; [`Scheduler`] adds the reading of calendars and the
-//! writing of `plan.json`.
+//! pure and tested here; [`Scheduler`] adds the reading of calendars, the
+//! writing of `plan.json` and the writing of the blocks (see
+//! [`crate::blocks`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::civil::{Date, Time, time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{DateValue, Event, EventStatus, Task};
+use recupero_caldav::{Agent, Client, DateValue, Event, EventStatus, Task, agent};
 use recupero_config::{
-    BusyMode, DayHours, Instance, NextBlock, PlanStatus, Planning, write_atomic,
+    Account, BusyMode, Calendar, Conflict, ConflictReason, DayHours, Instance, NextBlock,
+    PlanStatus, Planning, WriteStatus, write_atomic,
 };
 use recupero_planner::{self as planner, Outcome, Plan, Split};
 use serde_json::json;
 
+use crate::blocks::{self, LEDGER_FILE_NAME, Ledger, UNTITLED, short_hash};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
 use crate::worker::now;
@@ -27,48 +32,148 @@ pub const PLAN_SCHEMA_VERSION: u32 = 1;
 
 pub struct Scheduler {
     calendars: Calendars,
+    agent: Agent,
+    secrets_dir: PathBuf,
     plan_path: PathBuf,
+    ledger_path: PathBuf,
+    /// The ledger of the current target calendar, once loaded.
+    ledger: Option<Ledger>,
+    /// [`Calendars::fingerprint`] after the last read.
+    fingerprint: Option<u64>,
+    last_write_at: Option<String>,
 }
 
 impl Scheduler {
     pub fn new(secrets_dir: &Path, data_dir: &Path) -> Self {
         Self {
             calendars: Calendars::new(secrets_dir),
+            agent: agent(),
+            secrets_dir: secrets_dir.to_owned(),
             plan_path: data_dir.join(PLAN_FILE_NAME),
+            ledger_path: data_dir.join(LEDGER_FILE_NAME),
+            ledger: None,
+            fingerprint: None,
+            last_write_at: None,
         }
     }
 
-    /// Reads the busy times, plans `tasks` (with the id of their task
-    /// source), writes `plan.json` and reports the result.
-    pub fn run(
-        &mut self,
-        instance: &Instance,
-        tasks: &[(&str, &Task)],
-        heartbeat: &Heartbeat,
-    ) -> PlanStatus {
-        self.run_at(instance, tasks, heartbeat, Timestamp::now()).0
-    }
-
-    /// [`Scheduler::run`] as if it were `now`; also returns the plan.
-    fn run_at(
-        &mut self,
-        instance: &Instance,
-        tasks: &[(&str, &Task)],
-        heartbeat: &Heartbeat,
-        now: Timestamp,
-    ) -> (PlanStatus, Plan) {
+    /// Reads the calendars and tells whether something changed since the
+    /// last read that Recupero did not do itself: an event, or one of its
+    /// blocks changed, moved, deleted or cancelled by hand. Recupero's own
+    /// writes come back with the `ETag`s it recorded, so they do not count.
+    pub fn poll(&mut self, instance: &Instance, now: Timestamp, heartbeat: &Heartbeat) -> bool {
         let settings = settings(instance);
         let end = planner::horizon_end(&settings, now);
         let end = end.checked_add(settings.buffer).unwrap_or(end);
         self.calendars.run(instance, now, end, heartbeat);
 
+        let fingerprint = self.calendars.fingerprint();
+        let mut changed = self.fingerprint.replace(fingerprint) != Some(fingerprint);
+        self.load_ledger(instance);
+        if let (Some(target), Some(ledger)) = (instance.target(), &self.ledger)
+            && let Some(events) = self.calendars.current_events(target.id.as_str())
+        {
+            let mut copy = ledger.clone();
+            let tasks: BTreeSet<&str> = ledger.blocks.iter().map(|b| b.task.as_str()).collect();
+            changed |= blocks::reconcile(&mut copy, &events, &tasks, now).any();
+        }
+        changed
+    }
+
+    /// Plans `tasks` (with the id of their task source) around the blocks
+    /// already in the target calendar, writes the changes there and
+    /// `plan.json`, and reports the result. Uses the calendars as last read
+    /// by [`Scheduler::poll`].
+    pub fn plan(
+        &mut self,
+        instance: &Instance,
+        tasks: &[(&str, &Task)],
+        now: Timestamp,
+    ) -> (PlanStatus, Plan) {
+        let settings = settings(instance);
+        let tz = settings.time_zone.clone();
+        self.load_ledger(instance);
+        let target = instance.target();
+        let open: BTreeSet<&str> = tasks
+            .iter()
+            .filter(|(_, t)| t.is_open())
+            .map(|(_, t)| t.uid.as_str())
+            .collect();
+
+        let before = self.ledger.clone();
+        let readable = self.reconcile(target, &open, now);
+
+        let empty = Ledger::new("", "");
+        let ledger = self.ledger.as_ref().unwrap_or(&empty);
         let events = self.calendars.events();
-        let plan = planner::plan(
-            &planner_tasks(instance, &settings.time_zone, tasks),
-            &busy(instance, &settings.time_zone, &events),
+        let busy = busy(instance, &tz, &events);
+        let (existing, indexes) = ledger.existing(now);
+        let plan = planner::replan(
+            &planner_tasks(instance, &tz, tasks, &ledger.spent(now)),
+            &busy,
+            &existing,
+            &ledger.avoid(),
             &settings,
             now,
+            minutes(instance.planning.freeze_minutes),
         );
+
+        let mut conflicts = plan_conflicts(&plan, ledger, &busy, now);
+
+        let mut writes = None;
+        if let Some(target) = target {
+            let titles = titles(tasks);
+            let hashes = titles
+                .iter()
+                .map(|(t, s)| (t.clone(), short_hash(s)))
+                .collect();
+            let ops = blocks::diff(ledger, &indexes, &plan, &hashes, now);
+            let applied = if !readable {
+                blocks::Applied {
+                    error: Some(
+                        "the target calendar could not be read; nothing was written".to_owned(),
+                    ),
+                    ..blocks::Applied::default()
+                }
+            } else if instance.writing.dry_run || ops.is_empty() {
+                blocks::count(&ops)
+            } else {
+                match client(&self.agent, &self.secrets_dir, instance, target) {
+                    Ok(client) => {
+                        let ledger = self.ledger.as_mut().expect("loaded with a target");
+                        blocks::apply(&client, ledger, &ops, &titles, now)
+                    }
+                    Err(error) => blocks::Applied {
+                        error: Some(error),
+                        ..blocks::Applied::default()
+                    },
+                }
+            };
+            writes = Some((target, applied));
+        }
+
+        if let Some(ledger) = &self.ledger
+            && self.ledger.as_ref() != before.as_ref()
+            && let Err(error) = ledger.save(&self.ledger_path)
+        {
+            eprintln!(
+                "warning: cannot write {}: {error}",
+                self.ledger_path.display()
+            );
+        }
+
+        let write_status = writes.map(|(target, applied)| {
+            for task in &applied.conflicts {
+                conflicts.push(Conflict {
+                    uid: task.clone(),
+                    reason: ConflictReason::WriteConflict,
+                });
+            }
+            self.write_status(target, applied, instance.writing.dry_run, now)
+        });
+        conflicts.sort_by(|a, b| (a.reason, &a.uid).cmp(&(b.reason, &b.uid)));
+        conflicts.dedup();
+
         let mut json = serde_json::to_vec_pretty(&plan_json(&plan, &settings))
             .expect("the plan serialises to JSON");
         json.push(b'\n');
@@ -81,8 +186,174 @@ impl Scheduler {
         let mut status = plan_status(&plan);
         status.error = self.calendars.error();
         status.calendars = self.calendars.status();
+        status.conflicts = conflicts;
+        status.writes = write_status;
         (status, plan)
     }
+
+    /// Takes in what the user did to the blocks since the last run.
+    /// Returns whether the target calendar could be read.
+    fn reconcile(
+        &mut self,
+        target: Option<&Calendar>,
+        open: &BTreeSet<&str>,
+        now: Timestamp,
+    ) -> bool {
+        let events = target.and_then(|t| self.calendars.current_events(t.id.as_str()));
+        if let (Some(ledger), Some(events)) = (self.ledger.as_mut(), &events) {
+            let found = blocks::reconcile(ledger, events, open, now);
+            if found.any() {
+                eprintln!(
+                    "target calendar: {} block(s) deleted, {} changed, {} released by hand, {} found again",
+                    found.deleted, found.changed, found.released, found.adopted
+                );
+            }
+        }
+        events.is_some()
+    }
+
+    /// Logs what was written and reports it.
+    fn write_status(
+        &mut self,
+        target: &Calendar,
+        applied: blocks::Applied,
+        dry_run: bool,
+        now: Timestamp,
+    ) -> WriteStatus {
+        if applied.wrote() && !dry_run {
+            self.last_write_at = Some(rfc3339(now));
+            eprintln!(
+                "target calendar: {} block(s) created, {} moved or changed, {} deleted",
+                applied.created, applied.updated, applied.deleted
+            );
+        }
+        if !applied.conflicts.is_empty() {
+            eprintln!(
+                "target calendar: {} block(s) changed on the server meanwhile; reading again",
+                applied.conflicts.len()
+            );
+        }
+        let count = |f: &dyn Fn(&blocks::LedgerBlock) -> bool| {
+            self.ledger.as_ref().map_or(0, |l| {
+                u32::try_from(l.blocks.iter().filter(|b| f(b)).count()).unwrap_or(u32::MAX)
+            })
+        };
+        WriteStatus {
+            calendar: target.id.as_str().to_owned(),
+            dry_run,
+            created: applied.created,
+            updated: applied.updated,
+            deleted: applied.deleted,
+            conflicts: u32::try_from(applied.conflicts.len()).unwrap_or(u32::MAX),
+            block_count: count(&|_| true),
+            fixed_count: count(&|b| b.fixed),
+            last_write_at: self.last_write_at.clone(),
+            error: applied.error,
+        }
+    }
+
+    /// Loads the ledger of the target calendar, or drops it without one.
+    fn load_ledger(&mut self, instance: &Instance) {
+        let Some(target) = instance.target() else {
+            self.ledger = None;
+            return;
+        };
+        let account = target.account.as_str();
+        let collection = target.collection.as_str();
+        if self
+            .ledger
+            .as_ref()
+            .is_none_or(|l| l.account != account || l.collection != collection)
+        {
+            self.ledger = Some(Ledger::load(&self.ledger_path, account, collection));
+        }
+    }
+}
+
+/// A client for the account of `calendar`.
+fn client<'a>(
+    agent: &'a Agent,
+    secrets_dir: &Path,
+    instance: &Instance,
+    calendar: &Calendar,
+) -> Result<Client<'a>, String> {
+    let Some(Account::Caldav {
+        url,
+        username,
+        password,
+        ..
+    }) = instance
+        .accounts
+        .iter()
+        .find(|a| a.id() == &calendar.account)
+    else {
+        return Err(format!("no account \"{}\"", calendar.account));
+    };
+    let password = password
+        .resolve(secrets_dir)
+        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
+    Client::new(agent, url, username, &password).map_err(|e| e.to_string())
+}
+
+/// The tasks the plan cannot serve: late or without time, and those with a
+/// block moved by hand onto a busy time.
+fn plan_conflicts(
+    plan: &Plan,
+    ledger: &Ledger,
+    busy: &[planner::Busy],
+    now: Timestamp,
+) -> Vec<Conflict> {
+    let mut conflicts: Vec<Conflict> = plan
+        .conflicts()
+        .map(|t| Conflict {
+            uid: t.uid.clone(),
+            reason: if t.outcome == Outcome::Late {
+                ConflictReason::Late
+            } else {
+                ConflictReason::NoTime
+            },
+        })
+        .collect();
+    for b in ledger.blocks.iter().filter(|b| b.fixed && b.end > now) {
+        if busy.iter().any(|x| x.start < b.end && x.end > b.start) {
+            conflicts.push(Conflict {
+                uid: b.task.clone(),
+                reason: ConflictReason::PinnedOverlap,
+            });
+        }
+    }
+    conflicts
+}
+
+/// The title of each open task, as its blocks carry it.
+fn titles(tasks: &[(&str, &Task)]) -> BTreeMap<String, String> {
+    tasks
+        .iter()
+        .filter(|(_, t)| t.is_open())
+        .map(|(_, t)| {
+            (
+                t.uid.clone(),
+                t.summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(UNTITLED)
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Whether `now` lies in the working hours of any context.
+pub fn in_working_hours(settings: &planner::Settings, now: Timestamp) -> bool {
+    let local = settings.time_zone.to_datetime(now);
+    let day = usize::try_from(local.date().weekday().to_monday_zero_offset()).unwrap_or(0);
+    settings.contexts.iter().any(|c| {
+        c.week[day]
+            .windows
+            .iter()
+            .any(|w| w.start <= local.time() && local.time() < w.end)
+    })
 }
 
 /// The planner's settings from the configuration.
@@ -157,11 +428,13 @@ fn matches(categories: &[String], wanted: &[String]) -> bool {
     })
 }
 
-/// The open tasks as the planner sees them, every default applied.
+/// The open tasks as the planner sees them, every default applied. `spent`
+/// holds the time of each task's blocks that have ended.
 pub fn planner_tasks(
     instance: &Instance,
     tz: &TimeZone,
     tasks: &[(&str, &Task)],
+    spent: &BTreeMap<String, SignedDuration>,
 ) -> Vec<planner::Task> {
     let planning = &instance.planning;
     tasks
@@ -199,7 +472,11 @@ pub fn planner_tasks(
             planner::Task {
                 uid: task.uid.clone(),
                 context,
-                duration: remaining(estimate, task.percent_complete),
+                duration: remaining(
+                    estimate,
+                    task.percent_complete,
+                    spent.get(&task.uid).copied().unwrap_or_default(),
+                ),
                 due: task.due.map(|d| due(d, tz)),
                 earliest_start: task.start.map(|d| start(d, tz)),
                 priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
@@ -209,11 +486,18 @@ pub fn planner_tasks(
         .collect()
 }
 
-/// What is left of `estimate` after `percent` is done, in whole minutes
-/// (rounded up).
-fn remaining(estimate: SignedDuration, percent: Option<u8>) -> SignedDuration {
+/// What is left of `estimate`, in whole minutes (rounded up): less the
+/// part `percent` says is done, or less the time `spent` in past blocks if
+/// that is more. The two are not added up, as a user who updates the
+/// percentage reports the same work the blocks stand for.
+fn remaining(
+    estimate: SignedDuration,
+    percent: Option<u8>,
+    spent: SignedDuration,
+) -> SignedDuration {
     let done = i64::from(percent.unwrap_or(0).min(100));
-    let secs = estimate.as_secs() * (100 - done) / 100;
+    let by_percent = estimate.as_secs() * done / 100;
+    let secs = (estimate.as_secs() - by_percent.max(spent.as_secs())).max(0);
     SignedDuration::from_secs((secs + 59) / 60 * 60)
 }
 
@@ -341,6 +625,8 @@ pub fn plan_status(plan: &Plan) -> PlanStatus {
         }),
         error: None,
         calendars: Vec::new(),
+        conflicts: Vec::new(),
+        writes: None,
     }
 }
 
@@ -417,7 +703,9 @@ mod tests {
             status: EventStatus::Confirmed,
             categories: Vec::new(),
             recupero_task: None,
+            recupero_slot: None,
             recurring: false,
+            etag: None,
         }
     }
 
@@ -448,7 +736,7 @@ mod tests {
 
         let tasks = [plain, call, focus, estimated, half, done];
         let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
-        let got = planner_tasks(&instance, &tz, &refs);
+        let got = planner_tasks(&instance, &tz, &refs, &BTreeMap::new());
         let summary: Vec<(&str, i64, Option<u8>, bool)> = got
             .iter()
             .map(|t| {
@@ -476,6 +764,17 @@ mod tests {
     }
 
     #[test]
+    fn time_spent_in_past_blocks_counts_unless_the_percentage_says_more() {
+        let hour = SignedDuration::from_hours(1);
+        let none = SignedDuration::ZERO;
+        assert_eq!(remaining(4 * hour, None, none), 4 * hour);
+        assert_eq!(remaining(4 * hour, None, hour), 3 * hour);
+        assert_eq!(remaining(4 * hour, Some(50), hour), 2 * hour);
+        assert_eq!(remaining(4 * hour, Some(25), 3 * hour), hour);
+        assert_eq!(remaining(hour, None, 2 * hour), none);
+    }
+
+    #[test]
     fn contexts_by_category_then_source_then_default() {
         let instance = parse(CONFIG.as_bytes()).unwrap();
         let mut by_category = task("by-category");
@@ -487,7 +786,7 @@ mod tests {
             ("home-list", &by_source),
             ("todos", &other),
         ];
-        let got = planner_tasks(&instance, &berlin(), &tasks);
+        let got = planner_tasks(&instance, &berlin(), &tasks, &BTreeMap::new());
         let contexts: Vec<usize> = got.iter().map(|t| t.context).collect();
         // 0 = private, 1 = work (the default).
         assert_eq!(contexts, [0, 0, 1]);
@@ -502,7 +801,12 @@ mod tests {
         t.start = Some(DateValue::Date(date(2027, 3, 26)));
         let mut f = task("f");
         f.due = Some(DateValue::Floating(date(2027, 3, 29).at(18, 0, 0, 0)));
-        let got = planner_tasks(&instance, &tz, &[("todos", &t), ("todos", &f)]);
+        let got = planner_tasks(
+            &instance,
+            &tz,
+            &[("todos", &t), ("todos", &f)],
+            &BTreeMap::new(),
+        );
         // Due on an all-day date: the end of that day (here the start of
         // the day the clocks change).
         assert_eq!(got[0].due, Some(local(date(2027, 3, 28), 0, 0)));
@@ -580,7 +884,12 @@ mod tests {
             duration: SignedDuration::from_mins(60),
             source: EstimateSource::EstimatedDuration,
         });
-        let tasks = planner_tasks(&instance, &s.time_zone, &[("todos", &late)]);
+        let tasks = planner_tasks(
+            &instance,
+            &s.time_zone,
+            &[("todos", &late)],
+            &BTreeMap::new(),
+        );
         let plan = planner::plan(&tasks, &[], &s, local(date(2027, 3, 29), 7, 0));
         let status = plan_status(&plan);
         assert_eq!((status.scheduled_task_count, status.conflict_count), (1, 1));
@@ -652,7 +961,7 @@ mod tests {
                         "wed": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
                         "thu": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}},
                         "fri": {{"windows": [{{"start": "08:00", "end": "18:00"}}], "max_minutes": 510}}
-                    }}}}]}}}}"#,
+                    }}}}]}}, "writing": {{"dry_run": true}}}}"#,
                 tasks = path("tasks"),
                 personal = path("personal"),
                 work = path("work"),
@@ -666,13 +975,14 @@ mod tests {
 
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
         let mut syncer = Syncer::new(dir.path());
-        let sync = syncer.run(&instance, 1, &heartbeat);
+        let sync = syncer.run(&instance, &heartbeat);
         assert_eq!(sync.error, None, "{sync:?}");
         assert_eq!(sync.open_task_count, 6);
 
         let mut scheduler = Scheduler::new(dir.path(), dir.path());
         let now = local(seed, 7, 0);
-        let (status, plan) = scheduler.run_at(&instance, &syncer.tasks(), &heartbeat, now);
+        scheduler.poll(&instance, now, &heartbeat);
+        let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
         assert_eq!(status.error, None, "{status:?}");
         assert!(dir.path().join(PLAN_FILE_NAME).is_file());
 
@@ -744,5 +1054,247 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Writes blocks to the sandbox scenario `default` (seed date
+    /// 2027-01-04, a Monday) and follows what the user does to them. Changes
+    /// the sandbox's data, so it runs in a job of its own.
+    #[cfg(feature = "sandbox-tests")]
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+    fn writes_blocks_to_the_sandbox() {
+        use std::time::Duration;
+
+        use recupero_caldav::{Client, Condition, agent};
+
+        use crate::sync::Syncer;
+
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if env("RECUPERO_SANDBOX_SCENARIO").is_some_and(|s| s != "default") {
+            return;
+        }
+        let required =
+            |name: &str| env(name).unwrap_or_else(|| panic!("{name} is not set; see README"));
+        let url = required("RECUPERO_SANDBOX_URL");
+        let user = required("RECUPERO_SANDBOX_USER");
+        let password = required("RECUPERO_SANDBOX_PASSWORD");
+        let seed: Date = env("RECUPERO_SANDBOX_SEED_DATE")
+            .unwrap_or_else(|| "2027-01-04".to_owned())
+            .parse()
+            .unwrap();
+        assert_eq!(
+            seed,
+            date(2027, 1, 4),
+            "the steps below assume this seed date"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pw"), &password).unwrap();
+
+        let base = url.trim_end_matches('/');
+        let rest = base.split_once("://").map_or(base, |(_, r)| r);
+        let root = rest.find('/').map_or("", |i| &rest[i..]);
+        let personal = format!("{root}/calendars/{user}/personal/");
+        let tasks_path = format!("{root}/calendars/{user}/tasks/");
+        let instance = parse(
+            format!(
+                r#"{{"schema_version": 1, "timezone": "Europe/Berlin",
+                "accounts": [{{"id": "sandbox", "type": "caldav", "url": "{url}",
+                    "username": "{user}", "password": {{"secret_file": "pw"}}}}],
+                "task_sources": [{{"id": "tasks", "account": "sandbox", "collection": "{tasks_path}"}}],
+                "calendars": [{{"id": "personal", "account": "sandbox", "collection": "{personal}", "role": "target"}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let agent = agent();
+        let client = Client::new(&agent, &url, &user, &password).unwrap();
+        let heartbeat = Heartbeat::new(Duration::from_secs(60));
+        let mut syncer = Syncer::new(dir.path());
+        let mut scheduler = Scheduler::new(dir.path(), dir.path());
+        let now = local(seed, 7, 0);
+        let run = |syncer: &mut Syncer, scheduler: &mut Scheduler| {
+            let sync = syncer.run(&instance, &heartbeat);
+            assert_eq!(sync.error, None, "{sync:?}");
+            let changed = scheduler.poll(&instance, now, &heartbeat);
+            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
+            assert_eq!(status.error, None, "{status:?}");
+            (changed, status, plan)
+        };
+        // Recupero's blocks on the server, by task.
+        let blocks_on_server = || {
+            let events = client
+                .events(&personal, now, local(date(2027, 1, 20), 0, 0))
+                .unwrap()
+                .events;
+            events
+                .into_iter()
+                .filter(|e| e.recupero_task.is_some())
+                .collect::<Vec<_>>()
+        };
+        let task_uid = |n: &str| format!("recupero-mock-{n}");
+        let of = |events: &[Event], task: &str| {
+            events
+                .iter()
+                .filter(|e| e.recupero_task.as_deref() == Some(task))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let span = |e: &Event| e.span(&TimeZone::UTC).unwrap();
+        let put_event = |name: &str, start: Timestamp, end: Timestamp| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
+                 UID:{name}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:{}\r\nDTEND:{}\r\n\
+                 SUMMARY:Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                recupero_caldav::utc(start),
+                recupero_caldav::utc(end)
+            );
+            client
+                .put(&format!("{personal}{name}.ics"), &ics, Condition::Absent)
+                .unwrap();
+        };
+
+        // 1. Blocks are written, marked and linked to their task.
+        let (_, status, plan) = run(&mut syncer, &mut scheduler);
+        let writes = status.writes.clone().unwrap();
+        assert!(!writes.dry_run);
+        assert_eq!(writes.created as usize, plan.blocks.len(), "{writes:?}");
+        assert!(writes.created > 0);
+        let on_server = blocks_on_server();
+        assert_eq!(on_server.len(), plan.blocks.len());
+        for e in &on_server {
+            assert!(e.uid.starts_with("recupero-"));
+            assert_eq!(e.recupero_slot, Some(span(e)));
+            assert!(e.categories.iter().any(|c| c == "Recupero"));
+        }
+        // Its own writes are no change, and nothing is written again.
+        let (changed, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(!changed, "own writes must not count as a change");
+        let writes = status.writes.unwrap();
+        assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+
+        // 2. A completed task loses its blocks.
+        let groceries = task_uid("04");
+        assert_ne!(of(&on_server, &groceries).len(), 0);
+        let object = client
+            .vtodo_objects(&tasks_path)
+            .unwrap()
+            .into_iter()
+            .find(|o| o.data.contains(&format!("UID:{groceries}")))
+            .unwrap();
+        let done = object.data.replacen(
+            "END:VTODO",
+            "STATUS:COMPLETED\r\nCOMPLETED:20270104T050000Z\r\nEND:VTODO",
+            1,
+        );
+        client
+            .put(
+                &object.href,
+                &done,
+                Condition::Matches(object.etag.as_deref().unwrap()),
+            )
+            .unwrap();
+        let (_, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(status.writes.unwrap().deleted >= 1);
+        let on_server = blocks_on_server();
+        assert_eq!(of(&on_server, &groceries).len(), 0);
+
+        // 3. An event over a block moves that block; it keeps its UID.
+        let report = task_uid("01");
+        let block = of(&on_server, &report)[0].clone();
+        let (start, end) = span(&block);
+        put_event("test-meeting-1", start, end);
+        let (changed, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(changed);
+        assert!(status.writes.unwrap().updated >= 1);
+        let on_server = blocks_on_server();
+        let moved = on_server.iter().find(|e| e.uid == block.uid).unwrap();
+        let (s, e) = span(moved);
+        assert!(
+            e <= start || s >= end,
+            "the block still overlaps the meeting"
+        );
+
+        // 4. A block deleted by hand: the task is planned again at once,
+        // but not into the deleted time.
+        let plumber = task_uid("02");
+        let block = of(&on_server, &plumber)[0].clone();
+        let (start, end) = span(&block);
+        client
+            .delete(&block.href, block.etag.as_deref().unwrap())
+            .unwrap();
+        let (changed, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(changed);
+        assert!(status.writes.unwrap().created >= 1);
+        let on_server = blocks_on_server();
+        let again = of(&on_server, &plumber);
+        assert_ne!(again.len(), 0);
+        for b in &again {
+            assert_ne!(b.uid, block.uid);
+            let (s, e) = span(b);
+            assert!(e <= start || s >= end, "planned into the deleted time");
+        }
+
+        // 5. A block changed on the server while Recupero writes it: the
+        // write is refused (412), the user's version stays, and the block
+        // is then fixed.
+        let passport = task_uid("05");
+        let block = of(&on_server, &passport)[0].clone();
+        let (start, end) = span(&block);
+        put_event("test-meeting-2", start, end);
+        scheduler.poll(&instance, now, &heartbeat);
+        let object = client
+            .multiget(
+                &personal,
+                std::slice::from_ref(&block.href),
+                recupero_caldav::Content::Todos,
+            )
+            .unwrap()
+            .remove(0);
+        let edited = object.data.replacen("SUMMARY:", "SUMMARY:Mine: ", 1);
+        client
+            .put(
+                &block.href,
+                &edited,
+                Condition::Matches(object.etag.as_deref().unwrap()),
+            )
+            .unwrap();
+        let (status, _) = scheduler.plan(&instance, &syncer.tasks(), now);
+        let writes = status.writes.unwrap();
+        assert_eq!(writes.conflicts, 1, "{writes:?}");
+        assert!(
+            status
+                .conflicts
+                .iter()
+                .any(|c| c.uid == passport && c.reason == ConflictReason::WriteConflict)
+        );
+        let on_server = blocks_on_server();
+        let kept = on_server.iter().find(|e| e.uid == block.uid).unwrap();
+        assert_eq!(
+            span(kept),
+            (start, end),
+            "the user's version was overwritten"
+        );
+
+        let (changed, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(changed);
+        let writes = status.writes.unwrap();
+        assert_eq!(writes.conflicts, 0);
+        assert!(writes.fixed_count >= 1);
+        assert!(
+            status
+                .conflicts
+                .iter()
+                .any(|c| c.uid == passport && c.reason == ConflictReason::PinnedOverlap)
+        );
+        let on_server = blocks_on_server();
+        let kept = on_server.iter().find(|e| e.uid == block.uid).unwrap();
+        assert_eq!(span(kept), (start, end));
+
+        // Nothing left to do: a further run writes nothing.
+        let (changed, status, _) = run(&mut syncer, &mut scheduler);
+        assert!(!changed);
+        let writes = status.writes.unwrap();
+        assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
     }
 }

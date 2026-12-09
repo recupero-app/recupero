@@ -1,9 +1,11 @@
 //! Recupero: a self-hosted calendar assistant.
 
+mod blocks;
 mod calendars;
 mod health;
 mod schedule;
 mod sync;
+mod watchdog;
 mod worker;
 
 use std::net::SocketAddr;

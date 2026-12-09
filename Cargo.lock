@@ -556,6 +556,7 @@ dependencies = [
  "recupero-caldav",
  "recupero-config",
  "recupero-planner",
+ "serde",
  "serde_json",
  "tempfile",
 ]

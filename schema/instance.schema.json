@@ -28,6 +28,7 @@
         "categories": [],
         "contexts": [],
         "default_duration_minutes": 30,
+        "freeze_minutes": 30,
         "horizon_days": 14,
         "min_block_minutes": 15,
         "split": {
@@ -46,7 +47,9 @@
       "description": "How the worker keeps in step with the servers.",
       "$ref": "#/$defs/SyncSettings",
       "default": {
-        "interval_seconds": 300
+        "debounce_seconds": 10,
+        "interval_seconds": 30,
+        "quiet_interval_seconds": 300
       }
     },
     "task_sources": {
@@ -60,6 +63,13 @@
     "timezone": {
       "description": "IANA time zone used for scheduling, for example `Europe/Berlin`.",
       "type": "string"
+    },
+    "writing": {
+      "description": "How the plan is written to the target calendar.",
+      "$ref": "#/$defs/WritingSettings",
+      "default": {
+        "dry_run": false
+      }
     }
   },
   "additionalProperties": false,
@@ -339,6 +349,14 @@
           "maximum": 1440,
           "minimum": 1
         },
+        "freeze_minutes": {
+          "description": "Minutes ahead in which no new block starts and existing blocks stay\nwhere they are, unless a new busy time covers them.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "maximum": 240,
+          "minimum": 0
+        },
         "horizon_days": {
           "description": "Days ahead, starting today, into which tasks are planned.",
           "type": "integer",
@@ -402,16 +420,32 @@
       "additionalProperties": false
     },
     "SyncSettings": {
-      "description": "How the worker keeps in step with the servers.",
+      "description": "How the worker keeps in step with the servers: it asks every task list\nand calendar for its change token and replans when something changed.",
       "type": "object",
       "properties": {
+        "debounce_seconds": {
+          "description": "Seconds without further changes before the worker replans, so that\na series of edits leads to one replanning.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 10,
+          "maximum": 300,
+          "minimum": 0
+        },
         "interval_seconds": {
-          "description": "Seconds between two reads of the task sources. A changed\nconfiguration is read at once. Lower values notice changes sooner\nbut cost more energy and server load.",
+          "description": "Seconds between two checks for changes. A check of an unchanged\nlist or calendar is one small request. A changed configuration is\nread at once.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "maximum": 86400,
+          "minimum": 10
+        },
+        "quiet_interval_seconds": {
+          "description": "Seconds between two checks while it is quiet: outside the working\nhours of every context, or after an hour without changes. At least\n`interval_seconds`.",
           "type": "integer",
           "format": "uint32",
           "default": 300,
           "maximum": 86400,
-          "minimum": 30
+          "minimum": 10
         }
       },
       "additionalProperties": false
@@ -532,6 +566,18 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WritingSettings": {
+      "description": "How the plan is written to the target calendar (the calendar with\n`role: target`).",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "description": "Plan and report what would be written, but write nothing.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

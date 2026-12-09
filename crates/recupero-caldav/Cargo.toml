@@ -1,6 +1,6 @@
 [package]
 name = "recupero-caldav"
-description = "Minimal CalDAV client that reads tasks (VTODO) for the Recupero worker"
+description = "Minimal CalDAV client that reads tasks and events and writes time blocks for the Recupero worker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

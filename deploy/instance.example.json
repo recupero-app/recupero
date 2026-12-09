@@ -19,12 +19,13 @@
     { "id": "birthdays", "account": "home", "collection": "/calendars/alex/birthdays/", "role": "busy", "busy": "never" },
     { "id": "holidays", "account": "home", "collection": "/calendars/alex/holidays/", "role": "busy", "busy": "always" }
   ],
-  "sync": { "interval_seconds": 300 },
+  "sync": { "interval_seconds": 30, "quiet_interval_seconds": 300, "debounce_seconds": 10 },
   "planning": {
     "horizon_days": 14,
     "default_duration_minutes": 30,
     "min_block_minutes": 15,
     "buffer_minutes": 10,
+    "freeze_minutes": 30,
     "split": { "enabled": true, "min_part_minutes": 30 },
     "contexts": [
       {
@@ -57,5 +58,6 @@
       { "name": "Call", "duration_minutes": 15, "split": false },
       { "name": "Focus", "duration_minutes": 120, "priority": 3 }
     ]
-  }
+  },
+  "writing": { "dry_run": false }
 }

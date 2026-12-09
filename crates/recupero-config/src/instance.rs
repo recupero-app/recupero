@@ -39,35 +39,74 @@ pub struct Instance {
     /// How tasks are planned into free time.
     #[serde(default)]
     pub planning: Planning,
+    /// How the plan is written to the target calendar.
+    #[serde(default)]
+    pub writing: WritingSettings,
 }
 
-/// Smallest allowed [`SyncSettings::interval_seconds`].
-pub const MIN_SYNC_INTERVAL: u32 = 30;
-/// Largest allowed [`SyncSettings::interval_seconds`] (one day).
+/// Smallest allowed [`SyncSettings::interval_seconds`] and
+/// [`SyncSettings::quiet_interval_seconds`].
+pub const MIN_SYNC_INTERVAL: u32 = 10;
+/// Largest allowed [`SyncSettings::interval_seconds`] and
+/// [`SyncSettings::quiet_interval_seconds`] (one day).
 pub const MAX_SYNC_INTERVAL: u32 = 86_400;
+/// Largest allowed [`SyncSettings::debounce_seconds`].
+pub const MAX_DEBOUNCE: u32 = 300;
 
-/// How the worker keeps in step with the servers.
+/// How the worker keeps in step with the servers: it asks every task list
+/// and calendar for its change token and replans when something changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyncSettings {
-    /// Seconds between two reads of the task sources. A changed
-    /// configuration is read at once. Lower values notice changes sooner
-    /// but cost more energy and server load.
+    /// Seconds between two checks for changes. A check of an unchanged
+    /// list or calendar is one small request. A changed configuration is
+    /// read at once.
     #[serde(default = "default_sync_interval")]
-    #[schemars(range(min = 30, max = 86_400))]
+    #[schemars(range(min = 10, max = 86_400))]
     pub interval_seconds: u32,
+    /// Seconds between two checks while it is quiet: outside the working
+    /// hours of every context, or after an hour without changes. At least
+    /// `interval_seconds`.
+    #[serde(default = "default_quiet_interval")]
+    #[schemars(range(min = 10, max = 86_400))]
+    pub quiet_interval_seconds: u32,
+    /// Seconds without further changes before the worker replans, so that
+    /// a series of edits leads to one replanning.
+    #[serde(default = "default_debounce")]
+    #[schemars(range(min = 0, max = 300))]
+    pub debounce_seconds: u32,
 }
 
 impl Default for SyncSettings {
     fn default() -> Self {
         Self {
             interval_seconds: default_sync_interval(),
+            quiet_interval_seconds: default_quiet_interval(),
+            debounce_seconds: default_debounce(),
         }
     }
 }
 
 fn default_sync_interval() -> u32 {
+    30
+}
+
+fn default_quiet_interval() -> u32 {
     300
+}
+
+fn default_debounce() -> u32 {
+    10
+}
+
+/// How the plan is written to the target calendar (the calendar with
+/// `role: target`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WritingSettings {
+    /// Plan and report what would be written, but write nothing.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// Stable identifier of a list entry. The worker uses it to tell which
@@ -241,6 +280,14 @@ fn pointer(path: &serde_path_to_error::Path) -> String {
 }
 
 impl Instance {
+    /// The calendar Recupero writes its blocks to, if one is configured.
+    #[must_use]
+    pub fn target(&self) -> Option<&Calendar> {
+        self.calendars
+            .iter()
+            .find(|c| c.role == CalendarRole::Target)
+    }
+
     /// Checks everything the types alone cannot express. Returns the first
     /// problem found.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -288,19 +335,49 @@ impl Instance {
             }
         }
 
-        if !(MIN_SYNC_INTERVAL..=MAX_SYNC_INTERVAL).contains(&self.sync.interval_seconds) {
+        for (value, at) in [
+            (self.sync.interval_seconds, "/sync/interval_seconds"),
+            (
+                self.sync.quiet_interval_seconds,
+                "/sync/quiet_interval_seconds",
+            ),
+        ] {
+            if !(MIN_SYNC_INTERVAL..=MAX_SYNC_INTERVAL).contains(&value) {
+                return Err(ConfigError::at(
+                    at,
+                    format!("must be between {MIN_SYNC_INTERVAL} and {MAX_SYNC_INTERVAL}"),
+                ));
+            }
+        }
+        if self.sync.quiet_interval_seconds < self.sync.interval_seconds {
             return Err(ConfigError::at(
-                "/sync/interval_seconds",
-                format!("must be between {MIN_SYNC_INTERVAL} and {MAX_SYNC_INTERVAL}"),
+                "/sync/quiet_interval_seconds",
+                "must not be shorter than interval_seconds",
+            ));
+        }
+        if self.sync.debounce_seconds > MAX_DEBOUNCE {
+            return Err(ConfigError::at(
+                "/sync/debounce_seconds",
+                format!("must be between 0 and {MAX_DEBOUNCE}"),
             ));
         }
 
         let mut calendars = HashSet::new();
+        let mut target = false;
         for (i, calendar) in self.calendars.iter().enumerate() {
             let at = format!("/calendars/{i}");
             check_id(&calendar.id, &mut calendars, &at)?;
             check_reference(&calendar.account, &accounts, &at)?;
             check_collection(&calendar.collection, &at)?;
+            if calendar.role == CalendarRole::Target {
+                if target {
+                    return Err(ConfigError::at(
+                        format!("{at}/role"),
+                        "only one calendar can be the target",
+                    ));
+                }
+                target = true;
+            }
         }
 
         self.planning.validate(&calendars, &task_sources)
