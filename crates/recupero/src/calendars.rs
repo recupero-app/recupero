@@ -1,20 +1,23 @@
-//! Reads the configured calendars to learn when the user is busy.
+//! Reads the configured calendars to learn when the user is busy, and the
+//! target calendar's blocks.
 //!
-//! Each read asks for the calendar's change token first and fetches its
-//! events only if the calendar changed or the planning range moved past
-//! what was fetched. The server expands recurring events. A failing
-//! calendar keeps its last known events and is tried again at the next
-//! interval.
+//! Each read asks for the calendar's change token first. If it changed,
+//! only what changed is fetched: the server lists the changes
+//! (`sync-collection`), or else the `ETag`s of all events are compared.
+//! Everything is fetched again only the first time and when the planning
+//! range moves past what was fetched. The server expands recurring events.
+//! A failing calendar keeps its last known events and is tried again at
+//! the next check.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{Agent, Client, Event, agent};
+use recupero_caldav::{Agent, Client, Content, Event, agent, parse_events};
 use recupero_config::{Account, Calendar, CalendarStatus, Instance};
 
 use crate::health::Heartbeat;
-use crate::sync::object_label;
 use crate::worker::now;
 
 /// Fetched beyond the planning range, so that a range that moves on by a
@@ -27,13 +30,21 @@ struct Known {
     account: Account,
     config: Calendar,
     token: Option<String>,
+    sync_token: Option<String>,
     /// The range the events were fetched for.
     range: Option<(Timestamp, Timestamp)>,
-    events: Vec<Event>,
-    /// Recurring events the server returned unexpanded.
-    unexpanded: usize,
+    /// Events by calendar object (href), with the object's `ETag`.
+    objects: BTreeMap<String, (Option<String>, Vec<Event>)>,
     last_success_at: Option<String>,
     error: Option<String>,
+    /// Whether the last read succeeded, so the events are current.
+    current: bool,
+}
+
+impl Known {
+    fn events(&self) -> impl Iterator<Item = &Event> {
+        self.objects.values().flat_map(|(_, events)| events)
+    }
 }
 
 pub struct Calendars {
@@ -77,8 +88,12 @@ impl Calendars {
                 Ok(()) => {
                     known.last_success_at = Some(now());
                     known.error = None;
+                    known.current = true;
                 }
-                Err(error) => known.error = Some(error),
+                Err(error) => {
+                    known.error = Some(error);
+                    known.current = false;
+                }
             }
             if known.error != before {
                 match &known.error {
@@ -94,25 +109,50 @@ impl Calendars {
     pub fn events(&self) -> Vec<(&str, &Event)> {
         self.known
             .iter()
-            .flat_map(|(id, k)| k.events.iter().map(move |e| (id.as_str(), e)))
+            .flat_map(|(id, k)| k.events().map(move |e| (id.as_str(), e)))
             .collect()
+    }
+
+    /// The events of one calendar, if its last read succeeded.
+    pub fn current_events(&self, id: &str) -> Option<Vec<&Event>> {
+        self.known
+            .get(id)
+            .filter(|k| k.current)
+            .map(|k| k.events().collect())
+    }
+
+    /// Changes whenever an event that is not one of Recupero's blocks
+    /// changes, appears or disappears, in any calendar.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for (id, known) in &self.known {
+            for (href, (etag, events)) in &known.objects {
+                if events.iter().all(|e| e.recupero_task.is_some()) {
+                    continue;
+                }
+                (id, href, etag).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
     }
 
     pub fn status(&self) -> Vec<CalendarStatus> {
         self.known
             .iter()
-            .map(|(id, k)| CalendarStatus {
-                id: id.clone(),
-                event_count: u32::try_from(k.events.len()).unwrap_or(u32::MAX),
-                last_success_at: k.last_success_at.clone(),
-                error: k.error.clone().or_else(|| {
-                    (k.unexpanded > 0).then(|| {
-                        format!(
-                            "the server did not expand {} recurring event(s); only their first occurrence counts",
-                            k.unexpanded
-                        )
-                    })
-                }),
+            .map(|(id, k)| {
+                let unexpanded = k.events().filter(|e| e.recurring).count();
+                CalendarStatus {
+                    id: id.clone(),
+                    event_count: u32::try_from(k.events().count()).unwrap_or(u32::MAX),
+                    last_success_at: k.last_success_at.clone(),
+                    error: k.error.clone().or_else(|| {
+                        (unexpanded > 0).then(|| {
+                            format!(
+                                "the server did not expand {unexpanded} recurring event(s); only their first occurrence counts"
+                            )
+                        })
+                    }),
+                }
             })
             .collect()
     }
@@ -142,11 +182,12 @@ impl Known {
             account: account.clone(),
             config: config.clone(),
             token: None,
+            sync_token: None,
             range: None,
-            events: Vec::new(),
-            unexpanded: 0,
+            objects: BTreeMap::new(),
             last_success_at: None,
             error: None,
+            current: false,
         }
     }
 }
@@ -169,8 +210,8 @@ fn read(
         .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
     let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
 
-    let path = &known.config.collection;
-    let collection = client.collection(path).map_err(|e| e.to_string())?;
+    let path = known.config.collection.clone();
+    let collection = client.collection(&path).map_err(|e| e.to_string())?;
     if !collection.supports_vevent {
         return Err(format!("{path} cannot hold events"));
     }
@@ -181,18 +222,65 @@ fn read(
         return Ok(());
     }
 
-    let end = to.checked_add(MARGIN).unwrap_or(to);
-    let read = client.events(path, from, end).map_err(|e| e.to_string())?;
-    for (href, error) in &read.skipped {
-        eprintln!(
-            "warning: calendar \"{}\": skipped {}: {error}",
-            known.config.id,
-            object_label(href)
-        );
+    if let (true, Some((start, end))) = (covered, known.range) {
+        // Only what changed.
+        let etags: BTreeMap<String, Option<String>> = known
+            .objects
+            .iter()
+            .map(|(href, (etag, _))| (href.clone(), etag.clone()))
+            .collect();
+        let delta = client
+            .delta(
+                &path,
+                Content::Events { start, end },
+                known.sync_token.as_deref(),
+                &etags,
+            )
+            .map_err(|e| e.to_string())?;
+        for href in &delta.removed {
+            known.objects.remove(href);
+        }
+        for object in delta.changed {
+            match parse_events(&object.href, &object.data) {
+                Ok(mut events) => {
+                    for e in &mut events {
+                        e.etag.clone_from(&object.etag);
+                    }
+                    known.objects.insert(object.href, (object.etag, events));
+                }
+                Err(error) => {
+                    log_skipped(&known.config, &object.href, &error);
+                    known.objects.remove(&object.href);
+                }
+            }
+        }
+        known.sync_token = delta.sync_token.or(collection.sync_token);
+    } else {
+        let end = to.checked_add(MARGIN).unwrap_or(to);
+        let read = client.events(&path, from, end).map_err(|e| e.to_string())?;
+        for (href, error) in &read.skipped {
+            log_skipped(&known.config, href, error);
+        }
+        known.objects.clear();
+        for event in read.events {
+            known
+                .objects
+                .entry(event.href.clone())
+                .or_insert_with(|| (event.etag.clone(), Vec::new()))
+                .1
+                .push(event);
+        }
+        known.range = Some((from, end));
+        known.sync_token = collection.sync_token;
     }
-    known.unexpanded = read.events.iter().filter(|e| e.recurring).count();
-    known.events = read.events;
     known.token = collection.change_token;
-    known.range = Some((from, end));
     Ok(())
+}
+
+fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseError) {
+    eprintln!(
+        "warning: calendar \"{}\": skipped {}: {error}",
+        config.id,
+        crate::sync::object_label(href)
+    );
 }

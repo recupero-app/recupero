@@ -1,25 +1,30 @@
 //! Reads the task sources of the active configuration.
 //!
-//! Each read asks the server for every task list's change token first and
-//! fetches the to-dos only of lists that changed, so an unchanged list costs
-//! one small request. A failing source keeps its last known to-dos and is
-//! tried again at the next interval; it never stops the worker.
+//! Each read asks the server for every task list's change token first. Of a
+//! list that changed, only the changed to-dos are fetched: the server lists
+//! them (`sync-collection`), or else the `ETag`s of all to-dos are compared.
+//! An unchanged list costs one small request. A failing source keeps its
+//! last known to-dos and is tried again at the next check; it never stops
+//! the worker.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use recupero_caldav::{Agent, Client, Task, agent};
+use recupero_caldav::{Agent, Client, Content, Task, agent, parse_task};
 use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus, content_hash};
 
 use crate::health::Heartbeat;
 use crate::worker::now;
 
 /// The to-dos of one task list, as of its change token.
+#[derive(Clone)]
 struct List {
     token: Option<String>,
+    sync_token: Option<String>,
     tasks: Vec<Task>,
-    skipped: u32,
+    /// Objects that could not be read as to-dos, with their `ETag`s.
+    skipped: BTreeMap<String, Option<String>>,
 }
 
 /// What is known about one task source.
@@ -44,9 +49,6 @@ pub struct Syncer {
     agent: Agent,
     secrets_dir: PathBuf,
     sources: BTreeMap<String, Source>,
-    /// Configuration generation of the last read.
-    generation: Option<u64>,
-    next_at: Option<Instant>,
     last_success_at: Option<String>,
 }
 
@@ -56,10 +58,22 @@ impl Syncer {
             agent: agent(),
             secrets_dir: secrets_dir.to_owned(),
             sources: BTreeMap::new(),
-            generation: None,
-            next_at: None,
             last_success_at: None,
         }
+    }
+
+    /// Changes whenever a to-do changes, appears or disappears.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for (id, source) in &self.sources {
+            for task in source.tasks() {
+                (id, &task.href, &task.uid, &task.etag).hash(&mut hasher);
+                if task.etag.is_none() {
+                    format!("{task:?}").hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
     }
 
     /// All known to-dos, completed ones included, with the id of their task
@@ -71,27 +85,8 @@ impl Syncer {
             .collect()
     }
 
-    /// Whether a read is due: the configuration changed, or the interval
-    /// passed.
-    pub fn is_due(&self, generation: u64) -> bool {
-        self.generation != Some(generation) || self.next_at.is_none_or(|t| Instant::now() >= t)
-    }
-
-    /// How long the loop may sleep before the next read, at most `limit`.
-    pub fn wait(&self, limit: Duration) -> Duration {
-        self.next_at.map_or(limit, |t| {
-            t.saturating_duration_since(Instant::now()).min(limit)
-        })
-    }
-
     /// Reads all task sources of `instance` and reports the result.
-    pub fn run(
-        &mut self,
-        instance: &Instance,
-        generation: u64,
-        heartbeat: &Heartbeat,
-    ) -> SyncStatus {
-        self.generation = Some(generation);
+    pub fn run(&mut self, instance: &Instance, heartbeat: &Heartbeat) -> SyncStatus {
         self.sources
             .retain(|id, _| instance.task_sources.iter().any(|s| s.id.as_str() == id));
 
@@ -137,9 +132,6 @@ impl Syncer {
             log_change(config, source, &before);
             heartbeat.beat();
         }
-
-        let interval = Duration::from_secs(u64::from(instance.sync.interval_seconds));
-        self.next_at = Some(Instant::now() + interval);
         self.status()
     }
 
@@ -152,7 +144,11 @@ impl Syncer {
                 list_count: u32::try_from(s.lists.len()).unwrap_or(u32::MAX),
                 task_count: count(s.tasks()),
                 open_task_count: count(s.tasks().filter(|t| t.is_open())),
-                skipped_count: s.lists.values().map(|l| l.skipped).sum(),
+                skipped_count: s
+                    .lists
+                    .values()
+                    .map(|l| u32::try_from(l.skipped.len()).unwrap_or(u32::MAX))
+                    .sum(),
                 last_success_at: s.last_success_at.clone(),
                 error: s.error.clone(),
             })
@@ -257,38 +253,82 @@ fn read(
         lists
     };
 
+    let skipped = |href: &str, error: &recupero_caldav::ParseError| {
+        eprintln!(
+            "warning: task source \"{}\": skipped {}: {error}",
+            config.id,
+            object_label(href)
+        );
+    };
     let mut lists = BTreeMap::new();
     for collection in collections {
-        if let Some(list) = known.get(&collection.href)
-            && list.token.is_some()
-            && list.token == collection.change_token
-        {
-            lists.insert(
-                collection.href,
-                List {
-                    token: list.token.clone(),
-                    tasks: list.tasks.clone(),
-                    skipped: list.skipped,
-                },
-            );
+        if let Some(list) = known.get(&collection.href) {
+            if list.token.is_some() && list.token == collection.change_token {
+                lists.insert(collection.href, list.clone());
+                continue;
+            }
+            // Only what changed.
+            let mut list = list.clone();
+            let etags: BTreeMap<String, Option<String>> = list
+                .tasks
+                .iter()
+                .map(|t| (t.href.clone(), t.etag.clone()))
+                .chain(list.skipped.clone())
+                .collect();
+            let delta = client
+                .delta(
+                    &collection.href,
+                    Content::Todos,
+                    list.sync_token.as_deref(),
+                    &etags,
+                )
+                .map_err(|e| e.to_string())?;
+            let gone: Vec<&str> = delta
+                .removed
+                .iter()
+                .map(String::as_str)
+                .chain(delta.changed.iter().map(|o| o.href.as_str()))
+                .collect();
+            list.tasks.retain(|t| !gone.contains(&t.href.as_str()));
+            list.skipped.retain(|h, _| !gone.contains(&h.as_str()));
+            for object in &delta.changed {
+                match parse_task(&object.href, object.etag.as_deref(), &object.data) {
+                    Ok(Some(task)) => list.tasks.push(task),
+                    Ok(None) => {}
+                    Err(error) => {
+                        skipped(&object.href, &error);
+                        list.skipped
+                            .insert(object.href.clone(), object.etag.clone());
+                    }
+                }
+            }
+            list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
+            list.token = collection.change_token;
+            list.sync_token = delta.sync_token.or(collection.sync_token);
+            lists.insert(collection.href, list);
             continue;
         }
-        let read = client.tasks(&collection.href).map_err(|e| e.to_string())?;
-        for (href, error) in &read.skipped {
-            eprintln!(
-                "warning: task source \"{}\": skipped {}: {error}",
-                config.id,
-                object_label(href)
-            );
+        let objects = client
+            .vtodo_objects(&collection.href)
+            .map_err(|e| e.to_string())?;
+        let mut list = List {
+            token: collection.change_token,
+            sync_token: collection.sync_token,
+            tasks: Vec::new(),
+            skipped: BTreeMap::new(),
+        };
+        for object in objects {
+            match parse_task(&object.href, object.etag.as_deref(), &object.data) {
+                Ok(Some(task)) => list.tasks.push(task),
+                Ok(None) => {}
+                Err(error) => {
+                    skipped(&object.href, &error);
+                    list.skipped.insert(object.href, object.etag);
+                }
+            }
         }
-        lists.insert(
-            collection.href,
-            List {
-                token: collection.change_token,
-                skipped: u32::try_from(read.skipped.len()).unwrap_or(u32::MAX),
-                tasks: read.tasks,
-            },
-        );
+        list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
+        lists.insert(collection.href, list);
     }
     Ok(lists)
 }
@@ -297,6 +337,7 @@ fn read(
 mod tests {
     use super::*;
     use recupero_config::parse;
+    use std::time::Duration;
 
     fn instance(url: &str, username: &str, secret: &str) -> Instance {
         parse(
@@ -317,11 +358,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut syncer = Syncer::new(dir.path());
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
-        assert!(syncer.is_due(1));
-
         let status = syncer.run(
             &instance("http://127.0.0.1:9/", "alex", "missing"),
-            1,
             &heartbeat,
         );
         assert_eq!(status.task_count, 0);
@@ -334,19 +372,9 @@ mod tests {
         );
         assert!(status.error.unwrap().starts_with("task source \"todos\""));
 
-        // Not due again until the interval passed or the configuration
-        // changed.
-        assert!(!syncer.is_due(1));
-        assert!(syncer.is_due(2));
-        assert!(syncer.wait(Duration::from_secs(5)) <= Duration::from_secs(5));
-
         // Nothing listens on port 9: a connection error, also not fatal.
         std::fs::write(dir.path().join("pw"), "x\n").unwrap();
-        let status = syncer.run(
-            &instance("http://127.0.0.1:9/", "alex", "pw"),
-            2,
-            &heartbeat,
-        );
+        let status = syncer.run(&instance("http://127.0.0.1:9/", "alex", "pw"), &heartbeat);
         let error = status.sources[0].error.as_deref().unwrap();
         assert!(error.contains("connection failed"), "{error}");
     }
@@ -377,11 +405,10 @@ mod tests {
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
         syncer.run(
             &instance("http://127.0.0.1:9/", "alex", "missing"),
-            1,
             &heartbeat,
         );
         let empty = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
-        let status = syncer.run(&empty, 2, &heartbeat);
+        let status = syncer.run(&empty, &heartbeat);
         assert_eq!(status.sources.len(), 0);
         assert_eq!(status.error, None);
         assert!(status.last_success_at.is_some());
@@ -412,13 +439,13 @@ mod tests {
         let mut syncer = Syncer::new(dir.path());
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
 
-        let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
+        let status = syncer.run(&instance(&url, &user, "pw"), &heartbeat);
         assert_eq!(status.error, None, "{status:?}");
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
         assert_eq!(status.sources[0].list_count, 1);
 
         // A second read with an unchanged change token keeps the to-dos.
-        let status = syncer.run(&instance(&url, &user, "pw"), 1, &heartbeat);
+        let status = syncer.run(&instance(&url, &user, "pw"), &heartbeat);
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
     }
 }

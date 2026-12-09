@@ -31,9 +31,14 @@ pub struct Event {
     /// `X-RECUPERO-RELATED-TO`: the `UID` of the task this event is a time
     /// block of, for the blocks Recupero writes itself.
     pub recupero_task: Option<String>,
+    /// `X-RECUPERO-SLOT`: the time Recupero wrote into the block. If
+    /// `DTSTART`/`DTEND` differ from it, the block was moved by hand.
+    pub recupero_slot: Option<(Timestamp, Timestamp)>,
     /// Whether the event has an `RRULE` or `RDATE`, which means the server
     /// did not expand it and only the first occurrence is described.
     pub recurring: bool,
+    /// `ETag` of the calendar object, if the server sent one.
+    pub etag: Option<String>,
 }
 
 impl Event {

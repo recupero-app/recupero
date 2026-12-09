@@ -1,0 +1,232 @@
+//! Planning again around the blocks that are already in the calendar, so
+//! that a change moves only the blocks it affects.
+
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::state::State;
+use crate::{Busy, Plan, Settings, Split, Task, assemble, schedule};
+
+/// A block that is already in the calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Existing {
+    /// UID of the task.
+    pub uid: String,
+    pub start: Timestamp,
+    pub end: Timestamp,
+    /// Changed by hand: it stays where it is as long as its task is open.
+    pub fixed: bool,
+}
+
+/// A time a task must not be planned into, such as a block of it that was
+/// deleted by hand. Other tasks may use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Avoid {
+    /// UID of the task.
+    pub uid: String,
+    pub start: Timestamp,
+    pub end: Timestamp,
+}
+
+/// Plans `tasks` like [`plan`](crate::plan), but keeps the `existing`
+/// blocks that are still valid, so that a change moves only what it
+/// affects.
+///
+/// - Blocks that have ended are left out: they are not part of the plan.
+///   [`Task::duration`] must already be what is left after them.
+/// - A running block stays. So does a block changed by hand
+///   ([`Existing::fixed`]) and one that starts within `freeze` of `now`,
+///   unless a busy time now covers it.
+/// - Any other block stays if it still fits: its task is open and needs the
+///   time, no busy time or other block is too close, it lies in the
+///   working hours and the daily budget of its context, after the task's
+///   start and before its due date, and not in a time the task must
+///   [avoid](Avoid).
+/// - Blocks of tasks that are not in `tasks` (completed, cancelled,
+///   deleted) are dropped, unless they are running.
+/// - What a task still needs is planned into the free time, no block
+///   starting within `freeze` of `now`.
+///
+/// If keeping blocks leaves tasks in conflict that planning all movable
+/// blocks anew would not, the new plan wins: due dates matter more than
+/// stability. Blocks that end up where an existing one is count as that
+/// one ([`Block::existing`](crate::Block::existing)).
+#[must_use]
+pub fn replan(
+    tasks: &[Task],
+    busy: &[Busy],
+    existing: &[Existing],
+    avoid: &[Avoid],
+    settings: &Settings,
+    now: Timestamp,
+    freeze: SignedDuration,
+) -> Plan {
+    let input = Input {
+        tasks,
+        busy,
+        existing,
+        avoid,
+        settings,
+        now,
+        freeze,
+    };
+    let stable = attempt(&input, true);
+    let conflicts = stable.conflicts().count();
+    let mut plan = if conflicts == 0 {
+        stable
+    } else {
+        let fresh = attempt(&input, false);
+        if fresh.conflicts().count() < conflicts {
+            fresh
+        } else {
+            stable
+        }
+    };
+    adopt(&mut plan, existing);
+    plan
+}
+
+struct Input<'a> {
+    tasks: &'a [Task],
+    busy: &'a [Busy],
+    existing: &'a [Existing],
+    avoid: &'a [Avoid],
+    settings: &'a Settings,
+    now: Timestamp,
+    freeze: SignedDuration,
+}
+
+/// One plan: with `keep_movable`, valid movable blocks stay; without, only
+/// the blocks that must stay do.
+fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
+    let &Input {
+        tasks,
+        busy,
+        existing,
+        avoid,
+        settings,
+        now,
+        freeze,
+    } = input;
+    let frozen_until = now.checked_add(freeze).unwrap_or(now);
+    let mut state = State::new(settings, busy, now);
+    for a in avoid {
+        state.avoid(&a.uid, a.start, a.end);
+    }
+    let index: BTreeMap<&str, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.uid.as_str(), i))
+        .collect();
+    let mut blocks: Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> = vec![Vec::new(); tasks.len()];
+    let mut taken = vec![SignedDuration::ZERO; tasks.len()];
+    let covered = |start: Timestamp, end: Timestamp| {
+        busy.iter()
+            .any(|b| b.end > b.start && b.start < end && b.end > start)
+    };
+
+    let mut order: Vec<usize> = (0..existing.len())
+        .filter(|&i| existing[i].end > now && existing[i].end > existing[i].start)
+        .collect();
+    order.sort_by_key(|&i| (existing[i].start, i));
+
+    // First the blocks that must stay, so that the movable ones are checked
+    // against them.
+    let mut movable = Vec::new();
+    for &i in &order {
+        let e = &existing[i];
+        let task = index.get(e.uid.as_str()).copied();
+        let stays = match task {
+            None => e.start < now,
+            Some(_) if e.start < now || e.fixed => true,
+            Some(_) if e.start < frozen_until => !covered(e.start, e.end),
+            Some(_) => {
+                if keep_movable {
+                    movable.push(i);
+                }
+                false
+            }
+        };
+        if !stays {
+            continue;
+        }
+        let context = task
+            .map(|t| tasks[t].context)
+            .filter(|&c| c < settings.contexts.len());
+        state.occupy(context, &[(e.start, e.end)]);
+        if let Some(t) = task {
+            blocks[t].push((e.start, e.end, Some(i)));
+            taken[t] += e.end.duration_since(e.start);
+        }
+    }
+
+    for i in movable {
+        let e = &existing[i];
+        let t = index[e.uid.as_str()];
+        let task = &tasks[t];
+        let length = e.end.duration_since(e.start);
+        let fits = task.context < settings.contexts.len()
+            && task.earliest_start.is_none_or(|s| e.start >= s)
+            && task.due.is_none_or(|due| due <= now || e.end <= due)
+            && taken[t] + length <= task.duration
+            && (matches!(task.split, Split::Yes { .. })
+                || (length == task.duration && taken[t] == SignedDuration::ZERO))
+            && state.is_free(&task.uid, e.start, e.end)
+            && state
+                .window_date(task.context, e.start, e.end)
+                .is_some_and(|date| {
+                    state
+                        .budget_left(task.context, date)
+                        .is_none_or(|left| left >= length)
+                });
+        if fits {
+            state.occupy(Some(task.context), &[(e.start, e.end)]);
+            blocks[t].push((e.start, e.end, Some(i)));
+            taken[t] += length;
+        }
+    }
+
+    // Plan what is still missing, not before the frozen time.
+    let rest: Vec<Task> = tasks
+        .iter()
+        .zip(&taken)
+        .map(|(task, &taken)| Task {
+            duration: (task.duration - taken).max(SignedDuration::ZERO),
+            earliest_start: Some(
+                task.earliest_start
+                    .map_or(frozen_until, |s| s.max(frozen_until)),
+            ),
+            ..task.clone()
+        })
+        .collect();
+    for (t, placed) in schedule(&mut state, &rest, now).into_iter().enumerate() {
+        blocks[t].extend(placed.into_iter().map(|(s, e)| (s, e, None)));
+    }
+    for list in &mut blocks {
+        list.sort_by_key(|b| b.0);
+    }
+    assemble(tasks, &blocks, now, state.end())
+}
+
+/// Marks new blocks that sit exactly where an unused existing block of the
+/// same task is as that block.
+fn adopt(plan: &mut Plan, existing: &[Existing]) {
+    let mut used: Vec<bool> = vec![false; existing.len()];
+    for b in &plan.blocks {
+        if let Some(i) = b.existing {
+            used[i] = true;
+        }
+    }
+    for b in plan.blocks.iter_mut().filter(|b| b.existing.is_none()) {
+        if let Some(i) = (0..existing.len()).find(|&i| {
+            !used[i]
+                && existing[i].uid == b.uid
+                && existing[i].start == b.start
+                && existing[i].end == b.end
+        }) {
+            used[i] = true;
+            b.existing = Some(i);
+        }
+    }
+}

@@ -129,6 +129,63 @@ pub struct PlanStatus {
     /// `calendars`.
     pub error: Option<String>,
     pub calendars: Vec<CalendarStatus>,
+    /// Tasks with a conflict, by UID, and why.
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
+    /// Writing to the target calendar; `None` without a target calendar.
+    #[serde(default)]
+    pub writes: Option<WriteStatus>,
+}
+
+/// A task the plan cannot serve as it should. Only the task's UID is
+/// reported, not its title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Conflict {
+    /// UID of the task.
+    pub uid: String,
+    pub reason: ConflictReason,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictReason {
+    /// Planned, but it ends after its due date.
+    Late,
+    /// Not (fully) planned although its due date is within the horizon or
+    /// passed.
+    NoTime,
+    /// A block of it that was moved by hand overlaps a busy time.
+    PinnedOverlap,
+    /// A block of it was changed on the server while Recupero wrote it
+    /// (HTTP 412); it is read again and replanned.
+    WriteConflict,
+}
+
+/// What the last planning run wrote to the target calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteStatus {
+    /// Id of the target calendar in `instance.json`.
+    pub calendar: String,
+    /// Whether nothing was written (`writing.dry_run`); the counts are
+    /// then what would have been written.
+    pub dry_run: bool,
+    /// Blocks created, moved or changed, and deleted in the last run.
+    pub created: u32,
+    pub updated: u32,
+    pub deleted: u32,
+    /// Writes refused because the block had changed on the server.
+    pub conflicts: u32,
+    /// Blocks Recupero manages in the calendar, past ones included.
+    pub block_count: u32,
+    /// Of those, blocks changed by hand, which Recupero leaves alone.
+    pub fixed_count: u32,
+    /// When something was last written (RFC 3339, UTC).
+    pub last_write_at: Option<String>,
+    pub error: Option<String>,
 }
 
 /// A planned block. Only the task's UID is reported, not its title.

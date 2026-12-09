@@ -14,11 +14,12 @@ workspace = true
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "env"] }
 ctrlc = { version = "3.5.4", features = ["termination"] }
-jiff = { version = "1.1.0", default-features = false, features = ["std"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 notify = { version = "9.0.0", default-features = false }
 recupero-caldav = { path = "../recupero-caldav" }
 recupero-config = { path = "../recupero-config" }
 recupero-planner = { path = "../recupero-planner" }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [features]

@@ -16,11 +16,16 @@ impl Changes {
 }
 
 /// What a reload has to act on: only the entries that differ.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per section of the configuration"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigDiff {
     pub timezone_changed: bool,
     pub sync_changed: bool,
     pub planning_changed: bool,
+    pub writing_changed: bool,
     pub accounts: Changes,
     pub task_sources: Changes,
     pub calendars: Changes,
@@ -32,6 +37,7 @@ impl ConfigDiff {
         !self.timezone_changed
             && !self.sync_changed
             && !self.planning_changed
+            && !self.writing_changed
             && self.accounts.is_empty()
             && self.task_sources.is_empty()
             && self.calendars.is_empty()
@@ -85,6 +91,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
             timezone_changed: true,
             sync_changed: true,
             planning_changed: true,
+            writing_changed: true,
             accounts: changes(&[], &new.accounts),
             task_sources: changes(&[], &new.task_sources),
             calendars: changes(&[], &new.calendars),
@@ -94,6 +101,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
         timezone_changed: old.timezone != new.timezone,
         sync_changed: old.sync != new.sync,
         planning_changed: old.planning != new.planning,
+        writing_changed: old.writing != new.writing,
         accounts: changes(&old.accounts, &new.accounts),
         task_sources: changes(&old.task_sources, &new.task_sources),
         calendars: changes(&old.calendars, &new.calendars),

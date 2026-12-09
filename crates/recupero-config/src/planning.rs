@@ -28,6 +28,11 @@ pub struct Planning {
     #[serde(default = "default_buffer_minutes")]
     #[schemars(range(min = 0, max = 240))]
     pub buffer_minutes: u32,
+    /// Minutes ahead in which no new block starts and existing blocks stay
+    /// where they are, unless a new busy time covers them.
+    #[serde(default = "default_freeze_minutes")]
+    #[schemars(range(min = 0, max = 240))]
+    pub freeze_minutes: u32,
     /// Whether and how a task may be split into several blocks.
     #[serde(default)]
     pub split: SplitSettings,
@@ -48,6 +53,7 @@ impl Default for Planning {
             default_duration_minutes: default_duration_minutes(),
             min_block_minutes: default_min_block_minutes(),
             buffer_minutes: default_buffer_minutes(),
+            freeze_minutes: default_freeze_minutes(),
             split: SplitSettings::default(),
             contexts: Vec::new(),
             categories: Vec::new(),
@@ -69,6 +75,10 @@ fn default_min_block_minutes() -> u32 {
 
 fn default_buffer_minutes() -> u32 {
     10
+}
+
+fn default_freeze_minutes() -> u32 {
+    30
 }
 
 /// Whether and how a task may be split into several blocks.
@@ -352,6 +362,7 @@ impl Planning {
             "/planning/min_block_minutes",
         )?;
         check_range(self.buffer_minutes, 0, 240, "/planning/buffer_minutes")?;
+        check_range(self.freeze_minutes, 0, 240, "/planning/freeze_minutes")?;
         check_range(
             self.split.min_part_minutes,
             5,

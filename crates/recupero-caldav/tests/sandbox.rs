@@ -22,8 +22,10 @@ mod common;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span, Timestamp, civil};
+use std::collections::BTreeMap;
+
 use recupero_caldav::{
-    Agent, Client, DateValue, Error, Event, EventStatus, Events, TaskStatus, agent,
+    Agent, Client, Content, DateValue, Error, Event, EventStatus, Events, TaskStatus, agent,
 };
 
 /// A required environment variable; the tests cannot run without it.
@@ -112,6 +114,55 @@ fn discovers_from_the_server_root() {
     let lists = client.task_lists().unwrap();
     assert_eq!(lists.len(), 1);
     assert_eq!(lists[0].href, "/dav.php/calendars/alex/tasks/");
+}
+
+#[test]
+fn follows_changes_incrementally_and_by_etags() {
+    if !default_scenario() {
+        return;
+    }
+    let agent = agent();
+    let client = client(&agent, &url());
+    let path = "/dav.php/calendars/alex/tasks/";
+    let collection = client.collection(path).unwrap();
+    let token = collection
+        .sync_token
+        .expect("the sandbox supports sync-collection");
+    let tasks = client.tasks(path).unwrap().tasks;
+    let known: BTreeMap<String, Option<String>> = tasks
+        .iter()
+        .map(|t| (t.href.clone(), t.etag.clone()))
+        .collect();
+
+    // Nothing changed since the token: nothing to fetch.
+    let delta = client
+        .delta(path, Content::Todos, Some(&token), &known)
+        .unwrap();
+    assert!(delta.incremental);
+    assert_eq!((delta.changed.len(), delta.removed.len()), (0, 0));
+    assert!(delta.sync_token.is_some());
+
+    // A token the server does not know: the ETags are compared instead.
+    let delta = client
+        .delta(
+            path,
+            Content::Todos,
+            Some("urn:recupero:not-a-token"),
+            &known,
+        )
+        .unwrap();
+    assert!(!delta.incremental);
+    assert_eq!((delta.changed.len(), delta.removed.len()), (0, 0));
+
+    // Unknown to-dos are fetched, missing ones reported as removed.
+    let mut partial = known.clone();
+    let first = partial.keys().next().unwrap().clone();
+    partial.remove(&first);
+    partial.insert(format!("{path}gone.ics"), Some("\"x\"".to_owned()));
+    let delta = client.delta(path, Content::Todos, None, &partial).unwrap();
+    let changed: Vec<&str> = delta.changed.iter().map(|o| o.href.as_str()).collect();
+    assert_eq!(changed, [first.as_str()]);
+    assert_eq!(delta.removed, [format!("{path}gone.ics")]);
 }
 
 #[test]

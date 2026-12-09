@@ -171,6 +171,48 @@
         "state"
       ]
     },
+    "Conflict": {
+      "description": "A task the plan cannot serve as it should. Only the task's UID is\nreported, not its title.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ConflictReason"
+        },
+        "uid": {
+          "description": "UID of the task.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "reason"
+      ]
+    },
+    "ConflictReason": {
+      "oneOf": [
+        {
+          "description": "Planned, but it ends after its due date.",
+          "type": "string",
+          "const": "late"
+        },
+        {
+          "description": "Not (fully) planned although its due date is within the horizon or\npassed.",
+          "type": "string",
+          "const": "no_time"
+        },
+        {
+          "description": "A block of it that was moved by hand overlaps a busy time.",
+          "type": "string",
+          "const": "pinned_overlap"
+        },
+        {
+          "description": "A block of it was changed on the server while Recupero wrote it\n(HTTP 412); it is read again and replanned.",
+          "type": "string",
+          "const": "write_conflict"
+        }
+      ]
+    },
     "NextBlock": {
       "description": "A planned block. Only the task's UID is reported, not its title.",
       "type": "object",
@@ -210,6 +252,14 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "conflicts": {
+          "description": "Tasks with a conflict, by UID, and why.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Conflict"
+          }
         },
         "deferred_task_count": {
           "description": "Tasks not (fully) planned that have no due date within the horizon.",
@@ -254,6 +304,18 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "writes": {
+          "description": "Writing to the target calendar; `None` without a target calendar.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WriteStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "additionalProperties": false,
@@ -384,6 +446,78 @@
       "required": [
         "version",
         "started_at"
+      ]
+    },
+    "WriteStatus": {
+      "description": "What the last planning run wrote to the target calendar.",
+      "type": "object",
+      "properties": {
+        "block_count": {
+          "description": "Blocks Recupero manages in the calendar, past ones included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "calendar": {
+          "description": "Id of the target calendar in `instance.json`.",
+          "type": "string"
+        },
+        "conflicts": {
+          "description": "Writes refused because the block had changed on the server.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "created": {
+          "description": "Blocks created, moved or changed, and deleted in the last run.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "dry_run": {
+          "description": "Whether nothing was written (`writing.dry_run`); the counts are\nthen what would have been written.",
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixed_count": {
+          "description": "Of those, blocks changed by hand, which Recupero leaves alone.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last_write_at": {
+          "description": "When something was last written (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "calendar",
+        "dry_run",
+        "created",
+        "updated",
+        "deleted",
+        "conflicts",
+        "block_count",
+        "fixed_count"
       ]
     }
   }

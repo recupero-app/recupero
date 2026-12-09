@@ -98,7 +98,7 @@ fn secrets_cannot_be_inlined_or_leave_the_directory() {
 
 #[test]
 fn semantic_errors_point_at_the_value() {
-    let cases: [(&str, Change); 10] = [
+    let cases: [(&str, Change); 14] = [
         ("/timezone", |v| {
             v["timezone"] = json!("Europe/Atlantis");
         }),
@@ -124,10 +124,22 @@ fn semantic_errors_point_at_the_value() {
             v["task_sources"][0]["collection"] = json!("tasks");
         }),
         ("/sync/interval_seconds", |v| {
-            v["sync"]["interval_seconds"] = json!(29);
+            v["sync"]["interval_seconds"] = json!(9);
         }),
         ("/sync/interval_seconds", |v| {
             v["sync"]["interval_seconds"] = json!(86_401);
+        }),
+        ("/sync/quiet_interval_seconds", |v| {
+            v["sync"] = json!({"interval_seconds": 60, "quiet_interval_seconds": 30});
+        }),
+        ("/sync/debounce_seconds", |v| {
+            v["sync"]["debounce_seconds"] = json!(301);
+        }),
+        ("/planning/freeze_minutes", |v| {
+            v["planning"]["freeze_minutes"] = json!(241);
+        }),
+        ("/calendars/1/role", |v| {
+            v["calendars"][1]["role"] = json!("target");
         }),
     ];
     for (path, change) in cases {
@@ -184,7 +196,17 @@ fn task_source_without_collection_means_discovery() {
 #[test]
 fn sync_interval_has_a_default_and_is_diffed() {
     let old = parse(br#"{"schema_version": 1, "timezone": "UTC"}"#).unwrap();
-    assert_eq!(old.sync.interval_seconds, 300);
+    assert_eq!(
+        (
+            old.sync.interval_seconds,
+            old.sync.quiet_interval_seconds,
+            old.sync.debounce_seconds
+        ),
+        (30, 300, 10)
+    );
+    assert!(!old.writing.dry_run);
+    assert_eq!(old.planning.freeze_minutes, 30);
+    assert_eq!(old.target(), None);
     let new =
         parse(br#"{"schema_version": 1, "timezone": "UTC", "sync": {"interval_seconds": 60}}"#)
             .unwrap();
@@ -193,6 +215,10 @@ fn sync_interval_has_a_default_and_is_diffed() {
     assert!(!changes.is_empty());
     let same = parse(br#"{"schema_version": 1, "timezone": "UTC", "sync": {}}"#).unwrap();
     assert!(diff(Some(&old), &same).is_empty());
+    let dry = parse(br#"{"schema_version": 1, "timezone": "UTC", "writing": {"dry_run": true}}"#)
+        .unwrap();
+    let changes = diff(Some(&old), &dry);
+    assert!(changes.writing_changed && !changes.sync_changed);
 }
 
 #[test]

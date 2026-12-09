@@ -27,18 +27,26 @@ change. It runs on your own hardware, down to a small single-board computer.
 
 ## Current state
 
-The worker reads tasks and plans them into free time, but does not write
-the plan to your calendar yet. What works:
+The worker reads tasks, plans them into free time and writes the plan as
+events into your calendar. It replans when something changes. What works:
 
 - `recupero worker` loads `instance.json`, reloads it when it changes (file
   events plus periodic polling), keeps the last valid configuration and
   reports its state in `status.json`. Its only port serves `GET /healthz`.
 - It reads to-dos (`VTODO`) from CalDAV task lists: a configured list, or
-  every list the account has (discovery). It reads them every
-  `sync.interval_seconds` (default 300) and right after a configuration
-  change, fetches only lists that changed, and reports the last read, the
+  every list the account has (discovery), and reports the last read, the
   number of to-dos and any error in `status.json`.
-- After every read it plans the open to-dos into free time:
+- **Watching for changes:** every `sync.interval_seconds` (default 30) it
+  asks each task list and calendar for its change token, one small request
+  each. Of what changed it fetches only the changed objects: the server
+  lists them (`sync-collection`, RFC 6578), or else the `ETag`s are
+  compared, which finds deletions too. While it is quiet (outside the
+  working hours of every context, or after an hour without changes) it
+  checks every `sync.quiet_interval_seconds` (default 300). After a change
+  it waits until nothing more changed for `sync.debounce_seconds` (default
+  10, at most a minute) and then replans once. Its own writes do not count
+  as changes. Without changes it replans every quarter of an hour.
+- It plans the open to-dos into free time:
   - **Busy time** comes from all configured `calendars` (`REPORT
     calendar-query`, the server expands recurring events). Per calendar,
     `busy` decides: `auto` (default) honours `TRANSP`, `always` blocks every
@@ -52,13 +60,35 @@ the plan to your calendar yet. What works:
     Friday 09:00 to 17:00.
   - **Defaults** fill what a to-do leaves open: duration from a
     `planning.categories` rule or `default_duration_minutes`, less
-    `PERCENT-COMPLETE`. All-day due dates mean the end of that day.
+    `PERCENT-COMPLETE` or the time of its past blocks, whichever is more.
+    All-day due dates mean the end of that day.
   - **Order:** overdue first, then by priority, then by due date. A higher
     priority goes first only if no due date breaks because of it.
     To-dos that cannot meet their due date are planned late and counted as
     conflicts, never dropped.
+  - **Stability:** blocks already in the calendar stay where they are as
+    long as they still fit; a change moves only the blocks it affects. No
+    new block starts within `planning.freeze_minutes` (default 30), and
+    blocks starting that soon stay unless an event now covers them. If
+    keeping blocks would make a due date fail that planning anew would
+    meet, the due date wins.
   - The plan goes to `plan.json` in the data directory; `status.json` gets
-    a summary (planned, conflicts, next block by UID).
+    a summary (planned, conflicts with their reason, next block by UID).
+- **Writing to the calendar:** the calendar with `role: target` (at most
+  one) gets one event per block, titled like the to-do, with category
+  `Recupero` and the markers `X-RECUPERO-RELATED-TO` (the to-do's UID) and
+  `X-RECUPERO-SLOT` (the time written). `blocks.json` in the data directory
+  remembers every block. Recupero only ever changes or deletes its own
+  blocks, and only conditionally (`If-None-Match`/`If-Match`): a block
+  changed on the server meanwhile is read again, never overwritten.
+  - A block you **move or edit** stays as you left it.
+  - A block you **delete or cancel**: the to-do is planned again at once,
+    but not into that time.
+  - A block whose marker you remove becomes an ordinary event.
+  - **Completed or deleted to-dos** lose their future blocks; past blocks
+    stay.
+  - `writing.dry_run` plans and reports what would be written, but writes
+    nothing. `status.json` reports what was written under `plan.writes`.
 - `recupero schema instance` and `recupero schema status` print the JSON
   Schemas, which are also checked in under [`schema/`](schema/).
 - [`deploy/`](deploy/) holds an example configuration and an example Compose
@@ -115,8 +145,11 @@ clone (here next to this repository):
 ```sh
 set -a; . ../sandbox/sandbox.env; set +a
 cargo test -p recupero-caldav --features sandbox-tests --test sandbox
-cargo test -p recupero --features sandbox-tests -- sync::
+cargo test -p recupero --features sandbox-tests -- sync:: schedule::tests::writes
 ```
+
+The writing test changes the sandbox's data; reset it afterwards with
+`sh reset.sh` in the sandbox clone.
 
 To check the exact dates, start the sandbox with
 `SANDBOX_SEED_DATE=2027-01-04` and set `RECUPERO_SANDBOX_SEED_DATE` to the
