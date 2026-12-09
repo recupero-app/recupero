@@ -48,7 +48,7 @@ fn schema_version_is_checked_first() {
 
     // A newer document is reported as such, even if it has unknown fields.
     let error = error_after(|v| {
-        v["schema_version"] = json!(3);
+        v["schema_version"] = json!(4);
         v["future_field"] = json!(true);
     });
     assert_eq!(error.path.as_deref(), Some("/schema_version"));
@@ -558,4 +558,65 @@ fn rhythm_errors_point_at_the_value() {
         Some("/planning/rhythms/0/pause"),
         "{error}"
     );
+}
+
+#[test]
+fn travel_is_read_with_defaults() {
+    let instance = parse(EXAMPLE.as_bytes()).unwrap();
+    let travel = &instance.planning.travel;
+    assert!(travel.enabled);
+    assert_eq!(travel.default_minutes, 20);
+    assert!(travel.outbound && travel.return_trip);
+    assert_eq!(travel.places[0].location, "Main Street 1");
+    assert_eq!(travel.places[1].minutes, 0);
+    // `return` is spelled as in the document when written.
+    let written = serde_json::to_value(&instance).unwrap();
+    assert_eq!(written["planning"]["travel"]["return"], json!(true));
+    assert!(written["planning"]["travel"].get("return_trip").is_none());
+
+    // Off by default; when enabled, both ways and 15 minutes.
+    let old = parse(br#"{"schema_version": 2, "timezone": "UTC"}"#).unwrap();
+    assert!(!old.planning.travel.enabled);
+    let on = parse(
+        br#"{"schema_version": 3, "timezone": "UTC", "planning": {"travel": {"enabled": true}}}"#,
+    )
+    .unwrap();
+    let travel = &on.planning.travel;
+    assert_eq!(
+        (travel.default_minutes, travel.outbound, travel.return_trip),
+        (15, true, true)
+    );
+    assert_eq!(travel.places, []);
+}
+
+#[test]
+fn travel_errors_point_at_the_value() {
+    let cases: [(&str, Change); 7] = [
+        ("/planning/travel/default_minutes", |v| {
+            v["planning"]["travel"]["default_minutes"] = json!(0);
+        }),
+        ("/planning/travel/default_minutes", |v| {
+            v["planning"]["travel"]["default_minutes"] = json!(481);
+        }),
+        ("/planning/travel/places/1/location", |v| {
+            v["planning"]["travel"]["places"][1]["location"] = json!(" ");
+        }),
+        ("/planning/travel/places/1/location", |v| {
+            v["planning"]["travel"]["places"][1]["location"] = json!("main  STREET 1");
+        }),
+        ("/planning/travel/places/1/location", |v| {
+            v["planning"]["travel"]["places"][1]["location"] =
+                json!("<https://meet.example.org/x>");
+        }),
+        ("/planning/travel/places/0/minutes", |v| {
+            v["planning"]["travel"]["places"][0]["minutes"] = json!(481);
+        }),
+        ("/planning/travel/inbound", |v| {
+            v["planning"]["travel"]["inbound"] = json!(true);
+        }),
+    ];
+    for (path, change) in cases {
+        let error = error_after(change);
+        assert_eq!(error.path.as_deref(), Some(path), "{error}");
+    }
 }

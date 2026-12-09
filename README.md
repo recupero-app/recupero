@@ -80,6 +80,55 @@ events into your calendar. It replans when something changes. What works:
     breaks stay free and count neither toward the task nor toward the
     budget. Between units of the same task the rhythm's break applies
     instead of `buffer_minutes`.
+  - **Travel time** (`planning.travel`, off by default) is written as
+    blocks of its own, always busy (`TRANSP:OPAQUE`), titled "Travel: …"
+    or "Travel back: …" with where from and to in the description:
+    - It goes before (`outbound`) and after (`return`) every event at a
+      place that blocks time, and around every block of a to-do at a place
+      (an errand). Either way can be switched off.
+    - A place is text or coordinates, never a link. Links (`https://…`,
+      `www.…`, `tel:`, `sip:`, `mailto:`) are taken out of `LOCATION`:
+      `Room 4, https://…` is the place "Room 4", and a location of nothing
+      but links is an online meeting. If no text is left, the coordinates
+      of `GEO` count. Coordinates in `LOCATION` count too: two decimal
+      numbers within ±90 and ±180 (`48.1372, 11.5755`), or a `geo:` URI.
+    - All-day events, events marked free and Recupero's own blocks get
+      none.
+    - How long: `default_minutes` (default 15), or the `minutes` of the
+      first entry in `places` that matches: its `location` is part of the
+      place's text (case-insensitive), or, given as coordinates, lies
+      within 100 m of the place's coordinates. `minutes: 0` means no travel
+      there (a home office, or an online meeting written as text such as
+      "Video call"). Between two places the longer of the two counts.
+      The source of these times is replaceable, so that self-hosted
+      routing can be added later.
+    - Events the same day are chained: at the same place there is no trip
+      between them; at another place one trip from the first to the
+      second, right before the second, instead of a way back and a way
+      there.
+    - Errands at the same place in the same context (checklist items of a
+      to-do, subtasks, different to-dos) that lie back to back are one
+      visit: one way there before the first, one way back after the last,
+      none between them; the travel blocks are then titled by the place.
+      An errand goes right before or after a visit to its place if that
+      keeps its due date, even if there is free time earlier. A subtask
+      without `LOCATION` or `GEO` is where its parent is. Errands are not
+      yet chained with events at the same place.
+    - Travel counts toward the daily budget of the side its event or
+      to-do belongs to (`calendars` and `event_categories`, or the to-do's
+      context). It is no break.
+    - Events are never moved. Recupero's blocks move out of the way of
+      travel time, which is always written in full. Blocks that stay
+      (running, changed by hand or within `freeze_minutes`) stay even in
+      travel time; `status.json` then reports a `travel_overlap` conflict
+      for their to-do. An errand is planned in one block, without its
+      rhythm, and its visit with its travel must fit into one window of
+      the working hours.
+    - `X-RECUPERO-TRAVEL` (`to` or `back`) marks travel blocks;
+      `X-RECUPERO-RELATED-TO` holds the UID of the event or to-do. They
+      follow their event when it moves and go when it is deleted. A travel
+      block you edit stays as you left it while its event exists; one you
+      delete is not written again while its event stays at that time.
   - **Order:** overdue first, then by priority, then by due date. A higher
     priority goes first only if no due date breaks because of it.
     To-dos that cannot meet their due date are planned late and counted as

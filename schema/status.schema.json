@@ -210,6 +210,11 @@
           "description": "A block of it was changed on the server while Recupero wrote it\n(HTTP 412); it is read again and replanned.",
           "type": "string",
           "const": "write_conflict"
+        },
+        {
+          "description": "A block of it that stays where it is (running, changed by hand or\nabout to start) lies in the travel time to or from an event or\nanother task. The travel time is written in full anyway.",
+          "type": "string",
+          "const": "travel_overlap"
         }
       ]
     },

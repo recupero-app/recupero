@@ -27,7 +27,8 @@ use recupero_config::{content_hash, write_atomic};
 use recupero_planner::{Avoid, Existing, Plan};
 use serde::{Deserialize, Serialize};
 
-use crate::units::UnitKey;
+use crate::text::UNTITLED;
+use crate::units::{UnitKey, leg_name, leg_of};
 
 /// File name of the ledger inside the data directory.
 pub const LEDGER_FILE_NAME: &str = "blocks.json";
@@ -35,8 +36,6 @@ pub const LEDGER_FILE_NAME: &str = "blocks.json";
 pub const LEDGER_SCHEMA_VERSION: u32 = 1;
 /// Every block's `UID` starts with this.
 pub const UID_PREFIX: &str = "recupero-";
-/// Title of a block whose task has none.
-pub const UNTITLED: &str = "Untitled task";
 
 /// Everything Recupero wrote to one target calendar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +80,10 @@ pub struct LedgerBlock {
     /// hand adds the difference to its task's estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<SignedDuration>,
+    /// For a travel block, which way it goes (`to` or `back`); then `task`
+    /// may be the `UID` of an event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<String>,
 }
 
 impl LedgerBlock {
@@ -89,6 +92,7 @@ impl LedgerBlock {
         UnitKey {
             task: self.task.clone(),
             item: self.item.clone(),
+            travel: self.travel.as_deref().and_then(leg_of),
         }
     }
 
@@ -111,8 +115,22 @@ pub struct AvoidEntry {
     /// Key of the checklist item, for a block of one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// For travel, which way it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<String>,
     pub start: Timestamp,
     pub end: Timestamp,
+}
+
+impl AvoidEntry {
+    #[must_use]
+    pub fn key(&self) -> UnitKey {
+        UnitKey {
+            task: self.task.clone(),
+            item: self.item.clone(),
+            travel: self.travel.as_deref().and_then(leg_of),
+        }
+    }
 }
 
 impl Ledger {
@@ -190,6 +208,8 @@ impl Ledger {
 
     /// The blocks that have not ended, for the planner, with their index in
     /// [`Ledger::blocks`]. `uid` gives the planner's `UID` of a unit.
+    /// Travel blocks are left out: they follow their event or block (see
+    /// [`settle_travel`] and [`diff_travel`]).
     #[must_use]
     pub fn existing(
         &self,
@@ -199,7 +219,7 @@ impl Ledger {
         self.blocks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.end > now)
+            .filter(|(_, b)| b.end > now && b.travel.is_none())
             .map(|(i, b)| {
                 (
                     Existing {
@@ -218,11 +238,9 @@ impl Ledger {
     pub fn avoid(&self, uid: impl Fn(&UnitKey) -> String) -> Vec<Avoid> {
         self.avoid
             .iter()
+            .filter(|a| a.travel.is_none())
             .map(|a| Avoid {
-                uid: uid(&UnitKey {
-                    task: a.task.clone(),
-                    item: a.item.clone(),
-                }),
+                uid: uid(&a.key()),
                 start: a.start,
                 end: a.end,
             })
@@ -283,6 +301,7 @@ fn block_event<'a>(
         uid,
         task_uid: &key.task,
         item: key.item.as_deref(),
+        travel: key.travel.map(leg_name),
         summary: content.map_or(UNTITLED, |c| c.title.as_str()),
         description: content.and_then(|c| c.description.as_deref()),
         start,
@@ -385,6 +404,7 @@ pub fn reconcile(
     for (key, start, end) in avoid {
         if end > now && open.contains(&key) {
             ledger.avoid.push(AvoidEntry {
+                travel: key.travel.map(|l| leg_name(l).to_owned()),
                 task: key.task,
                 item: key.item,
                 start,
@@ -392,13 +412,9 @@ pub fn reconcile(
             });
         }
     }
-    ledger.avoid.retain(|a| {
-        a.end > now
-            && open.contains(&UnitKey {
-                task: a.task.clone(),
-                item: a.item.clone(),
-            })
-    });
+    ledger
+        .avoid
+        .retain(|a| a.end > now && open.contains(&a.key()));
 
     found.adopted = adopt(ledger, &by_href, now);
     found
@@ -425,6 +441,14 @@ fn adopt(ledger: &mut Ledger, by_href: &BTreeMap<&str, Vec<&Event>>, now: Timest
         let (Some(task), Some((start, end))) = (&event.recupero_task, event.span(&tz)) else {
             continue;
         };
+        // A travel block of a kind this build does not know is left alone.
+        let travel = match event.recupero_travel.as_deref() {
+            None => None,
+            Some(name) => match leg_of(name) {
+                Some(leg) => Some(leg_name(leg).to_owned()),
+                None => continue,
+            },
+        };
         if end <= now {
             continue;
         }
@@ -450,6 +474,7 @@ fn adopt(ledger: &mut Ledger, by_href: &BTreeMap<&str, Vec<&Event>>, now: Timest
             sequence: 0,
             hash: event.recupero_hash.clone().unwrap_or_default(),
             written: (!fixed).then(|| end.duration_since(start)),
+            travel,
         });
     }
     adopted
@@ -559,6 +584,149 @@ pub fn diff(
         }
     }
     let mut deletes: Vec<usize> = dropped.into_iter().chain(purged).collect();
+    deletes.sort_unstable();
+    deletes
+        .into_iter()
+        .map(|index| Op::Delete { index })
+        .chain(updates)
+        .chain(creates)
+        .collect()
+}
+
+/// A travel block as it should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub key: UnitKey,
+    pub start: Timestamp,
+    pub end: Timestamp,
+    /// Contexts whose daily budget it counts toward.
+    pub budget_of: Vec<usize>,
+}
+
+/// How far a travel block changed by hand may lie from the trip it stands
+/// for.
+const FIXED_REACH: SignedDuration = SignedDuration::from_hours(24);
+
+/// Takes out of `wanted` the trips the user already decided on: those in
+/// a time where the user deleted or cancelled a travel block of the same
+/// kind, and those a travel block changed by hand stands for (the nearest
+/// one of the same kind within a day). Returns those blocks' indexes in
+/// [`Ledger::blocks`] with the contexts of their trip.
+pub fn settle_travel(
+    ledger: &Ledger,
+    wanted: &mut Vec<Wanted>,
+    now: Timestamp,
+) -> Vec<(usize, Vec<usize>)> {
+    wanted.retain(|w| {
+        !ledger
+            .avoid
+            .iter()
+            .any(|a| a.key() == w.key && a.start < w.end && a.end > w.start)
+    });
+    let mut out = Vec::new();
+    for (i, b) in ledger.blocks.iter().enumerate() {
+        if b.travel.is_none() || !b.fixed || b.end <= now {
+            continue;
+        }
+        let key = b.key();
+        let nearest = wanted
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.key == key)
+            .map(|(n, w)| (w.start.duration_since(b.start).abs(), n))
+            .filter(|(distance, _)| *distance <= FIXED_REACH)
+            .min();
+        if let Some((_, n)) = nearest {
+            out.push((i, wanted.remove(n).budget_of));
+        }
+    }
+    out
+}
+
+/// The writes that turn the ledger's travel blocks into `wanted` (as left
+/// by [`settle_travel`]). `keys` holds the kinds of all trips wanted,
+/// before settling: a travel block changed by hand stays while its kind is
+/// wanted, and goes, like every other travel block, when its event or
+/// block is gone. Blocks that have started are never moved or deleted.
+#[must_use]
+pub fn diff_travel(
+    ledger: &Ledger,
+    wanted: &[Wanted],
+    keys: &BTreeSet<UnitKey>,
+    content: &BTreeMap<UnitKey, Content>,
+    now: Timestamp,
+) -> Vec<Op> {
+    let mut free: Vec<usize> = Vec::new();
+    let mut deletes = Vec::new();
+    for (i, b) in ledger.blocks.iter().enumerate() {
+        if b.travel.is_none() || b.end <= now {
+            continue;
+        }
+        if b.fixed {
+            if !keys.contains(&b.key()) && b.start >= now {
+                deletes.push(i);
+            }
+        } else {
+            free.push(i);
+        }
+    }
+
+    let mut updates = Vec::new();
+    let mut creates = Vec::new();
+    let mut rest = Vec::new();
+    // Where a block already is, it stays; its content may need writing.
+    for w in wanted {
+        let same = free.iter().position(|&i| {
+            let b = &ledger.blocks[i];
+            b.key() == w.key && (b.start, b.end) == (w.start, w.end)
+        });
+        let Some(pos) = same else {
+            rest.push(w);
+            continue;
+        };
+        let i = free.remove(pos);
+        let b = &ledger.blocks[i];
+        let event = block_event(
+            &b.uid,
+            &w.key,
+            (b.start, b.end),
+            content.get(&w.key),
+            0,
+            now,
+        );
+        if block_hash(&event.hash_input()) != b.hash {
+            updates.push(Op::Update {
+                index: i,
+                start: b.start,
+                end: b.end,
+            });
+        }
+    }
+    // Others move the nearest block of their kind that has not started.
+    for w in rest {
+        let nearest = free
+            .iter()
+            .enumerate()
+            .filter(|&(_, &i)| {
+                let b = &ledger.blocks[i];
+                b.key() == w.key && b.start >= now
+            })
+            .min_by_key(|&(_, &i)| (ledger.blocks[i].start.duration_since(w.start).abs(), i))
+            .map(|(pos, _)| pos);
+        match nearest {
+            Some(pos) => updates.push(Op::Update {
+                index: free.remove(pos),
+                start: w.start,
+                end: w.end,
+            }),
+            None => creates.push(Op::Create {
+                key: w.key.clone(),
+                start: w.start,
+                end: w.end,
+            }),
+        }
+    }
+    deletes.extend(free.into_iter().filter(|&i| ledger.blocks[i].start >= now));
     deletes.sort_unstable();
     deletes
         .into_iter()
@@ -716,6 +884,7 @@ fn create(
         sequence: 0,
         hash,
         written: Some(span.1.duration_since(span.0)),
+        travel: key.travel.map(|l| leg_name(l).to_owned()),
         uid,
     });
     Ok(())
@@ -808,6 +977,7 @@ mod tests {
             fixed: false,
             sequence: 0,
             written: Some(end.duration_since(start)),
+            travel: None,
         }
     }
 
@@ -826,9 +996,11 @@ mod tests {
             recupero_task: Some(b.task.clone()),
             recupero_hash: Some(b.hash.clone()),
             recupero_item: b.item.clone(),
+            recupero_travel: None,
             summary: Some(c.title),
             description: c.description,
             location: None,
+            geo: None,
             recurring: false,
             etag: b.etag.clone(),
         }
@@ -1139,5 +1311,140 @@ mod tests {
         let read = recupero_caldav::parse_events("/cal/x.ics", &block_ics(&event)).unwrap();
         assert!(!changed_by_hand(&read[0]));
         assert_eq!(read[0].recupero_item.as_deref(), key.item.as_deref());
+    }
+
+    fn trip_key(event: &str, leg: recupero_planner::Leg) -> UnitKey {
+        UnitKey::task(event).trip(leg)
+    }
+
+    fn travel_block(event: &str, n: u64, start: Timestamp, end: Timestamp) -> LedgerBlock {
+        let key = trip_key(event, recupero_planner::Leg::To);
+        let uid = block_uid(event, n);
+        LedgerBlock {
+            hash: block_hash(
+                &block_event(
+                    &uid,
+                    &key,
+                    (start, end),
+                    Some(&content("Travel")),
+                    0,
+                    ts(0, 0),
+                )
+                .hash_input(),
+            ),
+            travel: Some("to".into()),
+            ..block(event, n, start, end)
+        }
+    }
+
+    fn wanted(event: &str, start: Timestamp, end: Timestamp) -> Wanted {
+        Wanted {
+            key: trip_key(event, recupero_planner::Leg::To),
+            start,
+            end,
+            budget_of: vec![0],
+        }
+    }
+
+    #[test]
+    fn travel_blocks_follow_their_event() {
+        let l = ledger(vec![
+            block("task", 1, ts(9, 0), ts(10, 0)),
+            // Stays.
+            travel_block("a", 2, ts(9, 40), ts(10, 0)),
+            // Its event moved.
+            travel_block("b", 3, ts(11, 40), ts(12, 0)),
+            // Its event is gone.
+            travel_block("c", 4, ts(13, 40), ts(14, 0)),
+            // Running: never moved or deleted.
+            travel_block("d", 5, ts(7, 50), ts(8, 10)),
+        ]);
+        let want = [
+            wanted("a", ts(9, 40), ts(10, 0)),
+            wanted("b", ts(12, 40), ts(13, 0)),
+            wanted("e", ts(15, 40), ts(16, 0)),
+        ];
+        let keys: BTreeSet<UnitKey> = want.iter().map(|w| w.key.clone()).collect();
+        let c: BTreeMap<UnitKey, Content> = keys
+            .iter()
+            .map(|k| (k.clone(), content("Travel")))
+            .collect();
+        let ops = diff_travel(&l, &want, &keys, &c, ts(8, 0));
+        assert_eq!(
+            ops,
+            [
+                Op::Delete { index: 3 },
+                Op::Update {
+                    index: 2,
+                    start: ts(12, 40),
+                    end: ts(13, 0)
+                },
+                Op::Create {
+                    key: trip_key("e", recupero_planner::Leg::To),
+                    start: ts(15, 40),
+                    end: ts(16, 0)
+                },
+            ]
+        );
+        // Unit blocks are not the planner's business here, and travel
+        // blocks are not the planner's.
+        let (existing, _) = l.existing(ts(8, 0), |k| k.task.clone());
+        assert_eq!(existing.len(), 1);
+    }
+
+    #[test]
+    fn travel_changed_by_hand_or_deleted_stays_so() {
+        let mut fixed = travel_block("a", 2, ts(9, 30), ts(10, 0));
+        fixed.fixed = true;
+        let mut l = ledger(vec![fixed]);
+        l.avoid.push(AvoidEntry {
+            task: "b".into(),
+            item: None,
+            travel: Some("to".into()),
+            start: ts(11, 40),
+            end: ts(12, 0),
+        });
+        let mut want = vec![
+            wanted("a", ts(9, 40), ts(10, 0)),
+            wanted("b", ts(11, 40), ts(12, 0)),
+            wanted("c", ts(13, 40), ts(14, 0)),
+        ];
+        let keys: BTreeSet<UnitKey> = want.iter().map(|w| w.key.clone()).collect();
+        let settled = settle_travel(&l, &mut want, ts(8, 0));
+        assert_eq!(settled, [(0, vec![0])]);
+        let left: Vec<&str> = want.iter().map(|w| w.key.task.as_str()).collect();
+        assert_eq!(left, ["c"]);
+        let ops = diff_travel(&l, &want, &keys, &BTreeMap::new(), ts(8, 0));
+        assert!(matches!(ops.as_slice(), [Op::Create { .. }]), "{ops:?}");
+        // Its event gone: the block changed by hand goes too.
+        let ops = diff_travel(&l, &[], &BTreeSet::new(), &BTreeMap::new(), ts(8, 0));
+        assert_eq!(ops, [Op::Delete { index: 0 }]);
+    }
+
+    #[test]
+    fn travel_blocks_are_adopted_and_avoided_by_kind() {
+        let b = travel_block("a", 7, ts(9, 40), ts(10, 0));
+        let mut e = event_of(&b);
+        e.recupero_travel = Some("to".into());
+        e.summary = Some("Travel".into());
+        let open = BTreeSet::from([trip_key("a", recupero_planner::Leg::To)]);
+        let mut l = ledger(vec![]);
+        let found = reconcile(&mut l, &[&e], &open, &none(), ts(8, 0));
+        assert_eq!(found.adopted, 1);
+        assert_eq!(l.blocks[0].key(), trip_key("a", recupero_planner::Leg::To));
+        assert!(!l.blocks[0].fixed);
+        // Deleted by hand: that trip is not written again.
+        let found = reconcile(&mut l, &[], &open, &none(), ts(8, 0));
+        assert_eq!(found.deleted, 1);
+        assert_eq!(l.avoid[0].key(), trip_key("a", recupero_planner::Leg::To));
+        assert_eq!(l.avoid(|k| k.task.clone()), []);
+        // A kind this build does not know is left alone.
+        let mut odd = e.clone();
+        odd.recupero_travel = Some("sideways".into());
+        let mut l = ledger(vec![]);
+        assert_eq!(
+            reconcile(&mut l, &[&odd], &open, &none(), ts(8, 0)).adopted,
+            0
+        );
     }
 }

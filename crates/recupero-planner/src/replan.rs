@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::state::{State, round_up};
-use crate::{Busy, Plan, Settings, Split, Task, assemble, schedule};
+use crate::{Busy, Plan, Settings, Split, Task, Travel, assemble, schedule};
 
 /// A block that is already in the calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,15 +37,16 @@ pub struct Avoid {
 ///   [`Task::duration`] must already be what is left after them.
 /// - A running block stays. So does a block changed by hand
 ///   ([`Existing::fixed`]) and one that starts within `freeze` of `now`,
-///   unless a busy time now covers it. A frozen block that a running or
-///   fixed block now reaches into (one lengthened by hand, say) moves
-///   later, behind it, with its length, if it fits there; else its time is
-///   planned anew.
+///   unless a busy time now covers it; travel time ([`Busy::travel`]) does
+///   not move it. A frozen block that a running or fixed block now reaches
+///   into (one lengthened by hand, say) moves later, behind it, with its
+///   length, if it fits there; else its time is planned anew.
 /// - Any other block stays if it still fits: its task is open and needs the
-///   time, no busy time or other block is too close, it lies in the
-///   working hours and the daily budget of its context, after the task's
-///   start and before its due date, and not in a time the task must
-///   [avoid](Avoid).
+///   time, no busy time or other block is too close to it or its travel
+///   ([`Task::travel`], shared within a visit, see [`Travel::place`]), it
+///   lies with its travel in the working hours and the daily budget of its
+///   context, after the task's start and before its
+///   due date, and not in a time the task must [avoid](Avoid).
 /// - Blocks of tasks that are not in `tasks` (completed, cancelled,
 ///   deleted) are dropped, unless they are running.
 /// - What a task still needs is planned into the free time, no block
@@ -130,7 +131,7 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
     let mut taken = vec![SignedDuration::ZERO; tasks.len()];
     let covered = |start: Timestamp, end: Timestamp| {
         busy.iter()
-            .any(|b| b.end > b.start && b.start < end && b.end > start)
+            .any(|b| !b.travel && b.end > b.start && b.start < end && b.end > start)
     };
 
     let mut order: Vec<usize> = (0..existing.len())
@@ -168,7 +169,8 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let context = task
             .map(|t| tasks[t].context)
             .filter(|&c| c < settings.contexts.len());
-        state.occupy(&e.uid, context, &[(e.start, e.end)]);
+        let travel = task.map_or(Travel::NONE, |t| tasks[t].travel);
+        state.occupy(&e.uid, context, travel, &[(e.start, e.end)]);
         pinned.push((task, e.start, e.end));
         if let Some(t) = task {
             blocks[t].push((e.start, e.end, Some(i)));
@@ -193,7 +195,7 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
                 && room(&state, task, start, end));
         if fits {
             let context = Some(task.context).filter(|&c| c < settings.contexts.len());
-            state.occupy(&task.uid, context, &[(start, end)]);
+            state.occupy(&task.uid, context, task.travel, &[(start, end)]);
             pinned.push((Some(t), start, end));
             blocks[t].push((start, end, (!shifted).then_some(i)));
             taken[t] += length;
@@ -205,7 +207,7 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let t = index[e.uid.as_str()];
         let task = &tasks[t];
         let length = e.end.duration_since(e.start);
-        let shape = match task.rhythm {
+        let shape = match task.worked_in() {
             Some(rhythm) => length <= rhythm.max_unit(settings.min_block),
             None => {
                 matches!(task.split, Split::Yes { .. })
@@ -219,7 +221,7 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
             && shape
             && room(&state, task, e.start, e.end);
         if fits {
-            state.occupy(&task.uid, Some(task.context), &[(e.start, e.end)]);
+            state.commit(task, &[(e.start, e.end)]);
             blocks[t].push((e.start, e.end, Some(i)));
             taken[t] += length;
         }
@@ -281,7 +283,7 @@ fn push_back(
     length: SignedDuration,
     buffer: SignedDuration,
 ) -> Timestamp {
-    let gap = |other: Option<usize>| match task.rhythm {
+    let gap = |other: Option<usize>| match task.worked_in() {
         Some(rhythm) if other == Some(t) => rhythm.short_break,
         _ => buffer,
     };
@@ -299,15 +301,8 @@ fn push_back(
 }
 
 /// Whether a block of `task` at `[start, end)` is free, lies in a window of
-/// the working hours of its context and fits that day's budget.
+/// the working hours of its context and fits that day's budget, all with
+/// its travel (that of its visit, see [`Travel::place`]).
 fn room(state: &State<'_>, task: &Task, start: Timestamp, end: Timestamp) -> bool {
-    let length = end.duration_since(start);
-    state.is_free(task, start, end)
-        && state
-            .window_date(task.context, start, end)
-            .is_some_and(|date| {
-                state
-                    .budget_left(task.context, date)
-                    .is_none_or(|left| left >= length)
-            })
+    state.fits(task, start, end)
 }

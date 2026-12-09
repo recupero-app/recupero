@@ -35,14 +35,21 @@
         "split": {
           "enabled": true,
           "min_part_minutes": 30
+        },
+        "travel": {
+          "default_minutes": 15,
+          "enabled": false,
+          "outbound": true,
+          "places": [],
+          "return": true
         }
       }
     },
     "schema_version": {
-      "description": "Format version of this document: 1 or 2.",
+      "description": "Format version of this document: 1 to 3.",
       "type": "integer",
       "format": "uint32",
-      "maximum": 2,
+      "maximum": 3,
       "minimum": 1
     },
     "sync": {
@@ -413,6 +420,17 @@
             "enabled": true,
             "min_part_minutes": 30
           }
+        },
+        "travel": {
+          "description": "Travel time to and from events and tasks with a location, written\nto the target calendar as blocks of its own. Off unless enabled.",
+          "$ref": "#/$defs/TravelSettings",
+          "default": {
+            "default_minutes": 15,
+            "enabled": false,
+            "outbound": true,
+            "places": [],
+            "return": true
+          }
         }
       },
       "additionalProperties": false
@@ -574,6 +592,66 @@
         "start",
         "end"
       ]
+    },
+    "TravelPlace": {
+      "description": "Travel time to and from a particular place.",
+      "type": "object",
+      "properties": {
+        "location": {
+          "description": "Text that is part of the place, matched case-insensitively with\nwhite space collapsed, for example `Main Street 1` or `Office`; or\ncoordinates in decimal degrees (`48.1372, 11.5755`), which match\nplaces at coordinates within 100 m. Text never matches coordinates.",
+          "type": "string"
+        },
+        "minutes": {
+          "description": "Minutes to or from there. `0`: no travel time (a home office, say).",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 480,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "minutes"
+      ]
+    },
+    "TravelSettings": {
+      "description": "Travel time: blocks before and after events and tasks at a place,\nalways busy. A place is the text of `LOCATION` without links (`https://`,\n`www.`, `mailto:`, `tel:`, `sip:`), so a location of nothing but links\n(an online meeting) is none; or, if that leaves nothing, the coordinates\nof `GEO`. Text that is two decimal numbers within range (`48.1372,\n11.5755`, or a `geo:` URI) counts as coordinates. A subtask without\n`LOCATION` or `GEO` is where its parent is. Blocks at one place that lie\nback to back share their travel: there before the first, back after the\nlast.",
+      "type": "object",
+      "properties": {
+        "default_minutes": {
+          "description": "Minutes to or from a place that no entry in `places` matches.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 15,
+          "maximum": 480,
+          "minimum": 1
+        },
+        "enabled": {
+          "description": "Whether travel time is planned and written at all.",
+          "type": "boolean",
+          "default": false
+        },
+        "outbound": {
+          "description": "Travel to an event or task, right before it.",
+          "type": "boolean",
+          "default": true
+        },
+        "places": {
+          "description": "Minutes to and from particular places. The first entry that matches\nthe place of an event or task wins.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TravelPlace"
+          }
+        },
+        "return": {
+          "description": "Travel back from an event or task, right after it.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
     },
     "WeekHours": {
       "description": "Planning hours per weekday. On a missing day nothing is planned.",

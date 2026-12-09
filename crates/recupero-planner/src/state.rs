@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{Busy, GRID, Rhythm, Settings, Split, Task, horizon_end, weekday_index};
+use crate::{Busy, GRID, Rhythm, Settings, Split, Task, Travel, horizon_end, weekday_index};
 
 /// How many units of a task lie in a row right before `at`, and when the
 /// last of them ends. `own` holds the task's blocks, sorted. `None` if no
@@ -36,6 +36,41 @@ fn row_before(
     Some((in_row, last.1))
 }
 
+/// A block at a place ([`Travel::place`]).
+#[derive(Debug, Clone)]
+struct Stop {
+    place: u32,
+    context: Option<usize>,
+    start: Timestamp,
+    end: Timestamp,
+    before: SignedDuration,
+    after: SignedDuration,
+}
+
+/// Blocks at one place in one context that lie back to back: travel before
+/// the first of them and after the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Visit {
+    place: Option<u32>,
+    context: Option<usize>,
+    start: Timestamp,
+    end: Timestamp,
+    before: SignedDuration,
+    after: SignedDuration,
+}
+
+impl Visit {
+    /// The visit with its travel.
+    fn span(&self) -> (Timestamp, Timestamp) {
+        (sub(self.start, self.before), add(self.end, self.after))
+    }
+
+    fn length(&self) -> SignedDuration {
+        let (start, end) = self.span();
+        end.duration_since(start)
+    }
+}
+
 /// One working-hours window on one day, as absolute times.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -59,6 +94,10 @@ pub(crate) struct State<'a> {
     used: BTreeMap<(usize, Date), SignedDuration>,
     /// Per task UID, times that task must not be planned into.
     avoid: BTreeMap<String, Vec<(Timestamp, Timestamp)>>,
+    /// Blocks at a place ([`Travel::place`]): their travel is shared with
+    /// the blocks of the same visit, so it is not in `occupied`, `blocks`
+    /// or `used` but comes from [`State::visits`].
+    stops: Vec<Stop>,
     end: Timestamp,
 }
 
@@ -136,6 +175,7 @@ impl<'a> State<'a> {
             blocks: Vec::new(),
             used,
             avoid: BTreeMap::new(),
+            stops: Vec::new(),
             end,
         }
     }
@@ -161,22 +201,32 @@ impl<'a> State<'a> {
     /// Where `task` would go now: earliest fit in its context's free time.
     /// Returns fewer blocks than needed if it does not fit completely; a task
     /// that may not be split gets one block or none.
+    ///
+    /// A task at a place goes right before or after a visit to that place
+    /// if it can, the earliest such time that keeps its due date, so that
+    /// it shares the visit's travel; else it is placed like any other.
     pub(crate) fn place(&self, task: &Task, now: Timestamp) -> Vec<(Timestamp, Timestamp)> {
-        if let Some(rhythm) = task.rhythm {
+        if let Some(rhythm) = task.worked_in() {
             return self.place_units(task, rhythm, now);
         }
         let from = task.earliest_start.map_or(now, |s| s.max(now));
+        if let Some(block) = self.join_visit(task, from, now) {
+            return vec![block];
+        }
         let mut remaining = task.duration;
         let mut blocks = Vec::new();
         let mut spent: BTreeMap<Date, SignedDuration> = BTreeMap::new();
         let occupied = self.occupied_for(task);
+        let travel = task.travel;
 
         for slot in &self.slots[task.context] {
             if slot.end <= from {
                 continue;
             }
             for (gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
-                let start = round_up(gap_start);
+                // Travel takes the start and the end of the gap.
+                let start = round_up(add(gap_start, travel.before));
+                let gap_end = sub(gap_end, travel.after);
                 if gap_end <= start {
                     continue;
                 }
@@ -185,10 +235,11 @@ impl<'a> State<'a> {
                     continue;
                 }
                 let left = self.budget_left(task.context, slot.date).map(|b| {
-                    b - spent
-                        .get(&slot.date)
-                        .copied()
-                        .unwrap_or(SignedDuration::ZERO)
+                    b - travel.total()
+                        - spent
+                            .get(&slot.date)
+                            .copied()
+                            .unwrap_or(SignedDuration::ZERO)
                 });
                 let available = left.map_or(gap, |l| gap.min(l));
                 if !available.is_positive() {
@@ -215,7 +266,7 @@ impl<'a> State<'a> {
                     }
                 };
                 blocks.push((start, add(start, piece)));
-                *spent.entry(slot.date).or_insert(SignedDuration::ZERO) += piece;
+                *spent.entry(slot.date).or_insert(SignedDuration::ZERO) += piece + travel.total();
                 remaining -= piece;
                 if !remaining.is_positive() {
                     return blocks;
@@ -295,8 +346,38 @@ impl<'a> State<'a> {
     /// with the rhythm's break around them instead of the buffer, and the
     /// times it must avoid.
     fn occupied_for(&self, task: &Task) -> Cow<'_, [(Timestamp, Timestamp)]> {
+        self.occupied_joining(task, &[])
+    }
+
+    /// [`State::occupied_for`], with the visits in `joined` as their blocks
+    /// alone, without their travel and buffer: a block that joins them may
+    /// touch them.
+    fn occupied_joining(&self, task: &Task, joined: &[Visit]) -> Cow<'_, [(Timestamp, Timestamp)]> {
+        let base = self.occupied_without_visits(task);
+        if self.stops.is_empty() {
+            return base;
+        }
+        let mut all = base.into_owned();
+        for visit in self.visits() {
+            if joined.contains(&visit) {
+                insert(&mut all, (visit.start, visit.end));
+            } else {
+                let (start, end) = visit.span();
+                insert(
+                    &mut all,
+                    (
+                        sub(start, self.settings.buffer),
+                        add(end, self.settings.buffer),
+                    ),
+                );
+            }
+        }
+        Cow::Owned(all)
+    }
+
+    fn occupied_without_visits(&self, task: &Task) -> Cow<'_, [(Timestamp, Timestamp)]> {
         let own_break = task
-            .rhythm
+            .worked_in()
             .filter(|_| self.blocks.iter().any(|(uid, _, _)| *uid == task.uid));
         let avoid = self.avoid.get(&task.uid);
         if own_break.is_none() && avoid.is_none() {
@@ -325,19 +406,33 @@ impl<'a> State<'a> {
 
     /// Takes the blocks: they become occupied and use the budget.
     pub(crate) fn commit(&mut self, task: &Task, blocks: &[(Timestamp, Timestamp)]) {
-        self.occupy(&task.uid, Some(task.context), blocks);
+        self.occupy(&task.uid, Some(task.context), task.travel, blocks);
     }
 
-    /// Takes the blocks of the task `owner` (empty if unknown): they become
-    /// occupied and, with a context, use its budget.
+    /// Takes the blocks of the task `owner` (empty if unknown) with their
+    /// `travel`: they become occupied and, with a context, use its budget
+    /// on the day each block starts.
     pub(crate) fn occupy(
         &mut self,
         owner: &str,
         context: Option<usize>,
+        travel: Travel,
         blocks: &[(Timestamp, Timestamp)],
     ) {
         let tz = self.settings.time_zone.clone();
-        for &(start, end) in blocks {
+        for &(block_start, block_end) in blocks {
+            if let Some(place) = travel.place {
+                self.stops.push(Stop {
+                    place,
+                    context,
+                    start: block_start,
+                    end: block_end,
+                    before: travel.before.max(SignedDuration::ZERO),
+                    after: travel.after.max(SignedDuration::ZERO),
+                });
+                continue;
+            }
+            let (start, end) = travel.around(block_start, block_end);
             self.blocks.push((owner.to_owned(), start, end));
             insert(
                 &mut self.occupied,
@@ -347,7 +442,7 @@ impl<'a> State<'a> {
                 ),
             );
             if let Some(context) = context {
-                let date = tz.to_datetime(start).date();
+                let date = tz.to_datetime(block_start).date();
                 *self
                     .used
                     .entry((context, date))
@@ -356,12 +451,135 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Whether `[start, end)` is free for a block of `task`: nothing
-    /// occupied overlaps it, no time the task must avoid, and with a rhythm
-    /// its break to the task's other blocks is kept.
-    pub(crate) fn is_free(&self, task: &Task, start: Timestamp, end: Timestamp) -> bool {
-        let overlaps = |&(s, e): &(Timestamp, Timestamp)| s < end && e > start;
-        !self.occupied_for(task).iter().any(overlaps)
+    /// The visits: the blocks at a place, those of one place and context
+    /// that lie back to back (or overlap) taken together.
+    fn visits(&self) -> Vec<Visit> {
+        let mut stops: Vec<&Stop> = self.stops.iter().collect();
+        stops.sort_by_key(|s| (s.place, s.context, s.start, s.end));
+        let mut out: Vec<Visit> = Vec::new();
+        for s in stops {
+            match out.last_mut() {
+                Some(v)
+                    if v.place == Some(s.place) && v.context == s.context && s.start <= v.end =>
+                {
+                    if s.end > v.end {
+                        v.end = s.end;
+                        v.after = s.after;
+                    } else if s.end == v.end {
+                        v.after = v.after.max(s.after);
+                    }
+                }
+                _ => out.push(Visit {
+                    place: Some(s.place),
+                    context: s.context,
+                    start: s.start,
+                    end: s.end,
+                    before: s.before,
+                    after: s.after,
+                }),
+            }
+        }
+        out
+    }
+
+    /// The visit a block of `task` at `[start, end)` would be part of, the
+    /// visits it joins (those at its place that end where it starts or
+    /// start where it ends), and the time it needs free: the block and the
+    /// travel that is not already the joined visits'.
+    fn visit_with(
+        &self,
+        task: &Task,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> (Visit, Vec<Visit>, (Timestamp, Timestamp)) {
+        let travel = task.travel;
+        let mut visit = Visit {
+            place: travel.place,
+            context: Some(task.context),
+            start,
+            end,
+            before: travel.before.max(SignedDuration::ZERO),
+            after: travel.after.max(SignedDuration::ZERO),
+        };
+        let joined: Vec<Visit> = match travel.place {
+            Some(_) => self
+                .visits()
+                .into_iter()
+                .filter(|v| {
+                    v.place == travel.place
+                        && v.context == Some(task.context)
+                        && (v.end == start || v.start == end)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut needed = visit.span();
+        for v in &joined {
+            if v.end == start {
+                visit.start = v.start;
+                visit.before = v.before;
+                needed.0 = start;
+            } else {
+                visit.end = v.end;
+                visit.after = v.after;
+                needed.1 = end;
+            }
+        }
+        (visit, joined, needed)
+    }
+
+    /// Whether a block of `task` at `[start, end)` fits: nothing occupied
+    /// overlaps it or the travel it needs (none between it and a visit it
+    /// joins), no time the task must avoid, with a rhythm its break to the
+    /// task's other blocks is kept; and with its visit's travel it lies in
+    /// one window of the working hours of its context and fits that day's
+    /// budget.
+    pub(crate) fn fits(&self, task: &Task, start: Timestamp, end: Timestamp) -> bool {
+        let (visit, joined, (from, to)) = self.visit_with(task, start, end);
+        let overlaps = |&(s, e): &(Timestamp, Timestamp)| s < to && e > from;
+        if self.occupied_joining(task, &joined).iter().any(overlaps) {
+            return false;
+        }
+        let (span_start, span_end) = visit.span();
+        let extra = visit.length()
+            - joined
+                .iter()
+                .fold(SignedDuration::ZERO, |sum, v| sum + v.length());
+        self.window_date(task.context, span_start, span_end)
+            .is_some_and(|date| {
+                self.budget_left(task.context, date)
+                    .is_none_or(|left| left >= extra)
+            })
+    }
+
+    /// The earliest block for all of `task` that joins a visit to its
+    /// place: right after one or right before one, not before `from`
+    /// (travel included), within its due date unless that has passed.
+    fn join_visit(
+        &self,
+        task: &Task,
+        from: Timestamp,
+        now: Timestamp,
+    ) -> Option<(Timestamp, Timestamp)> {
+        let place = task.travel.place?;
+        let length = task.duration;
+        if !length.is_positive() {
+            return None;
+        }
+        let mut candidates: Vec<(Timestamp, Timestamp)> = self
+            .visits()
+            .iter()
+            .filter(|v| v.place == Some(place) && v.context == Some(task.context))
+            .flat_map(|v| [(v.end, add(v.end, length)), (sub(v.start, length), v.start)])
+            .collect();
+        candidates.sort_unstable();
+        candidates.into_iter().find(|&(start, end)| {
+            let (_, _, (needed, _)) = self.visit_with(task, start, end);
+            start == round_up(start)
+                && needed >= from
+                && task.due.is_none_or(|due| due <= now || end <= due)
+                && self.fits(task, start, end)
+        })
     }
 
     /// The local day of the working-hours window of `context` that holds
@@ -386,7 +604,14 @@ impl<'a> State<'a> {
             .get(&(context, date))
             .copied()
             .unwrap_or(SignedDuration::ZERO);
-        Some(budget - used)
+        // Visits count with their travel, on the day they start.
+        let tz = &self.settings.time_zone;
+        let visits = self
+            .visits()
+            .iter()
+            .filter(|v| v.context == Some(context) && tz.to_datetime(v.start).date() == date)
+            .fold(SignedDuration::ZERO, |sum, v| sum + v.length());
+        Some(budget - used - visits)
     }
 }
 

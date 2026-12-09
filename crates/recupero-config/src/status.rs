@@ -162,6 +162,10 @@ pub enum ConflictReason {
     /// A block of it was changed on the server while Recupero wrote it
     /// (HTTP 412); it is read again and replanned.
     WriteConflict,
+    /// A block of it that stays where it is (running, changed by hand or
+    /// about to start) lies in the travel time to or from an event or
+    /// another task. The travel time is written in full anyway.
+    TravelOverlap,
 }
 
 /// What the last planning run wrote to the target calendar.

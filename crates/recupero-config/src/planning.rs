@@ -49,6 +49,10 @@ pub struct Planning {
     /// rhythm.
     #[serde(default)]
     pub rhythms: Vec<Rhythm>,
+    /// Travel time to and from events and tasks with a location, written
+    /// to the target calendar as blocks of its own. Off unless enabled.
+    #[serde(default)]
+    pub travel: TravelSettings,
 }
 
 impl Default for Planning {
@@ -63,8 +67,132 @@ impl Default for Planning {
             contexts: Vec::new(),
             categories: Vec::new(),
             rhythms: Vec::new(),
+            travel: TravelSettings::default(),
         }
     }
+}
+
+/// Travel time: blocks before and after events and tasks at a place,
+/// always busy. A place is the text of `LOCATION` without links (`https://`,
+/// `www.`, `mailto:`, `tel:`, `sip:`), so a location of nothing but links
+/// (an online meeting) is none; or, if that leaves nothing, the coordinates
+/// of `GEO`. Text that is two decimal numbers within range (`48.1372,
+/// 11.5755`, or a `geo:` URI) counts as coordinates. A subtask without
+/// `LOCATION` or `GEO` is where its parent is. Blocks at one place that lie
+/// back to back share their travel: there before the first, back after the
+/// last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TravelSettings {
+    /// Whether travel time is planned and written at all.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Minutes to or from a place that no entry in `places` matches.
+    #[serde(default = "default_travel_minutes")]
+    #[schemars(range(min = 1, max = 480))]
+    pub default_minutes: u32,
+    /// Travel to an event or task, right before it.
+    #[serde(default = "default_true")]
+    pub outbound: bool,
+    /// Travel back from an event or task, right after it.
+    #[serde(default = "default_true", rename = "return")]
+    pub return_trip: bool,
+    /// Minutes to and from particular places. The first entry that matches
+    /// the place of an event or task wins.
+    #[serde(default)]
+    pub places: Vec<TravelPlace>,
+}
+
+impl Default for TravelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            default_minutes: default_travel_minutes(),
+            outbound: true,
+            return_trip: true,
+            places: Vec::new(),
+        }
+    }
+}
+
+impl TravelSettings {
+    fn validate(&self) -> Result<(), ConfigError> {
+        check_range(
+            self.default_minutes,
+            1,
+            480,
+            "/planning/travel/default_minutes",
+        )?;
+        let mut seen = HashSet::new();
+        for (i, place) in self.places.iter().enumerate() {
+            let at = format!("/planning/travel/places/{i}");
+            let location = place
+                .location
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if location.is_empty() {
+                return Err(ConfigError::at(
+                    format!("{at}/location"),
+                    "must not be empty",
+                ));
+            }
+            // A place is never a link: such an entry would match nothing.
+            if location.split_whitespace().all(is_link) {
+                return Err(ConfigError::at(
+                    format!("{at}/location"),
+                    "must be a place, not a link",
+                ));
+            }
+            if !seen.insert(location) {
+                return Err(ConfigError::at(
+                    format!("{at}/location"),
+                    format!("duplicate location \"{}\"", place.location.trim()),
+                ));
+            }
+            check_range(place.minutes, 0, 480, format!("{at}/minutes"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether a (lower-case) word is a link, as the planner takes links out
+/// of locations.
+fn is_link(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| {
+        matches!(
+            c,
+            '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';'
+        )
+    });
+    word.contains("://")
+        || word.starts_with("www.")
+        || ["mailto:", "tel:", "sip:", "sips:"]
+            .iter()
+            .any(|scheme| word.starts_with(scheme))
+}
+
+fn default_travel_minutes() -> u32 {
+    15
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Travel time to and from a particular place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TravelPlace {
+    /// Text that is part of the place, matched case-insensitively with
+    /// white space collapsed, for example `Main Street 1` or `Office`; or
+    /// coordinates in decimal degrees (`48.1372, 11.5755`), which match
+    /// places at coordinates within 100 m. Text never matches coordinates.
+    pub location: String,
+    /// Minutes to or from there. `0`: no travel time (a home office, say).
+    #[schemars(range(min = 0, max = 480))]
+    pub minutes: u32,
 }
 
 fn default_horizon_days() -> u16 {
@@ -475,7 +603,7 @@ impl Planning {
             }
             check_rhythm(rule.rhythm.as_ref(), format!("{at}/rhythm"))?;
         }
-        Ok(())
+        self.travel.validate()
     }
 
     /// Checks the rhythms and returns their ids.

@@ -6,8 +6,8 @@ use jiff::civil::{date, time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use recupero_planner::{
-    Avoid, Busy, Context, Day, Existing, Outcome, Plan, Rhythm, Settings, Split, Task, Window,
-    replan,
+    Avoid, Busy, Context, Day, Existing, Outcome, Plan, Rhythm, Settings, Split, Task, Travel,
+    Window, replan,
 };
 
 fn tz() -> TimeZone {
@@ -59,6 +59,7 @@ fn task(uid: &str, minutes: i64) -> Task {
         priority: None,
         split: Split::Yes { min_part: mins(30) },
         rhythm: None,
+        travel: Travel::NONE,
     }
 }
 
@@ -67,6 +68,7 @@ fn busy(start: Timestamp, end: Timestamp) -> Busy {
         start,
         end,
         budget_of: vec![],
+        travel: false,
     }
 }
 
