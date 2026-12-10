@@ -1,0 +1,155 @@
+//! `recupero-ui`: the configuration UI of Recupero.
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use recupero_ui::Options;
+
+#[derive(Parser)]
+#[command(name = "recupero-ui", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Serve the configuration UI
+    Serve(ServeArgs),
+    /// Ask a running UI whether it is healthy; for container health checks
+    Healthcheck(AddrArgs),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AuthMode {
+    /// Token and TOTP code
+    Totp,
+    /// No login: only behind something that already checks who may enter
+    None,
+}
+
+#[derive(Args)]
+struct AddrArgs {
+    /// Address to serve the UI on
+    #[arg(long, env = "RECUPERO_UI_ADDR", default_value = "127.0.0.1:8082")]
+    addr: SocketAddr,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    addr: AddrArgs,
+    /// Directory that contains instance.json and its backups (writable)
+    #[arg(long, env = "RECUPERO_CONFIG_DIR", default_value = "/config")]
+    config_dir: PathBuf,
+    /// Directory for the UI's own state, such as a generated login
+    #[arg(long, env = "RECUPERO_UI_STATE_DIR", default_value = "/state")]
+    state_dir: PathBuf,
+    /// Directory with the pages, scripts and styles
+    #[arg(long, env = "RECUPERO_UI_SITE_DIR", default_value = "/site")]
+    site_dir: PathBuf,
+    /// The worker's internal API
+    #[arg(
+        long,
+        env = "RECUPERO_WORKER_URL",
+        default_value = "http://127.0.0.1:8081"
+    )]
+    worker_url: String,
+    /// How to log in; `none` only behind something that checks access
+    #[arg(long, env = "RECUPERO_UI_AUTH", value_enum, default_value = "totp")]
+    auth: AuthMode,
+    /// File with the login token; without it one is generated
+    #[arg(long, env = "RECUPERO_UI_TOKEN_FILE")]
+    token_file: Option<PathBuf>,
+    /// File with the base32 TOTP secret; without it one is generated
+    #[arg(long, env = "RECUPERO_UI_TOTP_FILE")]
+    totp_file: Option<PathBuf>,
+    /// Mark the session cookie `Secure` (when served over HTTPS)
+    #[arg(long, env = "RECUPERO_UI_SECURE_COOKIE")]
+    secure_cookie: bool,
+}
+
+fn serve(args: ServeArgs) -> Result<(), String> {
+    let options = Options {
+        addr: args.addr.addr,
+        config_dir: args.config_dir,
+        state_dir: args.state_dir,
+        site_dir: args.site_dir,
+        worker_url: args.worker_url,
+        login: (args.auth == AuthMode::Totp).then_some((args.token_file, args.totp_file)),
+        secure_cookie: args.secure_cookie,
+    };
+    eprintln!(
+        "recupero-ui {} starting (config: {}, worker: {})",
+        env!("CARGO_PKG_VERSION"),
+        options.config_dir.display(),
+        options.worker_url
+    );
+    if options.login.is_none() {
+        eprintln!("warning: the UI is served without login (--auth none)");
+    }
+    let app = recupero_ui::build(&options)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))?;
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(options.addr)
+            .await
+            .map_err(|e| format!("cannot listen on {}: {e}", options.addr))?;
+        eprintln!(
+            "configuration UI listening on http://{}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
+        recupero_ui::serve(listener, app)
+            .await
+            .map_err(|e| e.to_string())
+    })?;
+    eprintln!("recupero-ui stopping");
+    Ok(())
+}
+
+fn healthcheck(mut addr: SocketAddr) -> Result<(), String> {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => addr.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => addr.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
+    let timeout = Duration::from_secs(2);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    stream
+        .take(4096)
+        .read_to_string(&mut response)
+        .map_err(|e| e.to_string())?;
+    let status = response.lines().next().unwrap_or_default();
+    if status.starts_with("HTTP/1.1 200 ") {
+        Ok(())
+    } else {
+        Err(format!("unexpected response: {status}"))
+    }
+}
+
+fn main() -> ExitCode {
+    let result = match Cli::parse().command {
+        Command::Serve(args) => serve(args),
+        Command::Healthcheck(args) => healthcheck(args.addr).map_err(|e| format!("unhealthy: {e}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

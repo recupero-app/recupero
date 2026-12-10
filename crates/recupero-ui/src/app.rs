@@ -1,0 +1,426 @@
+//! The HTTP side: the JSON API under `/api`, the site, `/healthz`, and the
+//! security headers on every answer.
+//!
+//! Every request that changes something must come from the UI's own
+//! origin (`Origin`, `Sec-Fetch-Site`) and carry the session's CSRF token
+//! in `X-CSRF-Token`; the session cookie is `SameSite=Strict`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::auth::{self, Auth, LoginError, Mode};
+use crate::site::Site;
+use crate::store::{SaveError, Store};
+use crate::worker::Worker;
+
+/// Largest request body: a configuration with room to spare.
+const MAX_BODY: usize = 1024 * 1024;
+
+/// Largest body of a small request (login, restore): a few fields.
+const MAX_SMALL_BODY: usize = 4 * 1024;
+
+/// The Content Security Policy of every answer: everything from the UI
+/// itself, nothing inline, no frames. `data:` images are Pico CSS's icons.
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+pub struct App {
+    pub auth: Auth,
+    pub store: Store,
+    pub worker: Worker,
+    pub site: Site,
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let protected = Router::new()
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/validate", post(validate))
+        .route("/api/backups", get(list_backups))
+        .route("/api/backups/{name}", get(get_backup).delete(delete_backup))
+        .route(
+            "/api/backups/{name}/restore",
+            post(restore_backup).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
+        .route("/api/status", get(worker_status))
+        .route("/api/plan", get(worker_plan))
+        .route("/api/caldav-test", post(caldav_test))
+        .route("/api/preview", post(preview))
+        .route("/api/preview/{id}", delete(discard_preview))
+        .route_layer(middleware::from_fn_with_state(Arc::clone(&app), guard));
+    Router::new()
+        .route("/healthz", get(|| async { "ok\n" }))
+        .route("/api/session", get(session))
+        .route(
+            "/api/login",
+            post(login).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
+        .route("/api/logout", post(logout))
+        .merge(protected)
+        .fallback(site)
+        .layer(middleware::from_fn(security_headers))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(app)
+}
+
+fn fail(status: StatusCode, message: &str) -> Response {
+    (status, axum::Json(json!({ "error": message }))).into_response()
+}
+
+/// A JSON request body as axum reads it: within the route's body limit
+/// (checked before anything is parsed), with a JSON content type, into a
+/// type that refuses fields it does not know.
+type JsonBody<T> = Result<Json<T>, JsonRejection>;
+
+fn rejected(rejection: &JsonRejection) -> Response {
+    fail(
+        rejection.status(),
+        &format!("invalid request: {}", rejection.body_text()),
+    )
+}
+
+fn ok_json(value: &impl serde::Serialize) -> Response {
+    axum::Json(value).into_response()
+}
+
+fn session_id(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(auth::COOKIE)?.strip_prefix('='))
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether the request comes from a page of the UI itself.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(site) = header("sec-fetch-site")
+        && site != "same-origin"
+        && site != "none"
+    {
+        return false;
+    }
+    match (header("origin"), header("host")) {
+        (Some(origin), Some(host)) => origin
+            .split_once("://")
+            .is_some_and(|(scheme, rest)| matches!(scheme, "http" | "https") && rest == host),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+/// Lets a request to the protected API through only with a session, and a
+/// changing one only with the session's CSRF token from the UI's origin.
+async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let session = session_id(headers);
+    if app.auth.csrf(session).is_none() {
+        return fail(StatusCode::UNAUTHORIZED, "login required");
+    }
+    if request.method() != Method::GET {
+        let token = headers.get("x-csrf-token").and_then(|v| v.to_str().ok());
+        if !same_origin(headers) || !app.auth.csrf_ok(session, token) {
+            return fail(StatusCode::FORBIDDEN, "missing or wrong CSRF token");
+        }
+    }
+    next.run(request).await
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("content-security-policy", CSP),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("x-frame-options", "DENY"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=()",
+        ),
+        ("cache-control", if api { "no-store" } else { "no-cache" }),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+async fn site(State(app): State<Arc<App>>, method: Method, uri: axum::http::Uri) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return fail(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    match app.site.get(uri.path()) {
+        Some(file) => (
+            [(header::CONTENT_TYPE, file.content_type)],
+            Body::from(file.bytes.clone()),
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+    }
+}
+
+async fn session(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let csrf = app.auth.csrf(session_id(&headers));
+    ok_json(&json!({
+        "auth": match app.auth.mode { Mode::Totp(_) => "totp", Mode::Open => "none" },
+        "authenticated": csrf.is_some(),
+        "csrf": csrf,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginRequest {
+    token: String,
+    code: String,
+}
+
+async fn login(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: JsonBody<LoginRequest>,
+) -> Response {
+    if !same_origin(&headers) {
+        return fail(StatusCode::FORBIDDEN, "cross-origin login refused");
+    }
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return rejected(&e),
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "token and code expected"),
+    };
+    match app
+        .auth
+        .login(&request.token, &request.code, auth::current_step())
+    {
+        Ok(id) => {
+            let csrf = app.auth.csrf(Some(&id));
+            let mut response = ok_json(&json!({ "csrf": csrf }));
+            if !id.is_empty()
+                && let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie(&id))
+            {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            eprintln!("login");
+            response
+        }
+        Err(LoginError::Wrong) => {
+            eprintln!("warning: failed login");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fail(StatusCode::UNAUTHORIZED, "wrong token or code")
+        }
+        Err(LoginError::Locked) => fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed logins; try again in a minute",
+        ),
+    }
+}
+
+async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !same_origin(&headers) {
+        return fail(StatusCode::FORBIDDEN, "cross-origin logout refused");
+    }
+    app.auth.logout(session_id(&headers));
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie("")) {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+async fn get_config(State(app): State<Arc<App>>) -> Response {
+    match app.store.current() {
+        Ok(current) => ok_json(&json!({
+            "schema_version": recupero_config::SCHEMA_VERSION,
+            "exists": current.exists,
+            "hash": current.hash,
+            "text": current.text,
+            "instance": current.instance,
+            "error": current.error,
+        })),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveRequest {
+    /// The configuration as a document (from the forms) …
+    #[serde(default)]
+    instance: Option<serde_json::Value>,
+    /// … or as text (from the JSON page), kept as written.
+    #[serde(default)]
+    text: Option<String>,
+    /// Hash of the file the edit started from; `None`: there was none.
+    #[serde(default)]
+    base_hash: Option<String>,
+    /// Overwrite even if the file changed meanwhile.
+    #[serde(default)]
+    force: bool,
+}
+
+fn document(instance: &serde_json::Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec_pretty(instance).expect("a JSON value serialises");
+    bytes.push(b'\n');
+    bytes
+}
+
+fn save(app: &App, bytes: &[u8], base_hash: Option<&str>, force: bool) -> Response {
+    match app.store.save(bytes, base_hash, force) {
+        Ok(hash) => ok_json(&json!({ "hash": hash })),
+        Err(SaveError::Invalid(problem)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(json!({ "error": problem.message, "path": problem.path })),
+        )
+            .into_response(),
+        Err(SaveError::Changed(current)) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({
+                "error": "instance.json was changed meanwhile",
+                "current": current,
+            })),
+        )
+            .into_response(),
+        Err(SaveError::Io(e)) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn put_config(State(app): State<Arc<App>>, body: JsonBody<SaveRequest>) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
+    };
+    let bytes = match (&request.instance, request.text) {
+        (Some(instance), None) => document(instance),
+        (None, Some(text)) => text.into_bytes(),
+        _ => return fail(StatusCode::BAD_REQUEST, "give either instance or text"),
+    };
+    save(&app, &bytes, request.base_hash.as_deref(), request.force)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValidateRequest {
+    instance: serde_json::Value,
+}
+
+async fn validate(body: JsonBody<ValidateRequest>) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
+    };
+    match recupero_config::parse(&document(&request.instance)) {
+        Ok(_) => ok_json(&json!({ "ok": true })),
+        Err(e) => ok_json(&json!({ "ok": false, "error": e.message, "path": e.path })),
+    }
+}
+
+async fn list_backups(State(app): State<Arc<App>>) -> Response {
+    match app.store.backups() {
+        Ok(list) => ok_json(&list),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn get_backup(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
+    match app.store.read_backup(&name) {
+        Ok(Some(text)) => ok_json(&json!({ "name": name, "text": text })),
+        Ok(None) => fail(StatusCode::NOT_FOUND, "no such backup"),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn delete_backup(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
+    match app.store.delete_backup(&name) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => fail(StatusCode::NOT_FOUND, "no such backup"),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreRequest {
+    #[serde(default)]
+    base_hash: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn restore_backup(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    body: JsonBody<RestoreRequest>,
+) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
+    };
+    match app.store.read_backup(&name) {
+        Ok(Some(text)) => save(
+            &app,
+            text.as_bytes(),
+            request.base_hash.as_deref(),
+            request.force,
+        ),
+        Ok(None) => fail(StatusCode::NOT_FOUND, "no such backup"),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// Passes a request on to the worker and its answer back.
+async fn forward(
+    app: Arc<App>,
+    method: &'static str,
+    path: String,
+    body: Option<Bytes>,
+) -> Response {
+    let result =
+        tokio::task::spawn_blocking(move || app.worker.call(method, &path, body.as_deref())).await;
+    match result {
+        Ok(Ok((status, body))) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Ok(Err(e)) => fail(StatusCode::BAD_GATEWAY, &e),
+        Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"),
+    }
+}
+
+async fn worker_status(State(app): State<Arc<App>>) -> Response {
+    forward(app, "GET", "/status".into(), None).await
+}
+
+async fn worker_plan(State(app): State<Arc<App>>) -> Response {
+    forward(app, "GET", "/plan".into(), None).await
+}
+
+async fn caldav_test(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    forward(app, "POST", "/caldav-test".into(), Some(body)).await
+}
+
+async fn preview(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    forward(app, "POST", "/preview".into(), Some(body)).await
+}
+
+async fn discard_preview(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric()) || id.is_empty() || id.len() > 64 {
+        return fail(StatusCode::NOT_FOUND, "no such preview calendar");
+    }
+    forward(app, "DELETE", format!("/preview/{id}"), None).await
+}

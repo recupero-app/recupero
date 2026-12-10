@@ -1,0 +1,64 @@
+//! Recupero's configuration UI: serves the pages (Markdown with forms,
+//! rendered in the browser by markdown-pages.js) and a JSON API that edits
+//! `instance.json` and passes status, plan, connection tests and previews
+//! on from the worker's internal API.
+
+// The library exists for the binary and its tests, not as a public API.
+#![allow(clippy::must_use_candidate, clippy::missing_panics_doc)]
+
+pub mod app;
+pub mod auth;
+pub mod site;
+pub mod store;
+pub mod worker;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio::net::TcpListener;
+
+/// Everything the UI needs to start.
+pub struct Options {
+    pub addr: SocketAddr,
+    pub config_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub site_dir: PathBuf,
+    pub worker_url: String,
+    /// `None`: no login at all.
+    pub login: Option<(Option<PathBuf>, Option<PathBuf>)>,
+    pub secure_cookie: bool,
+}
+
+/// Builds the app from `options`.
+pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
+    let mode = match &options.login {
+        Some((token, totp)) => auth::Mode::Totp(auth::Login::setup(
+            token.as_deref(),
+            totp.as_deref(),
+            &options.state_dir,
+        )?),
+        None => auth::Mode::Open,
+    };
+    let site = site::Site::load(&options.site_dir).map_err(|e| {
+        format!(
+            "cannot read the site in {}: {e}",
+            options.site_dir.display()
+        )
+    })?;
+    Ok(Arc::new(app::App {
+        auth: auth::Auth::new(mode, options.secure_cookie),
+        store: store::Store::new(&options.config_dir),
+        worker: worker::Worker::new(&options.worker_url)?,
+        site,
+    }))
+}
+
+/// Serves `app` on `listener` until the process is told to stop.
+pub async fn serve(listener: TcpListener, app: Arc<app::App>) -> std::io::Result<()> {
+    axum::serve(listener, app::router(app))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+}

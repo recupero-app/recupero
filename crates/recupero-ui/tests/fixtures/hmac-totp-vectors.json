@@ -1,0 +1,24 @@
+{
+  "comment": "Published test vectors: RFC 2202 (HMAC-SHA1) and RFC 6238 appendix B (TOTP, SHA-1, last six digits). Read by the unit tests in src/auth.rs.",
+  "rfc2202": [
+    {
+      "key_hex": "4a656665",
+      "data": "what do ya want for nothing?",
+      "mac": "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+    },
+    {
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "data": "Test Using Larger Than Block-Size Key - Hash Key First",
+      "mac": "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+    }
+  ],
+  "rfc6238": {
+    "secret": "12345678901234567890",
+    "codes": [
+      { "time": 59, "code": 287082 },
+      { "time": 1111111109, "code": 81804 },
+      { "time": 1234567890, "code": 5924 },
+      { "time": 20000000000, "code": 353130 }
+    ]
+  }
+}
