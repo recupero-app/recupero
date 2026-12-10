@@ -86,6 +86,20 @@ jobs:
           docker exec ui-smoke /recupero-ui healthcheck
           docker rm -f ui-smoke
 
+      # The page layout in Chromium and Firefox, with the Playwright version
+      # of ui/package-lock.json (installed by "Test UI scripts").
+      - name: Check UI layout in browsers
+        working-directory: ui
+        run: |
+          npx playwright install --with-deps chromium firefox
+          docker run -d --name ui-layout -p 127.0.0.1:8082:8082 -e RECUPERO_UI_AUTH=none recupero-ui:ci
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            docker exec ui-layout /recupero-ui healthcheck && break
+            sleep 1
+          done
+          RC_UI_URL=http://127.0.0.1:8082/ npm run test:layout
+          docker rm -f ui-layout
+
   # Integration tests against the sandbox (mock CalDAV server with test
   # data, github.com/recupero-app/sandbox). The action is pinned by SHA, so
   # Dependabot keeps it current.

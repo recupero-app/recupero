@@ -13,14 +13,21 @@
 
 .rc-layout { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; }
 #sidebar { padding: 1.25rem 1rem; border-right: 1px solid var(--pico-muted-border-color); }
+/* Pico lays out every nav as a horizontal bar (nav, nav ul: flex; nav li:
+   inline-block, with negative margins on the first and last list). The
+   page menu in the sidebar is a vertical list instead. */
+#sidebar nav, #sidebar nav ul { display: block; }
 #sidebar ul { list-style: none; padding: 0; margin: 0; }
-#sidebar li { list-style: none; margin: 0; padding: 0.15rem 0; }
+#sidebar li { display: block; list-style: none; margin: 0; padding: 0.15rem 0; }
+#sidebar nav li a { display: block; margin: 0; padding: 0.2rem 0; overflow-wrap: anywhere; }
 #sidebar a[aria-current] { font-weight: 600; }
 .rc-brand { font-size: 1.3rem; font-weight: 700; text-decoration: none; display: block; margin-bottom: 1rem; }
 .rc-content { padding: 1.25rem 2rem; max-width: 70rem; }
 @media (max-width: 48rem) {
-	.rc-layout { grid-template-columns: 1fr; }
+	.rc-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
 	#sidebar { border-right: none; border-bottom: 1px solid var(--pico-muted-border-color); }
+	/* Above the content, the menu wraps into rows instead of a long list. */
+	#sidebar nav ul { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
 	.rc-content { padding: 1rem; }
 }
 
