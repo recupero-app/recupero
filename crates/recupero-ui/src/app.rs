@@ -16,6 +16,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::auth::{self, Auth, LoginError, Mode};
@@ -25,6 +26,9 @@ use crate::worker::Worker;
 
 /// Largest request body: a configuration with room to spare.
 const MAX_BODY: usize = 1024 * 1024;
+
+/// Largest body of a small request (login, restore): a few fields.
+const MAX_SMALL_BODY: usize = 4 * 1024;
 
 /// The Content Security Policy of every answer: everything from the UI
 /// itself, nothing inline, no frames. `data:` images are Pico CSS's icons.
@@ -64,6 +68,16 @@ pub fn router(app: Arc<App>) -> Router {
 
 fn fail(status: StatusCode, message: &str) -> Response {
     (status, axum::Json(json!({ "error": message }))).into_response()
+}
+
+/// Reads a JSON request body: at most `max` bytes, checked before it is
+/// parsed, into a type that refuses fields it does not know.
+fn json_body<T: DeserializeOwned>(body: &[u8], max: usize) -> Result<T, Response> {
+    if body.len() > max {
+        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "request too large"));
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| fail(StatusCode::BAD_REQUEST, &format!("invalid request: {e}")))
 }
 
 fn ok_json(value: &impl serde::Serialize) -> Response {
@@ -161,6 +175,7 @@ async fn session(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LoginRequest {
     token: String,
     code: String,
@@ -170,7 +185,7 @@ async fn login(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> 
     if !same_origin(&headers) {
         return fail(StatusCode::FORBIDDEN, "cross-origin login refused");
     }
-    let Ok(request) = serde_json::from_slice::<LoginRequest>(&body) else {
+    let Ok(request) = json_body::<LoginRequest>(&body, MAX_SMALL_BODY) else {
         return fail(StatusCode::BAD_REQUEST, "token and code expected");
     };
     match app
@@ -270,9 +285,9 @@ fn save(app: &App, bytes: &[u8], base_hash: Option<&str>, force: bool) -> Respon
 }
 
 async fn put_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let request: SaveRequest = match serde_json::from_slice(&body) {
+    let request: SaveRequest = match json_body(&body, MAX_BODY) {
         Ok(r) => r,
-        Err(e) => return fail(StatusCode::BAD_REQUEST, &format!("invalid request: {e}")),
+        Err(response) => return response,
     };
     let bytes = match (&request.instance, request.text) {
         (Some(instance), None) => document(instance),
@@ -284,12 +299,13 @@ async fn put_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
 
 async fn validate(body: Bytes) -> Response {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Request {
         instance: serde_json::Value,
     }
-    let request: Request = match serde_json::from_slice(&body) {
+    let request: Request = match json_body(&body, MAX_BODY) {
         Ok(r) => r,
-        Err(e) => return fail(StatusCode::BAD_REQUEST, &format!("invalid request: {e}")),
+        Err(response) => return response,
     };
     match recupero_config::parse(&document(&request.instance)) {
         Ok(_) => ok_json(&json!({ "ok": true })),
@@ -326,15 +342,16 @@ async fn restore_backup(
     body: Bytes,
 ) -> Response {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Request {
         #[serde(default)]
         base_hash: Option<String>,
         #[serde(default)]
         force: bool,
     }
-    let request: Request = match serde_json::from_slice(&body) {
+    let request: Request = match json_body(&body, MAX_SMALL_BODY) {
         Ok(r) => r,
-        Err(e) => return fail(StatusCode::BAD_REQUEST, &format!("invalid request: {e}")),
+        Err(response) => return response,
     };
     match app.store.read_backup(&name) {
         Ok(Some(text)) => save(
