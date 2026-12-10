@@ -8,15 +8,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
+use axum::{Json, Router};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::auth::{self, Auth, LoginError, Mode};
@@ -47,7 +47,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/validate", post(validate))
         .route("/api/backups", get(list_backups))
         .route("/api/backups/{name}", get(get_backup).delete(delete_backup))
-        .route("/api/backups/{name}/restore", post(restore_backup))
+        .route(
+            "/api/backups/{name}/restore",
+            post(restore_backup).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
         .route("/api/status", get(worker_status))
         .route("/api/plan", get(worker_plan))
         .route("/api/caldav-test", post(caldav_test))
@@ -57,7 +60,10 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/api/session", get(session))
-        .route("/api/login", post(login))
+        .route(
+            "/api/login",
+            post(login).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
         .route("/api/logout", post(logout))
         .merge(protected)
         .fallback(site)
@@ -70,14 +76,16 @@ fn fail(status: StatusCode, message: &str) -> Response {
     (status, axum::Json(json!({ "error": message }))).into_response()
 }
 
-/// Reads a JSON request body: at most `max` bytes, checked before it is
-/// parsed, into a type that refuses fields it does not know.
-fn json_body<T: DeserializeOwned>(body: &[u8], max: usize) -> Result<T, Response> {
-    if body.len() > max {
-        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "request too large"));
-    }
-    serde_json::from_slice(body)
-        .map_err(|e| fail(StatusCode::BAD_REQUEST, &format!("invalid request: {e}")))
+/// A JSON request body as axum reads it: within the route's body limit
+/// (checked before anything is parsed), with a JSON content type, into a
+/// type that refuses fields it does not know.
+type JsonBody<T> = Result<Json<T>, JsonRejection>;
+
+fn rejected(rejection: &JsonRejection) -> Response {
+    fail(
+        rejection.status(),
+        &format!("invalid request: {}", rejection.body_text()),
+    )
 }
 
 fn ok_json(value: &impl serde::Serialize) -> Response {
@@ -181,12 +189,18 @@ struct LoginRequest {
     code: String,
 }
 
-async fn login(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn login(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: JsonBody<LoginRequest>,
+) -> Response {
     if !same_origin(&headers) {
         return fail(StatusCode::FORBIDDEN, "cross-origin login refused");
     }
-    let Ok(request) = json_body::<LoginRequest>(&body, MAX_SMALL_BODY) else {
-        return fail(StatusCode::BAD_REQUEST, "token and code expected");
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return rejected(&e),
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "token and code expected"),
     };
     match app
         .auth
@@ -284,10 +298,10 @@ fn save(app: &App, bytes: &[u8], base_hash: Option<&str>, force: bool) -> Respon
     }
 }
 
-async fn put_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let request: SaveRequest = match json_body(&body, MAX_BODY) {
-        Ok(r) => r,
-        Err(response) => return response,
+async fn put_config(State(app): State<Arc<App>>, body: JsonBody<SaveRequest>) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
     };
     let bytes = match (&request.instance, request.text) {
         (Some(instance), None) => document(instance),
@@ -297,15 +311,16 @@ async fn put_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
     save(&app, &bytes, request.base_hash.as_deref(), request.force)
 }
 
-async fn validate(body: Bytes) -> Response {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        instance: serde_json::Value,
-    }
-    let request: Request = match json_body(&body, MAX_BODY) {
-        Ok(r) => r,
-        Err(response) => return response,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValidateRequest {
+    instance: serde_json::Value,
+}
+
+async fn validate(body: JsonBody<ValidateRequest>) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
     };
     match recupero_config::parse(&document(&request.instance)) {
         Ok(_) => ok_json(&json!({ "ok": true })),
@@ -336,22 +351,23 @@ async fn delete_backup(State(app): State<Arc<App>>, Path(name): Path<String>) ->
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreRequest {
+    #[serde(default)]
+    base_hash: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
 async fn restore_backup(
     State(app): State<Arc<App>>,
     Path(name): Path<String>,
-    body: Bytes,
+    body: JsonBody<RestoreRequest>,
 ) -> Response {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        #[serde(default)]
-        base_hash: Option<String>,
-        #[serde(default)]
-        force: bool,
-    }
-    let request: Request = match json_body(&body, MAX_SMALL_BODY) {
-        Ok(r) => r,
-        Err(response) => return response,
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(e) => return rejected(&e),
     };
     match app.store.read_backup(&name) {
         Ok(Some(text)) => save(

@@ -6,7 +6,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use recupero_ui::auth::{base32, current_step, totp};
+use recupero_ui::auth::{base32, current_step, random, totp};
 use recupero_ui::{Options, build, serve};
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -16,6 +16,8 @@ struct Running {
     config: PathBuf,
     base: String,
     agent: Agent,
+    /// The TOTP secret of the login, new for every run.
+    secret: Vec<u8>,
 }
 
 fn start(login: bool) -> Running {
@@ -28,7 +30,8 @@ fn start(login: bool) -> Running {
     }
     fs::write(site.join("index.html"), "<!doctype html><title>UI</title>").unwrap();
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
-    fs::write(dir.path().join("totp"), base32(b"12345678901234567890")).unwrap();
+    let secret = random(20);
+    fs::write(dir.path().join("totp"), base32(&secret)).unwrap();
     let options = Options {
         addr: "127.0.0.1:0".parse().unwrap(),
         config_dir: config.clone(),
@@ -66,6 +69,7 @@ fn start(login: bool) -> Running {
             .http_status_as_error(false)
             .build()
             .new_agent(),
+        secret,
     }
 }
 
@@ -113,7 +117,7 @@ impl Running {
 
     /// Logs in; returns the cookie and the CSRF token.
     fn login(&self) -> (String, String) {
-        let code = format!("{:06}", totp(b"12345678901234567890", current_step()));
+        let code = format!("{:06}", totp(&self.secret, current_step()));
         let (status, headers, body) = self.send(
             "POST",
             "/api/login",
@@ -149,7 +153,7 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
     assert_eq!(session["authenticated"], false);
 
     // A wrong token and a login from another origin are refused.
-    let code = format!("{:06}", totp(b"12345678901234567890", current_step()));
+    let code = format!("{:06}", totp(&ui.secret, current_step()));
     let wrong = json!({"token": "nope", "code": code});
     assert_eq!(
         ui.send("POST", "/api/login", &[("Origin", &ui.base)], Some(wrong))

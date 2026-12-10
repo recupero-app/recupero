@@ -421,25 +421,40 @@ impl Auth {
 mod tests {
     use super::*;
 
+    /// The published test vectors, kept as data in tests/fixtures.
+    fn vectors() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/hmac-totp-vectors.json"
+        );
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
     #[test]
     fn totp_matches_rfc_6238() {
-        // RFC 6238, appendix B, SHA-1: the last six digits.
-        let secret = b"12345678901234567890";
-        assert_eq!(totp(secret, 59 / 30), 287_082);
-        assert_eq!(totp(secret, 1_111_111_109 / 30), 81_804);
-        assert_eq!(totp(secret, 1_234_567_890 / 30), 5_924);
-        assert_eq!(totp(secret, 20_000_000_000 / 30), 353_130);
+        let vectors = vectors();
+        let secret = vectors["rfc6238"]["secret"].as_str().unwrap().as_bytes();
+        for case in vectors["rfc6238"]["codes"].as_array().unwrap() {
+            let time = case["time"].as_u64().unwrap();
+            let code = u32::try_from(case["code"].as_u64().unwrap()).unwrap();
+            assert_eq!(totp(secret, time / 30), code, "time {time}");
+        }
     }
 
     #[test]
     fn hmac_matches_rfc_2202() {
-        let mac = hmac_sha1(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(hex(&mac), "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
-        let mac = hmac_sha1(
-            &[0xaa; 80],
-            b"Test Using Larger Than Block-Size Key - Hash Key First",
-        );
-        assert_eq!(hex(&mac), "aa4ae5e15272d00e95705637ce8a3b55ed402112");
+        for case in vectors()["rfc2202"].as_array().unwrap() {
+            let key = unhex(case["key_hex"].as_str().unwrap());
+            let mac = hmac_sha1(&key, case["data"].as_str().unwrap().as_bytes());
+            assert_eq!(hex(&mac), case["mac"].as_str().unwrap());
+        }
     }
 
     #[test]
@@ -453,7 +468,7 @@ mod tests {
 
     #[test]
     fn a_login_needs_token_and_a_fresh_code() {
-        let secret = b"12345678901234567890";
+        let secret = &random(20);
         let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
         let step = 1000;
         let code = format!("{:06}", totp(secret, step));
@@ -472,7 +487,7 @@ mod tests {
 
     #[test]
     fn a_code_is_exactly_six_digits() {
-        let secret = b"12345678901234567890";
+        let secret = &random(20);
         let login = Login::new("tok", secret);
         // Six characters that parse as the right number, but not six digits.
         let step = (0..1000).find(|s| totp(secret, *s) < 100_000).unwrap();
@@ -487,7 +502,7 @@ mod tests {
 
     #[test]
     fn too_many_failures_lock_the_login() {
-        let secret = b"12345678901234567890";
+        let secret = &random(20);
         let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
         for _ in 0..MAX_FAILURES {
             assert_eq!(auth.login("tok", "000000", 1), Err(LoginError::Wrong));
