@@ -1,0 +1,537 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Status",
+  "description": "The worker's report about itself, written to `status.json`.",
+  "type": "object",
+  "properties": {
+    "config": {
+      "$ref": "#/$defs/ConfigStatus"
+    },
+    "plan": {
+      "description": "Result of the last planning run. Missing until the first one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "sync": {
+      "description": "Result of reading the task sources. Missing until the first read.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SyncStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "updated_at": {
+      "description": "When this report was written (RFC 3339, UTC).",
+      "type": "string"
+    },
+    "worker": {
+      "$ref": "#/$defs/WorkerInfo"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "updated_at",
+    "worker",
+    "config"
+  ],
+  "$defs": {
+    "CalendarStatus": {
+      "description": "Result of the last read of one calendar. If the read failed, the count\nis that of the last successful read.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_count": {
+          "description": "Events read within the planning horizon.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "id": {
+          "description": "Id of the calendar in `instance.json`.",
+          "type": "string"
+        },
+        "last_success_at": {
+          "description": "When this calendar was last read without error (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "event_count"
+      ]
+    },
+    "ConfigErrorInfo": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When the error was detected (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "hash": {
+          "description": "Hash of the rejected file, if it could be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "description": "JSON Pointer to the offending value, if known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "message"
+      ]
+    },
+    "ConfigState": {
+      "oneOf": [
+        {
+          "description": "The current `instance.json` is valid and in use.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "The current `instance.json` was rejected; the last valid\nconfiguration stays in use.",
+          "type": "string",
+          "const": "invalid"
+        },
+        {
+          "description": "The worker has not seen a valid configuration yet and is idle.",
+          "type": "string",
+          "const": "missing"
+        }
+      ]
+    },
+    "ConfigStatus": {
+      "type": "object",
+      "properties": {
+        "active_hash": {
+          "description": "Hash of the configuration the worker is running with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error": {
+          "description": "Why the current `instance.json` is not in use, if it is not.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loaded_at": {
+          "description": "When the active configuration was loaded (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "missing_secrets": {
+          "description": "Secret files the active configuration refers to that are not in\nthe secrets directory, by name. Never their content.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/ConfigState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ]
+    },
+    "Conflict": {
+      "description": "A task the plan cannot serve as it should. Only the task's UID is\nreported, not its title.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ConflictReason"
+        },
+        "uid": {
+          "description": "UID of the task.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "reason"
+      ]
+    },
+    "ConflictReason": {
+      "oneOf": [
+        {
+          "description": "Planned, but it ends after its due date.",
+          "type": "string",
+          "const": "late"
+        },
+        {
+          "description": "Not (fully) planned although its due date is within the horizon or\npassed.",
+          "type": "string",
+          "const": "no_time"
+        },
+        {
+          "description": "A block of it that was moved by hand overlaps a busy time.",
+          "type": "string",
+          "const": "pinned_overlap"
+        },
+        {
+          "description": "A block of it was changed on the server while Recupero wrote it\n(HTTP 412); it is read again and replanned.",
+          "type": "string",
+          "const": "write_conflict"
+        },
+        {
+          "description": "A block of it that stays where it is (running, changed by hand or\nabout to start) lies in the travel time to or from an event or\nanother task. The travel time is written in full anyway.",
+          "type": "string",
+          "const": "travel_overlap"
+        }
+      ]
+    },
+    "NextBlock": {
+      "description": "A planned block. Only the task's UID is reported, not its title.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "End of the block (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "start": {
+          "description": "Start of the block (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "uid": {
+          "description": "UID of the task.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "start",
+        "end"
+      ]
+    },
+    "PlanStatus": {
+      "description": "Result of the last planning run.",
+      "type": "object",
+      "properties": {
+        "calendars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CalendarStatus"
+          }
+        },
+        "conflict_count": {
+          "description": "Tasks planned after their due date or not plannable before it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "conflicts": {
+          "description": "Tasks with a conflict, by UID, and why.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Conflict"
+          }
+        },
+        "deferred_task_count": {
+          "description": "Tasks not (fully) planned that have no due date within the horizon.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "error": {
+          "description": "Why the known busy times are incomplete, if they are. Details are in\n`calendars`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "horizon_end": {
+          "description": "End of the planning horizon (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "next_block": {
+          "description": "The next planned block, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextBlock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overdue_task_count": {
+          "description": "Open tasks whose due date has passed.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "planned_at": {
+          "description": "When the plan was made (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "scheduled_task_count": {
+          "description": "Tasks that are fully planned.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "writes": {
+          "description": "Writing to the target calendar; `None` without a target calendar.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WriteStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "planned_at",
+        "horizon_end",
+        "scheduled_task_count",
+        "conflict_count",
+        "deferred_task_count",
+        "overdue_task_count",
+        "calendars"
+      ]
+    },
+    "SyncStatus": {
+      "description": "Result of the last read of all task sources.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong in the last read, if anything. Details are in\n`sources`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_success_at": {
+          "description": "When the last read without any error finished (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_sync_at": {
+          "description": "When the last read finished (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "open_task_count": {
+          "description": "Of those, the ones that still need doing.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskSourceStatus"
+          }
+        },
+        "task_count": {
+          "description": "To-dos known from all sources, completed ones included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "last_sync_at",
+        "task_count",
+        "open_task_count",
+        "sources"
+      ]
+    },
+    "TaskSourceStatus": {
+      "description": "Result of the last read of one task source. If the read failed, the\ncounts are those of the last successful read; a changed source or\naccount starts again from zero.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Id of the task source in `instance.json`.",
+          "type": "string"
+        },
+        "last_success_at": {
+          "description": "When this source was last read without error (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "list_count": {
+          "description": "Number of task lists read for this source. Their paths are left\nout, as discovered paths come from the server and may contain the\nuser name.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "open_task_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "skipped_count": {
+          "description": "Calendar objects that could not be read as to-dos.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "task_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "list_count",
+        "task_count",
+        "open_task_count",
+        "skipped_count"
+      ]
+    },
+    "WorkerInfo": {
+      "type": "object",
+      "properties": {
+        "started_at": {
+          "description": "When the worker process started (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "started_at"
+      ]
+    },
+    "WriteStatus": {
+      "description": "What the last planning run wrote to the target calendar.",
+      "type": "object",
+      "properties": {
+        "block_count": {
+          "description": "Blocks Recupero manages in the calendar, past ones included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "calendar": {
+          "description": "Id of the target calendar in `instance.json`.",
+          "type": "string"
+        },
+        "conflicts": {
+          "description": "Writes refused because the block had changed on the server.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "created": {
+          "description": "Blocks created, moved or changed, and deleted in the last run.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "dry_run": {
+          "description": "Whether nothing was written (`writing.dry_run`); the counts are\nthen what would have been written.",
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixed_count": {
+          "description": "Of those, blocks changed by hand, which Recupero leaves alone.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last_write_at": {
+          "description": "When something was last written (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "calendar",
+        "dry_run",
+        "created",
+        "updated",
+        "deleted",
+        "conflicts",
+        "block_count",
+        "fixed_count"
+      ]
+    }
+  }
+}
