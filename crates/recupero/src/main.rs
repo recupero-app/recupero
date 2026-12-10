@@ -1,8 +1,10 @@
 //! Recupero: a self-hosted calendar assistant.
 
+mod api;
 mod blocks;
 mod calendars;
 mod health;
+mod http;
 mod schedule;
 mod sync;
 mod text;
@@ -31,8 +33,6 @@ enum Command {
     /// task sources and calendars, plan the tasks into free time and report
     /// the state in status.json
     Worker(WorkerArgs),
-    /// Run the configuration UI (not implemented yet)
-    Ui,
     /// Ask a running worker whether it is healthy; for container health checks
     Healthcheck(HealthArgs),
     /// Print a JSON Schema
@@ -60,6 +60,11 @@ struct WorkerArgs {
     #[arg(long, env = "RECUPERO_POLL_INTERVAL", default_value_t = 30,
           value_parser = clap::value_parser!(u64).range(1..=3600))]
     poll_interval: u64,
+    /// Address of the internal API for the configuration UI, or `off`. It
+    /// has no authentication: never publish it, reach it only from the UI
+    #[arg(long, env = "RECUPERO_API_ADDR", default_value = "127.0.0.1:8081",
+          value_parser = parse_api_addr)]
+    api_addr: Option<SocketAddr>,
     #[command(flatten)]
     health: HealthArgs,
 }
@@ -77,6 +82,14 @@ enum SchemaDocument {
     Status,
 }
 
+fn parse_api_addr(value: &str) -> Result<Option<SocketAddr>, String> {
+    if value == "off" {
+        Ok(None)
+    } else {
+        value.parse().map(Some).map_err(|e| format!("{e}"))
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Worker(args) => {
@@ -87,6 +100,7 @@ fn main() -> ExitCode {
                 secrets_dir: args.secrets_dir,
                 poll_interval: Duration::from_secs(args.poll_interval),
                 health_addr: args.health.health_addr,
+                api_addr: args.api_addr,
             };
             match worker::run(&options) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -95,10 +109,6 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
-        }
-        Command::Ui => {
-            eprintln!("error: the configuration UI is not implemented yet");
-            ExitCode::from(2)
         }
         Command::Healthcheck(args) => match health::check(args.health_addr) {
             Ok(()) => ExitCode::SUCCESS,

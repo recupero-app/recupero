@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use recupero_config::{
     content_hash, diff, parse, write_atomic,
 };
 
+use crate::api::{self, Shared};
 use crate::health::{self, Heartbeat};
 use crate::schedule::{Scheduler, in_working_hours, settings};
 use crate::sync::Syncer;
@@ -39,6 +41,8 @@ pub struct Options {
     pub secrets_dir: PathBuf,
     pub poll_interval: Duration,
     pub health_addr: SocketAddr,
+    /// Address of the internal API for the configuration UI; `None`: off.
+    pub api_addr: Option<SocketAddr>,
 }
 
 enum Message {
@@ -61,6 +65,8 @@ pub fn run(options: &Options) -> Result<(), String> {
     let addr = health::serve(options.health_addr, heartbeat.clone())
         .map_err(|e| format!("cannot listen on {}: {e}", options.health_addr))?;
     eprintln!("health check listening on http://{addr}/healthz");
+
+    let shared = start_api(options)?;
 
     let (tx, rx) = mpsc::channel();
     {
@@ -90,6 +96,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         &options.status_dir,
         &options.secrets_dir,
     );
+    loader.shared = Some(Arc::clone(&shared));
     loader.check();
     let mut syncer = Syncer::new(&options.secrets_dir);
     let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
@@ -119,11 +126,14 @@ pub fn run(options: &Options) -> Result<(), String> {
                 loader.sync = Some(status);
                 if error_changed {
                     loader.write_status();
+                } else if let Some(shared) = &loader.shared {
+                    shared.set_status(loader.status());
                 }
             }
             if watch.plan_due(generation, Instant::now(), &instance.sync) {
                 let (status, _) = scheduler.plan(&instance, &syncer.tasks(), Timestamp::now());
                 let retry = status.writes.as_ref().is_some_and(|w| w.conflicts > 0);
+                shared.set_view(scheduler.view(), loader.sync.as_ref());
                 loader.plan = Some(status);
                 loader.write_status();
                 watch.planned(generation, Instant::now(), retry, &instance.sync);
@@ -146,8 +156,23 @@ pub fn run(options: &Options) -> Result<(), String> {
             Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    shared.expire_previews(true);
     eprintln!("recupero worker stopping");
     Ok(())
+}
+
+/// Starts the internal API, if it is on.
+fn start_api(options: &Options) -> Result<Arc<Shared>, String> {
+    let shared = Shared::new(options.secrets_dir.clone(), options.data_dir.clone());
+    if let Some(addr) = options.api_addr {
+        let bound =
+            api::serve(addr, &shared).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        eprintln!(
+            "internal API listening on http://{bound}{}",
+            recupero_config::api::API_PREFIX
+        );
+    }
+    Ok(shared)
 }
 
 fn watch(dir: &Path, tx: Sender<Message>) -> notify::Result<notify::RecommendedWatcher> {
@@ -205,6 +230,8 @@ struct Loader {
     last_error: Option<ConfigErrorInfo>,
     sync: Option<SyncStatus>,
     plan: Option<PlanStatus>,
+    /// Where the internal API takes the status from.
+    shared: Option<Arc<Shared>>,
 }
 
 impl Loader {
@@ -220,6 +247,7 @@ impl Loader {
             last_error: None,
             sync: None,
             plan: None,
+            shared: None,
         }
     }
 
@@ -310,15 +338,33 @@ impl Loader {
                 active_hash: self.active.as_ref().map(|a| a.hash.clone()),
                 loaded_at: self.active.as_ref().map(|a| a.loaded_at.clone()),
                 last_error: self.last_error.clone(),
+                missing_secrets: self.missing_secrets(),
             },
             sync: self.sync.clone(),
             plan: self.plan.clone(),
         }
     }
 
+    /// The secret files the active configuration names that are not there.
+    fn missing_secrets(&self) -> Vec<String> {
+        let mut missing: Vec<String> = self
+            .active
+            .iter()
+            .flat_map(|a| &a.instance.accounts)
+            .map(|account| account.secret().secret_file.clone())
+            .filter(|name| !self.secrets_dir.join(name).is_file())
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
     fn write_status(&self) {
-        let mut json =
-            serde_json::to_vec_pretty(&self.status()).expect("the status serialises to JSON");
+        let status = self.status();
+        if let Some(shared) = &self.shared {
+            shared.set_status(status.clone());
+        }
+        let mut json = serde_json::to_vec_pretty(&status).expect("the status serialises to JSON");
         json.push(b'\n');
         if let Err(error) = write_atomic(&self.status_path, &json) {
             eprintln!(
