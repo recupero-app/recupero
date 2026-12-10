@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod hosts;
 pub mod site;
 pub mod store;
 pub mod worker;
@@ -28,10 +29,15 @@ pub struct Options {
     /// `None`: no login at all.
     pub login: Option<(Option<PathBuf>, Option<PathBuf>)>,
     pub secure_cookie: bool,
+    /// `Host` values to answer to (`name` or `name:port`); empty: only
+    /// `localhost`, `127.0.0.1` and `[::1]` with the port of `addr`.
+    pub allowed_hosts: Vec<String>,
 }
 
 /// Builds the app from `options`.
 pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
+    let hosts = hosts::AllowedHosts::parse(&options.allowed_hosts, options.addr.port())
+        .map_err(|e| e.to_string())?;
     let mode = match &options.login {
         Some((token, totp)) => auth::Mode::Totp(auth::Login::setup(
             token.as_deref(),
@@ -51,6 +57,7 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
         store: store::Store::new(&options.config_dir),
         worker: worker::Worker::new(&options.worker_url)?,
         site,
+        hosts,
     }))
 }
 
