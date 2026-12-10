@@ -6,14 +6,15 @@
 //! in `X-CSRF-Token`; the session cookie is `SameSite=Strict`. Only
 //! requests to an allowed `Host` are answered (against DNS rebinding).
 
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::uri::Authority;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -25,6 +26,7 @@ use crate::auth::{self, Auth, LoginError, Mode};
 use crate::hosts::AllowedHosts;
 use crate::site::Site;
 use crate::store::{SaveError, Store};
+use crate::throttle::{self, Cidr};
 use crate::worker::Worker;
 
 /// Largest request body: a configuration with room to spare.
@@ -43,6 +45,8 @@ pub struct App {
     pub worker: Worker,
     pub site: Site,
     pub hosts: AllowedHosts,
+    /// Proxies whose `X-Forwarded-For` names the client.
+    pub trusted_proxies: Vec<Cidr>,
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -224,6 +228,7 @@ struct LoginRequest {
 
 async fn login(
     State(app): State<Arc<App>>,
+    extensions: Extensions,
     headers: HeaderMap,
     body: JsonBody<LoginRequest>,
 ) -> Response {
@@ -235,9 +240,19 @@ async fn login(
         Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return rejected(&e),
         Err(_) => return fail(StatusCode::BAD_REQUEST, "token and code expected"),
     };
+    // Without connection info (a router served without it) all clients
+    // share one address.
+    let peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED), |c| c.0.ip());
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    let client = throttle::client_addr(peer, forwarded, &app.trusted_proxies);
     match app
         .auth
-        .login(&request.token, &request.code, auth::current_step())
+        .login(client, &request.token, &request.code, auth::current_step())
     {
         Ok(id) => {
             let csrf = app.auth.csrf(Some(&id));
@@ -255,10 +270,17 @@ async fn login(
             tokio::time::sleep(Duration::from_secs(1)).await;
             fail(StatusCode::UNAUTHORIZED, "wrong token or code")
         }
-        Err(LoginError::Locked) => fail(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many failed logins; try again in a minute",
-        ),
+        Err(LoginError::Locked(wait)) => {
+            let mut response = fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many failed logins; try again later",
+            );
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+            response
+        }
     }
 }
 

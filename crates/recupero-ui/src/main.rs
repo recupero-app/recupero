@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use recupero_ui::Options;
+use recupero_ui::throttle::Cidr;
 
 #[derive(Parser)]
 #[command(name = "recupero-ui", version, about)]
@@ -76,6 +77,14 @@ struct ServeArgs {
     /// port of --addr. Guards against DNS rebinding
     #[arg(long, env = "RECUPERO_UI_ALLOWED_HOSTS", value_delimiter = ',')]
     allowed_hosts: Vec<String>,
+    /// Reverse proxies (addresses or networks, comma-separated) whose
+    /// X-Forwarded-For names the client; without, the peer is the client
+    #[arg(
+        long = "trusted-proxy",
+        env = "RECUPERO_UI_TRUSTED_PROXIES",
+        value_delimiter = ','
+    )]
+    trusted_proxies: Vec<Cidr>,
 }
 
 fn serve(args: ServeArgs) -> Result<(), String> {
@@ -88,6 +97,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         login: (args.auth == AuthMode::Totp).then_some((args.token_file, args.totp_file)),
         secure_cookie: args.secure_cookie,
         allowed_hosts: args.allowed_hosts,
+        trusted_proxies: args.trusted_proxies,
     };
     eprintln!(
         "recupero-ui {} starting (config: {}, worker: {})",

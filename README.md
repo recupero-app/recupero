@@ -214,7 +214,10 @@ next to the worker, in a container of its own; Recupero works without it.
   (`RECUPERO_UI_TOKEN_FILE`, `RECUPERO_UI_TOTP_FILE`, the TOTP secret in
   base32), or the UI makes them at its first start, prints them once to its
   log and keeps them in its state volume (`/state/login.json`; delete it to
-  start over). After five failed logins, logins pause for a minute.
+  start over). Failed logins count per client (IP address, IPv6 /64):
+  after five, that client waits a minute, twice as long after each further
+  failure, up to an hour. All clients together may fail 100 times, then
+  once per 36 seconds. So one client guessing cannot lock you out.
   `RECUPERO_UI_AUTH=none` turns the login off, only for a UI behind
   something that already checks access.
 - **Security:** a strict Content Security Policy (everything from the UI
@@ -232,6 +235,11 @@ next to the worker, in a container of its own; Recupero works without it.
   hosts (`RECUPERO_UI_ALLOWED_HOSTS`). The UI accepts a change only if the
   `Origin` of the request is an allowed host, and refuses everything else
   with 403. Set `RECUPERO_UI_SECURE_COOKIE` when the proxy serves HTTPS.
+  Set `RECUPERO_UI_TRUSTED_PROXIES` (`--trusted-proxy`) to the proxy's
+  address or network, such as `172.16.0.0/12`, so that failed logins count
+  per client: only then does the UI read the client from
+  `X-Forwarded-For`, and only from requests the proxy sends. Without it,
+  every client behind the proxy shares one count.
 - **Task titles** reach the UI only from the worker's memory, through its
   internal API; neither writes them to disk or to the log.
 

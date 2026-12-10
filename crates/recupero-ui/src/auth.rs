@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
+use crate::throttle::{Client, Throttle};
+
 /// Name of the session cookie.
 pub const COOKIE: &str = "recupero_session";
 /// File in the state directory that keeps a generated login.
@@ -26,9 +29,6 @@ pub const STATE_FILE: &str = "login.json";
 const SESSION_LIFETIME: Duration = Duration::from_hours(12);
 /// Sessions kept at most; the oldest goes first.
 const MAX_SESSIONS: usize = 32;
-/// Failed logins in a row before logins are refused for [`LOCKOUT`].
-const MAX_FAILURES: u32 = 5;
-const LOCKOUT: Duration = Duration::from_mins(1);
 const TOTP_STEP: u64 = 30;
 
 /// Random bytes from the operating system.
@@ -291,24 +291,19 @@ struct Session {
     expires: Instant,
 }
 
-#[derive(Default)]
-struct Failures {
-    count: u32,
-    locked_until: Option<Instant>,
-}
-
 /// Why a login failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoginError {
     Wrong,
-    Locked,
+    /// Too many failures; try again after this long.
+    Locked(Duration),
 }
 
 pub struct Auth {
     pub mode: Mode,
     pub secure_cookie: bool,
     sessions: Mutex<HashMap<String, Session>>,
-    failures: Mutex<Failures>,
+    throttle: Mutex<Throttle>,
     /// Steps already used, so that a code works only once.
     last_step: Mutex<u64>,
     /// CSRF token of the UI without login.
@@ -325,35 +320,39 @@ impl Auth {
             mode,
             secure_cookie,
             sessions: Mutex::new(HashMap::new()),
-            failures: Mutex::new(Failures::default()),
+            throttle: Mutex::new(Throttle::new(Instant::now())),
             last_step: Mutex::new(0),
             open_csrf: base64url(&random(24)),
         }
     }
 
-    /// Checks a login; on success starts a session and returns its id.
-    pub fn login(&self, token: &str, code: &str, now_step: u64) -> Result<String, LoginError> {
+    /// Checks a login from `client`; on success starts a session and
+    /// returns its id. Failures are throttled per client and for all
+    /// clients together (see [`crate::throttle`]).
+    pub fn login(
+        &self,
+        client: IpAddr,
+        token: &str,
+        code: &str,
+        now_step: u64,
+    ) -> Result<String, LoginError> {
         let Mode::Totp(login) = &self.mode else {
             return Ok(String::new());
         };
+        let client = Client::new(client);
         {
-            let mut failures = lock(&self.failures);
-            if failures.locked_until.is_some_and(|t| Instant::now() < t) {
-                return Err(LoginError::Locked);
-            }
+            let mut throttle = lock(&self.throttle);
+            let now = Instant::now();
+            throttle.check(client, now).map_err(LoginError::Locked)?;
             let step = login.check(token, code, now_step);
             let mut last = lock(&self.last_step);
             match step {
                 Some(step) if step > *last => {
                     *last = step;
-                    *failures = Failures::default();
+                    throttle.success(client);
                 }
                 _ => {
-                    failures.count += 1;
-                    if failures.count >= MAX_FAILURES {
-                        failures.count = 0;
-                        failures.locked_until = Some(Instant::now() + LOCKOUT);
-                    }
+                    throttle.failure(client, now);
                     return Err(LoginError::Wrong);
                 }
             }
@@ -472,15 +471,21 @@ mod tests {
         let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
         let step = 1000;
         let code = format!("{:06}", totp(secret, step));
-        assert_eq!(auth.login("wrong", &code, step), Err(LoginError::Wrong));
-        assert_eq!(auth.login("tok", "000000x", step), Err(LoginError::Wrong));
-        let id = auth.login("tok", &code, step).unwrap();
+        assert_eq!(
+            auth.login(HOME, "wrong", &code, step),
+            Err(LoginError::Wrong)
+        );
+        assert_eq!(
+            auth.login(HOME, "tok", "000000x", step),
+            Err(LoginError::Wrong)
+        );
+        let id = auth.login(HOME, "tok", &code, step).unwrap();
         let csrf = auth.csrf(Some(&id)).unwrap();
         assert!(auth.csrf_ok(Some(&id), Some(&csrf)));
         assert!(!auth.csrf_ok(Some(&id), Some("other")));
         assert!(!auth.csrf_ok(None, Some(&csrf)));
         // The same code does not work twice.
-        assert_eq!(auth.login("tok", &code, step), Err(LoginError::Wrong));
+        assert_eq!(auth.login(HOME, "tok", &code, step), Err(LoginError::Wrong));
         auth.logout(Some(&id));
         assert!(auth.csrf(Some(&id)).is_none());
     }
@@ -500,15 +505,26 @@ mod tests {
         );
     }
 
+    const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+    const ATTACKER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
+
     #[test]
     fn too_many_failures_lock_the_login() {
         let secret = &random(20);
         let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
-        for _ in 0..MAX_FAILURES {
-            assert_eq!(auth.login("tok", "000000", 1), Err(LoginError::Wrong));
+        for _ in 0..crate::throttle::FREE_FAILURES {
+            assert_eq!(
+                auth.login(ATTACKER, "tok", "000000", 1),
+                Err(LoginError::Wrong)
+            );
         }
         let code = format!("{:06}", totp(secret, 5));
-        assert_eq!(auth.login("tok", &code, 5), Err(LoginError::Locked));
+        assert!(matches!(
+            auth.login(ATTACKER, "tok", &code, 5),
+            Err(LoginError::Locked(_))
+        ));
+        // The owner, elsewhere, still gets in.
+        assert!(auth.login(HOME, "tok", &code, 5).is_ok());
     }
 
     #[test]

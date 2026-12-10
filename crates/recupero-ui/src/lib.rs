@@ -11,6 +11,7 @@ pub mod auth;
 pub mod hosts;
 pub mod site;
 pub mod store;
+pub mod throttle;
 pub mod worker;
 
 use std::net::SocketAddr;
@@ -32,6 +33,9 @@ pub struct Options {
     /// `Host` values to answer to (`name` or `name:port`); empty: only
     /// `localhost`, `127.0.0.1` and `[::1]` with the port of `addr`.
     pub allowed_hosts: Vec<String>,
+    /// Proxies whose `X-Forwarded-For` names the client; empty: the peer
+    /// is the client.
+    pub trusted_proxies: Vec<throttle::Cidr>,
 }
 
 /// Builds the app from `options`.
@@ -58,14 +62,18 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
         worker: worker::Worker::new(&options.worker_url)?,
         site,
         hosts,
+        trusted_proxies: options.trusted_proxies.clone(),
     }))
 }
 
 /// Serves `app` on `listener` until the process is told to stop.
 pub async fn serve(listener: TcpListener, app: Arc<app::App>) -> std::io::Result<()> {
-    axum::serve(listener, app::router(app))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
+    axum::serve(
+        listener,
+        app::router(app).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
 }

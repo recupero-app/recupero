@@ -8,6 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
 use recupero_ui::auth::{base32, current_step, random, totp};
+use recupero_ui::throttle::{Cidr, FIRST_LOCKOUT, FREE_FAILURES};
 use recupero_ui::{Options, build, serve};
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -26,9 +27,17 @@ fn start(login: bool) -> Running {
     start_with(login, &[]).unwrap()
 }
 
-/// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
-/// (empty: the default).
 fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
+    start_full(login, allowed_hosts, Vec::new())
+}
+
+/// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
+/// (empty: the default) and takes `X-Forwarded-For` from `trusted_proxies`.
+fn start_full(
+    login: bool,
+    allowed_hosts: &[&str],
+    trusted_proxies: Vec<Cidr>,
+) -> Result<Running, String> {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");
     let site = dir.path().join("site");
@@ -59,6 +68,7 @@ fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
         }),
         secure_cookie: false,
         allowed_hosts: allowed_hosts.iter().map(|&h| h.to_owned()).collect(),
+        trusted_proxies,
     };
     let app = build(&options)?;
     std::thread::spawn(move || {
@@ -518,4 +528,47 @@ fn an_invalid_allowed_host_stops_the_start() {
         .err()
         .unwrap();
     assert!(error.contains("--allowed-hosts"), "{error}");
+}
+
+/// Fails `FREE_FAILURES` logins as `client` (by `X-Forwarded-For`), then
+/// tries the right login as `client` and as `other`.
+fn lock_out(ui: &Running, client: &str, other: &str) -> (u16, ureq::http::HeaderMap, u16) {
+    let code = || format!("{:06}", totp(&ui.secret, current_step()));
+    let origin = ("Origin", ui.base.as_str());
+    for _ in 0..FREE_FAILURES {
+        let wrong = json!({"token": "nope", "code": code()});
+        let headers = [origin, ("X-Forwarded-For", client)];
+        assert_eq!(ui.send("POST", "/api/login", &headers, Some(wrong)).0, 401);
+    }
+    let right = || Some(json!({"token": "test-token", "code": code()}));
+    let headers = [origin, ("X-Forwarded-For", client)];
+    let (status, locked, _) = ui.send("POST", "/api/login", &headers, right());
+    let headers = [origin, ("X-Forwarded-For", other)];
+    (
+        status,
+        locked,
+        ui.send("POST", "/api/login", &headers, right()).0,
+    )
+}
+
+#[test]
+fn a_locked_out_client_does_not_lock_out_the_owner() {
+    // Behind a trusted proxy, X-Forwarded-For tells the clients apart.
+    let ui = start_full(
+        true,
+        &["ui.example.org", "127.0.0.1"],
+        vec!["127.0.0.1/32".parse().unwrap()],
+    )
+    .unwrap();
+    let (status, headers, owner) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
+    assert_eq!(status, 429);
+    // Less the pause after each failure.
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!(wait > FIRST_LOCKOUT.as_secs() - 10 && wait <= FIRST_LOCKOUT.as_secs());
+    assert_eq!(owner, 200, "the owner still gets in");
+
+    // Without a trusted proxy the header counts for nothing: one client.
+    let ui = start(true);
+    let (status, _, other) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
+    assert_eq!((status, other), (429, 429));
 }
