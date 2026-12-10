@@ -5,3 +5,5 @@
 !crates/
 !deploy/instance.example.json
 !schema/
+!ui/
+ui/node_modules/

@@ -1,5 +1,22 @@
 # syntax=docker/dockerfile:1
 
+# Two images come out of this file:
+#
+# - the worker (the last stage, built by default): `docker build .`
+# - the configuration UI: `docker build --target ui .`
+
+# The site of the UI: markdown-pages.js and its libraries, pinned in
+# ui/package-lock.json, plus the pages in ui/site. Platform-independent, so
+# it is built once on the build machine.
+FROM --platform=$BUILDPLATFORM node:22.23.5-alpine3.25@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS site
+# npm fetches markdown-pages.js from its git tag.
+RUN apk add --no-cache git
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY ui/ ./
+RUN scripts/assemble.sh /out/site
+
 # The build stage runs on the build machine and cross-compiles for the target
 # platform, so no emulation is needed and every platform can be built from
 # the same Rust image.
@@ -19,7 +36,10 @@ RUN case "$TARGETPLATFORM" in \
     esac \
     && echo "$target" > /target \
     && rustup target add "$target"
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY schema/ schema/
+COPY deploy/instance.example.json deploy/
 # Foreign targets link with the LLVM linker shipped with Rust against Rust's
 # bundled musl. Their few C parts (ring) are built with clang, which needs
 # no libc of the target. Parallel platform builds get a registry cache each,
@@ -30,14 +50,37 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
     && host="$(rustc -vV | sed -n 's/^host: //p')" \
     && if [ "$target" = "$host" ]; then linker=cc; else linker=rust-lld; \
          t="$(echo "$target" | tr - _)"; export "CC_$t=clang" "AR_$t=llvm-ar"; fi \
-    && cargo build --release --locked --bin recupero --target "$target" \
+    && cargo build --release --locked --bin recupero --bin recupero-ui --target "$target" \
          --config "target.$target.linker='$linker'" \
     && install -D "target/$target/release/recupero" /out/recupero \
-    && mkdir -p /out/root/config /out/root/data /out/root/status /out/root/run/secrets
+    && install -D "target/$target/release/recupero-ui" /out/recupero-ui \
+    && mkdir -p /out/root/config /out/root/data /out/root/status /out/root/run/secrets \
+         /out/ui-root/config /out/ui-root/state
 
-# The binary is statically linked and brings its own time zone data, so the
-# image contains nothing else: no shell, no package manager, no libc.
-FROM scratch
+# The configuration UI: its binary and the site, nothing else.
+FROM scratch AS ui
+LABEL org.opencontainers.image.title="Recupero UI" \
+      org.opencontainers.image.description="Configuration UI of Recupero, the self-hosted calendar assistant" \
+      org.opencontainers.image.source="https://github.com/recupero-app/recupero" \
+      org.opencontainers.image.licenses="MIT"
+COPY --from=build /out/recupero-ui /recupero-ui
+COPY --from=site /out/site /site
+# Owned by the unprivileged user, so that fresh named volumes are writable.
+COPY --from=build --chown=65532:65532 /out/ui-root/ /
+USER 65532:65532
+# /config holds instance.json and its backups, /state the generated login.
+VOLUME ["/config", "/state"]
+ENV RECUPERO_UI_ADDR=0.0.0.0:8082
+EXPOSE 8082
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["/recupero-ui", "healthcheck"]
+ENTRYPOINT ["/recupero-ui"]
+CMD ["serve"]
+
+# The worker. The binary is statically linked and brings its own time zone
+# data, so the image contains nothing else: no shell, no package manager,
+# no libc.
+FROM scratch AS worker
 LABEL org.opencontainers.image.title="Recupero" \
       org.opencontainers.image.description="Self-hosted calendar assistant that schedules tasks into your calendar" \
       org.opencontainers.image.source="https://github.com/recupero-app/recupero" \

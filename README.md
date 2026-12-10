@@ -9,15 +9,16 @@ your tasks, finds time for them in your calendar and reschedules when plans
 change. It runs on your own hardware, down to a small single-board computer.
 
 > [!NOTE]
-> Recupero is at an early stage. There is no release yet and nothing to
-> install. This repository will hold the code, the configuration UI, the
-> configuration schema and the deployment files.
+> Recupero is at an early stage. There is no release yet. This repository
+> holds the code, the configuration UI, the configuration schema and the
+> deployment files.
 
 ## Planned design
 
 - **A standalone worker** written in Rust. It reads tasks (CalDAV to-dos
   first), schedules them and writes the resulting events to your calendar. It
-  opens no port apart from a health check.
+  publishes no port; a health check and an internal API for the UI stay
+  inside.
 - **Configuration as a single JSON file**, described by a versioned JSON
   Schema. The worker picks up changes while running and keeps the last valid
   configuration if a new one is invalid.
@@ -32,7 +33,9 @@ events into your calendar. It replans when something changes. What works:
 
 - `recupero worker` loads `instance.json`, reloads it when it changes (file
   events plus periodic polling), keeps the last valid configuration and
-  reports its state in `status.json`. Its only port serves `GET /healthz`.
+  reports its state in `status.json`. Its health check serves
+  `GET /healthz`; its internal API for the configuration UI listens on
+  loopback only by default (see [Ports](#ports)).
 - It reads to-dos (`VTODO`) from CalDAV task lists: a configured list, or
   every list the account has (discovery), and reports the last read, the
   number of to-dos and any error in `status.json`.
@@ -175,7 +178,81 @@ events into your calendar. It replans when something changes. What works:
 - `recupero schema instance` and `recupero schema status` print the JSON
   Schemas, which are also checked in under [`schema/`](schema/).
 - [`deploy/`](deploy/) holds an example configuration and an example Compose
-  file.
+  file with the worker and the configuration UI.
+
+## Configuration UI
+
+`recupero-ui` (image `ghcr.io/recupero-app/recupero-ui`) edits
+`instance.json` in the browser and shows what the worker is doing. It runs
+next to the worker, in a container of its own; Recupero works without it.
+
+- **Pages:** status, accounts (with a connection test), task lists and
+  calendars, contexts and working hours, planning (with rhythms), travel
+  time, category rules, sync and writing, a JSON page for the whole file, a
+  history of backups, a preview, and the login. Changes on several pages
+  are kept as a draft in the browser until they are saved.
+- **Saving:** the browser checks input as it is typed; the UI checks the
+  whole file with the worker's own rules (`recupero_config::parse`) before
+  it writes it, atomically. The worker picks it up by itself. If the file
+  was changed meanwhile, for example by hand, the UI shows the difference
+  and saves only on *Overwrite anyway*. Before every save it keeps the file
+  as it was as `instance.json.<UTC time>.backup`; the history page lists,
+  compares, restores and deletes them. There is no limit.
+- **Secrets:** the UI only names secret files; it never sees a password.
+  The worker reports secret files that are missing (`config.missing_secrets`
+  in `status.json`), and the connection test runs in the worker with the
+  password from its secrets directory.
+- **Preview:** the worker plans with the edited configuration, saved or
+  not, and writes nothing; the UI draws the result as a calendar with the
+  blocks' titles. Optionally (off by default) the worker also writes the
+  blocks to a temporary calendar on the server (`MKCALENDAR`), deleted
+  after 30 minutes or when discarded; servers that cannot create calendars
+  are reported as such.
+- **Login:** a token and a TOTP code (authenticator app), then a session
+  cookie (`HttpOnly`, `SameSite=Strict`, `Secure` with
+  `RECUPERO_UI_SECURE_COOKIE`). Give them as files
+  (`RECUPERO_UI_TOKEN_FILE`, `RECUPERO_UI_TOTP_FILE`, the TOTP secret in
+  base32), or the UI makes them at its first start, prints them once to its
+  log and keeps them in its state volume (`/state/login.json`; delete it to
+  start over). After five failed logins, logins pause for a minute.
+  `RECUPERO_UI_AUTH=none` turns the login off, only for a UI behind
+  something that already checks access.
+- **Security:** a strict Content Security Policy (everything from the UI
+  itself, nothing inline, no frames), CSRF token and origin check on every
+  change, no external assets: [markdown-pages.js](https://github.com/schreibtischhelden/markdown-pages.js)
+  and its libraries are installed from `ui/package-lock.json` (updated by
+  Dependabot) into the image. The pages are Markdown with `:::form` blocks
+  in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
+  of `instance.json`. Texts of the scripts are in
+  `ui/site/assets/i18n/en.json`, ready for translations.
+- **Behind a reverse proxy:** the proxy must pass the browser's `Host`
+  header on unchanged (nginx: `proxy_set_header Host $host;`; Caddy and
+  Traefik do so by default). The UI accepts a change only if the
+  `Origin` of the request names the same host and port as `Host`, and
+  refuses everything else with 403. Set `RECUPERO_UI_SECURE_COOKIE` when
+  the proxy serves HTTPS.
+- **Task titles** reach the UI only from the worker's memory, through its
+  internal API; neither writes them to disk or to the log.
+
+### The worker's internal API
+
+The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
+status, the current plan with titles, the connection test, the preview and
+its temporary calendar. The documents are described in
+`crates/recupero-config/src/api.rs`. **It has no login**: it listens on
+`127.0.0.1:8081` by default (`RECUPERO_API_ADDR`, `off` to turn it off);
+in Compose it listens on a network of its own (`internal`, no route out)
+that only the UI joins, and is never published.
+
+### Ports
+
+| Port | Service | Variable | Default bind | Published |
+| --- | --- | --- | --- | --- |
+| 8080 | Worker health check (`GET /healthz`) | `RECUPERO_HEALTH_ADDR` | `0.0.0.0:8080` | no, used inside the container |
+| 8081 | Worker internal API for the UI | `RECUPERO_API_ADDR` | `127.0.0.1:8081` | never |
+| 8082 | Configuration UI | `RECUPERO_UI_ADDR` | `127.0.0.1:8082` (image: `0.0.0.0:8082`) | on the host's loopback in the example; behind a reverse proxy with HTTPS otherwise |
+
+Each port can be changed and mapped freely; these defaults keep them apart.
 
 ## Development
 
@@ -251,6 +328,28 @@ export RECUPERO_SANDBOX_SCENARIO=full-week RECUPERO_SANDBOX_SEED_DATE=2027-03-28
 cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 cargo test -p recupero --features sandbox-tests -- schedule::
 ```
+
+### Working on the configuration UI
+
+The UI's pages and scripts are in `ui/site/`; markdown-pages.js and its
+libraries come from npm (`ui/package.json`, a pinned Git tag). The image
+build assembles them; for a local run, assemble them yourself (Node 22):
+
+```sh
+(cd ui && npm ci --ignore-scripts)
+sh ui/scripts/assemble.sh /tmp/recupero-site
+cargo run -p recupero -- worker &
+RECUPERO_UI_SITE_DIR=/tmp/recupero-site RECUPERO_CONFIG_DIR=config \
+  RECUPERO_UI_STATE_DIR=/tmp/recupero-ui-state cargo run -p recupero-ui -- serve
+docker build --target ui --tag recupero-ui .
+```
+
+`cargo test -p recupero-ui` tests the UI's HTTP layer with a temporary
+configuration. `scripts/ci-ui-sandbox.sh` starts a worker and the UI
+against the sandbox (with `writing.dry_run`) and runs
+`cargo test -p recupero-ui --features sandbox-tests --test sandbox`
+against them: login, connection test, preview, saving, conflicts and
+backups. It needs the variables above and `RECUPERO_UI_SITE_DIR`.
 
 ## Contributing and support
 

@@ -51,13 +51,37 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
-      - name: Build container image
-        run: docker build --tag recupero:ci .
+      # The scripts of the configuration UI, with the Node version of the
+      # image's site stage.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
 
-      - name: Smoke-test container image
+      - name: Test UI scripts
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run --if-present test
+
+      - name: Build container images
+        run: |
+          docker build --tag recupero:ci .
+          docker build --target ui --tag recupero-ui:ci .
+
+      - name: Smoke-test container images
         run: |
           docker run --rm recupero:ci --version
           docker run --rm recupero:ci schema instance | diff - schema/instance.schema.json
+          docker run --rm recupero-ui:ci --version
+          # The UI serves its site and answers its health check.
+          docker run -d --name ui-smoke -e RECUPERO_UI_AUTH=none recupero-ui:ci
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            docker exec ui-smoke /recupero-ui healthcheck && break
+            sleep 1
+          done
+          docker exec ui-smoke /recupero-ui healthcheck
+          docker rm -f ui-smoke
 
   # Integration tests against the sandbox (mock CalDAV server with test
   # data, github.com/recupero-app/sandbox). The action is pinned by SHA, so
@@ -91,15 +115,27 @@ jobs:
         with:
           seed-date: ${{ env.SEED_DATE }}
 
+      # The site of the configuration UI for the end-to-end test; runners
+      # have Node and git.
+      - name: Assemble UI site
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          scripts/assemble.sh "$RUNNER_TEMP/site"
+
       - name: Run integration tests
         env:
           RECUPERO_SANDBOX_URL: ${{ steps.sandbox.outputs.caldav-url }}
           RECUPERO_SANDBOX_USER: ${{ steps.sandbox.outputs.username }}
           RECUPERO_SANDBOX_PASSWORD: ${{ steps.sandbox.outputs.password }}
           RECUPERO_SANDBOX_SEED_DATE: ${{ env.SEED_DATE }}
+          RECUPERO_UI_SITE_DIR: ${{ runner.temp }}/site
         run: |
           cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
           cargo test --locked -p recupero --features sandbox-tests -- sync::
+          # The UI drives the worker over HTTP; its configuration has
+          # writing.dry_run, so it writes nothing to the sandbox.
+          scripts/ci-ui-sandbox.sh
           # These write to the sandbox, so they run last.
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::writes_blocks_to_the_sandbox
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::plans_subtasks_and_checklists_in_the_sandbox
