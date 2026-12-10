@@ -337,7 +337,7 @@ fn caldav_test(shared: &Shared, test: &CaldavTest) -> Response {
                 },
                 Err(_) => failed(CaldavError::SecretUnavailable, false),
             };
-            eprintln!("connection test of account \"{id}\": {}", outcome(&result));
+            eprintln!("connection test of a saved account: {}", outcome(&result));
             result
         }
         (None, Some(new)) => {

@@ -283,8 +283,8 @@ its choosing:
 - **The answer is a summary:** whether the server answered, whether it
   accepted the credentials, the calendars found with their paths, display
   names and kinds, and an error category. No body or header of the
-  server's answers reaches the UI, and the log names only the account id
-  and the outcome.
+  server's answers reaches the UI, and the log names only whether a saved
+  or a new account was tested and the outcome.
 - **Rate limit:** at most five connection tests a minute (then 429); one
   preview at a time (409).
 
