@@ -1,0 +1,62 @@
+/* Recupero UI: layout on top of Pico CSS. No inline styles anywhere: the
+   Content Security Policy allows styles from this site only. */
+:root {
+	--rc-block: #3b6ea5;
+	--rc-travel: #8a6d3b;
+	--rc-busy: #8c8c8c;
+}
+
+.skip-link { position: absolute; left: -999px; }
+.skip-link:focus { left: 1rem; top: 1rem; z-index: 10; }
+
+.rc-layout { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; }
+#sidebar { padding: 1.25rem 1rem; border-right: 1px solid var(--pico-muted-border-color); }
+#sidebar ul { list-style: none; padding: 0; margin: 0; }
+#sidebar li { list-style: none; margin: 0; padding: 0.15rem 0; }
+#sidebar a[aria-current] { font-weight: 600; }
+.rc-brand { font-size: 1.3rem; font-weight: 700; text-decoration: none; display: block; margin-bottom: 1rem; }
+.rc-content { padding: 1.25rem 2rem; max-width: 70rem; }
+@media (max-width: 48rem) {
+	.rc-layout { grid-template-columns: 1fr; }
+	#sidebar { border-right: none; border-bottom: 1px solid var(--pico-muted-border-color); }
+	.rc-content { padding: 1rem; }
+}
+
+#rc-bar { position: sticky; top: 0; z-index: 5; padding: 0.5rem 1rem; margin-bottom: 1rem;
+	background: var(--pico-card-background-color); border: 1px solid var(--pico-primary-border); border-radius: var(--pico-border-radius); }
+#rc-bar p { margin: 0.25rem 0; }
+
+.rc-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }
+.rc-actions > * { width: auto; margin: 0; }
+.rc-row-actions { white-space: nowrap; text-align: right; }
+.rc-row-actions button { width: auto; margin: 0 0 0 0.25rem; padding: 0.2rem 0.6rem; font-size: 0.85rem; }
+form[data-mdp-form] button { width: auto; margin-right: 0.5rem; }
+
+.rc-msg { padding: 0.5rem 0.75rem; border-radius: var(--pico-border-radius); border-left: 4px solid var(--pico-muted-color); }
+.rc-ok { border-left-color: #3c8f4a; }
+.rc-warn { border-left-color: #c58b00; }
+.rc-error { border-left-color: #c0392b; }
+.rc-muted { color: var(--pico-muted-color); }
+.rc-field-error { color: #c0392b; display: block; margin-top: -0.5rem; margin-bottom: 0.75rem; }
+.rc-editing { font-weight: 600; }
+
+.rc-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
+.rc-dl dt { color: var(--pico-muted-color); }
+.rc-dl dd { margin: 0; }
+
+.rc-diff { white-space: pre-wrap; font-size: 0.8rem; max-height: 30rem; overflow: auto; }
+.rc-diff .rc-add { background: rgba(60, 143, 74, 0.18); display: block; }
+.rc-diff .rc-del { background: rgba(192, 57, 43, 0.18); display: block; }
+.rc-diff .rc-skip { color: var(--pico-muted-color); }
+.rc-json { font-family: var(--pico-font-family-monospace); font-size: 0.85rem; }
+
+.rc-week-scroll { overflow-x: auto; margin: 1rem 0; }
+.rc-week { display: flex; gap: 2px; min-width: max-content; }
+.rc-day { width: 9rem; }
+.rc-day-head { font-size: 0.8rem; font-weight: 600; text-align: center; padding: 0.25rem; }
+.rc-day-body { position: relative; background: repeating-linear-gradient(to bottom, var(--pico-muted-border-color) 0 1px, transparent 1px 40px); }
+.rc-entry { position: absolute; left: 2px; right: 2px; overflow: hidden; font-size: 0.7rem; line-height: 1.1; padding: 1px 3px;
+	border-radius: 3px; color: #fff; }
+.rc-block { background: var(--rc-block); }
+.rc-travel { background: var(--rc-travel); }
+.rc-busy { background: var(--rc-busy); left: 40%; opacity: 0.85; }

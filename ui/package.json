@@ -1,0 +1,10 @@
+{
+  "name": "recupero-ui-site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Front-end libraries of the Recupero configuration UI, copied into the UI image by scripts/assemble.sh",
+  "license": "MIT",
+  "dependencies": {
+    "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.1.1"
+  }
+}

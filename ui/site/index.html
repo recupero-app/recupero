@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="referrer" content="no-referrer">
+	<!-- The server sends the Content Security Policy as a header: everything
+	     from this site only, nothing inline. Behaviour lives in assets/. -->
+	<title>Recupero</title>
+	<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="assets/vendor/pico/pico.min.css">
+	<link rel="stylesheet" href="assets/app.css">
+	<script src="markdown-pages.js"></script>
+	<script src="assets/setup.js"></script>
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<div class="rc-layout">
+		<header id="sidebar"></header>
+		<div class="rc-content">
+			<div id="rc-bar" hidden></div>
+			<main id="main" tabindex="-1"><p aria-busy="true">Loading…</p></main>
+			<footer></footer>
+		</div>
+	</div>
+	<noscript><p>The configuration UI needs JavaScript.</p></noscript>
+	<script src="assets/api.js"></script>
+	<script src="assets/configui.js"></script>
+	<script src="assets/views.js"></script>
+</body>
+</html>

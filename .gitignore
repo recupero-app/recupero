@@ -11,3 +11,6 @@
 *.swp
 .DS_Store
 Thumbs.db
+
+# Front-end libraries of the configuration UI (npm ci in ui/)
+/ui/node_modules/

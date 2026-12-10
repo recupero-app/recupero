@@ -1,0 +1,352 @@
+/* Recupero UI: the views that are not forms – status, connection test,
+   collections, preview, JSON, history and login. Each fills a
+   <div data-rc-view="…"> of its page. */
+(function () {
+	'use strict';
+
+	const RC = window.RC;
+	const t = RC.t;
+	const el = RC.el;
+	const views = {};
+	RC.views = views;
+
+	const dl = (pairs) => el('dl', { class: 'rc-dl' }, pairs.filter(Boolean).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])]));
+
+	/* ---------- status ---------- */
+
+	views.status = async function (root) {
+		const [{ status, data }, plan] = await Promise.all([RC.api('GET', '/api/status'), RC.api('GET', '/api/plan')]);
+		if (status !== 200) {
+			RC.message(root, t('worker_unreachable', { message: (data && data.error) || status }), 'error');
+			return;
+		}
+		const out = [];
+		const config = data.config;
+		const file = RC.config.file || {};
+		out.push(el('h2', { text: t('config_state') }), dl([
+			[t('config_state'), t('state_' + config.state)],
+			[t('planned_at'), RC.time(config.loaded_at)],
+		]));
+		if (file.hash && config.active_hash !== file.hash) out.push(el('p', { class: 'rc-msg rc-warn', text: t('file_differs') }));
+		if (config.missing_secrets && config.missing_secrets.length) {
+			out.push(el('p', { class: 'rc-msg rc-error', text: t('missing_secrets', { names: config.missing_secrets.join(', ') }) }));
+		}
+		if (config.last_error) {
+			const e = config.last_error;
+			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
+		}
+
+		if (data.sync) {
+			const s = data.sync;
+			out.push(el('h2', { text: t('sync') }), dl([
+				[t('last_sync'), RC.time(s.last_sync_at)],
+				[t('last_success'), RC.time(s.last_success_at)],
+				['', t('open_tasks', { open: s.open_task_count, all: s.task_count })],
+			]));
+			s.sources.forEach((src) => {
+				out.push(el('p', { class: src.error ? 'rc-msg rc-error' : 'rc-muted', text: src.id + ': ' + (src.error || t('open_tasks', { open: src.open_task_count, all: src.task_count })) }));
+			});
+		}
+
+		const titles = {};
+		const view = plan.status === 200 ? plan.data : null;
+		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
+		if (data.plan) {
+			const p = data.plan;
+			out.push(el('h2', { text: t('plan') }), dl([
+				[t('planned_at'), RC.time(p.planned_at)],
+				[t('scheduled'), String(p.scheduled_task_count)],
+				[t('conflicts'), String(p.conflict_count)],
+				[t('deferred'), String(p.deferred_task_count)],
+				[t('overdue'), String(p.overdue_task_count)],
+			]));
+			if (p.conflicts.length) {
+				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
+			}
+			if (p.writes) {
+				const w = p.writes;
+				out.push(el('h3', { text: t('writes') + ': ' + w.calendar }));
+				if (w.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
+				out.push(el('p', { text: t('writes_counts', { created: w.created, updated: w.updated, deleted: w.deleted, blocks: w.block_count, fixed: w.fixed_count }) }));
+				if (w.error) out.push(el('p', { class: 'rc-msg rc-error', text: w.error }));
+			}
+			out.push(el('h3', { text: t('calendars') }));
+			p.calendars.forEach((c) => out.push(el('p', { class: c.error ? 'rc-msg rc-error' : 'rc-muted', text: c.id + ': ' + (c.error || c.event_count + ' ' + t('events')) })));
+		}
+		if (view && view.blocks.length) {
+			const now = new Date().toISOString();
+			out.push(el('h2', { text: t('next_blocks') }), el('ul', {}, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', { text: RC.time(b.start) + ' – ' + blockTitle(b) }))));
+		}
+		root.replaceChildren(...out);
+	};
+
+	function blockTitle(b) {
+		if (b.travel) return t(b.travel === 'to' ? 'travel_to' : 'travel_back') + ': ' + b.title;
+		return b.title + (b.context ? ' (' + b.context + ')' : '');
+	}
+
+	/* ---------- connection test (accounts) and collections (sources) ---------- */
+
+	function rememberCollections(collections) {
+		sessionStorage.setItem('recupero-collections', JSON.stringify(collections));
+	}
+
+	views.caldavTest = async function (account) {
+		const root = document.querySelector('[data-rc-view="caldav-test"], [data-rc-view="collections"]');
+		if (!root) return;
+		root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		RC.message(root, t('testing'));
+		const { status, data } = await RC.api('POST', '/api/caldav-test', { account: account });
+		if (status !== 200) {
+			RC.message(root, t('connection_failed', { message: (data && data.error) || status }), 'error');
+			return;
+		}
+		if (!data.ok) {
+			RC.message(root, t('connection_failed', { message: data.error }), 'error');
+			return;
+		}
+		rememberCollections(data.collections);
+		root.replaceChildren(
+			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok', { home: data.home }) }),
+			el('h3', { text: t('collections') }),
+			el('table', { class: 'rc-list' }, [el('tbody', {}, data.collections.map((c) => el('tr', {}, [
+				el('td', {}, [el('code', { text: c.path })]),
+				el('td', { text: c.name || '' }),
+				el('td', { text: [c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', ') }),
+			])))]),
+		);
+	};
+
+	/* Testing the account currently in the form, before it is saved. */
+	views['caldav-test'] = function (root) {
+		const form = document.querySelector('main form[data-mdp-form]');
+		if (!form) return;
+		const button = RC.button(t('test_connection'), () => {
+			const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
+			views.caldavTest({
+				type: 'caldav',
+				id: value('id') || 'test',
+				url: value('caldav_url').trim(),
+				username: value('user_name').trim(),
+				password: { secret_file: value('password_secret_file').trim() },
+			});
+		});
+		form.querySelector('button[type="submit"]').after(button);
+		root.replaceChildren();
+	};
+
+	views.collections = function (root) {
+		const accounts = (RC.config.instance.accounts || []);
+		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('find_collections', { account: a.id }), () => views.caldavTest(a)))));
+	};
+
+	/* ---------- preview ---------- */
+
+	const HOUR_PX = 40;
+
+	function weekGrid(view) {
+		const tz = view.timezone;
+		const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
+		const minutesOfDay = (iso) => {
+			const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
+			const get = (type) => Number(parts.find((p) => p.type === type).value);
+			return get('hour') * 60 + get('minute');
+		};
+		const entries = view.blocks.map((b) => ({ start: b.start, end: b.end, title: blockTitle(b), kind: b.travel ? 'travel' : 'block' }))
+			.concat(view.busy.map((b) => ({ start: b.start, end: b.end, title: b.title || t('busy'), kind: 'busy' })));
+		const days = {};
+		entries.forEach((e) => {
+			const key = dayKey(e.start);
+			(days[key] = days[key] || []).push(e);
+		});
+		const keys = Object.keys(days).sort().slice(0, 14);
+		const grid = el('div', { class: 'rc-week' });
+		keys.forEach((key) => {
+			const column = el('div', { class: 'rc-day' }, [el('div', { class: 'rc-day-head', text: new Date(key + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) })]);
+			const body = el('div', { class: 'rc-day-body' });
+			body.style.height = (24 * HOUR_PX) + 'px';
+			days[key].forEach((e) => {
+				const start = minutesOfDay(e.start);
+				const sameDay = dayKey(e.end) === key;
+				const end = sameDay ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
+				const node = el('div', { class: 'rc-entry rc-' + e.kind, title: e.title, text: e.title });
+				// Positions are set through the CSSOM, which the CSP allows.
+				node.style.top = (start / 60 * HOUR_PX) + 'px';
+				node.style.height = ((end - start) / 60 * HOUR_PX) + 'px';
+				body.appendChild(node);
+			});
+			column.appendChild(body);
+			grid.appendChild(column);
+		});
+		return el('div', { class: 'rc-week-scroll' }, [grid]);
+	}
+
+	views.preview = function (root) {
+		const draft = RC.draftInstance();
+		const checkbox = el('input', { type: 'checkbox', id: 'rc-preview-calendar' });
+		const result = el('div');
+		const run = async () => {
+			result.replaceChildren(el('p', { 'aria-busy': 'true', text: t('preview_running') }));
+			const instance = draft || (RC.config.file && RC.config.file.instance) || RC.config.instance;
+			const { status, data } = await RC.api('POST', '/api/preview', { instance: instance, calendar: checkbox.checked });
+			if (status !== 200) {
+				RC.message(result, data && data.path ? t('invalid_at', { path: data.path, message: data.error }) : t('invalid', { message: (data && data.error) || status }), 'error');
+				return;
+			}
+			const out = [];
+			data.errors.forEach((e) => out.push(el('p', { class: 'rc-msg rc-error', text: e })));
+			const cal = data.preview_calendar;
+			if (cal) {
+				if (cal.error && !cal.path) {
+					out.push(el('p', { class: 'rc-msg rc-warn', text: t('preview_calendar_failed', { message: cal.error }) }));
+				} else {
+					const discard = RC.button(t('preview_discard_calendar'), async () => {
+						await RC.api('DELETE', '/api/preview/' + encodeURIComponent(cal.id));
+						discard.disabled = true;
+					});
+					out.push(el('p', { class: 'rc-msg rc-ok' }, [t('preview_calendar_made', { path: cal.path, expires: RC.time(cal.expires_at) }), ' ', discard]));
+					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
+				}
+			}
+			out.push(weekGrid(data));
+			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
+				el('td', { text: task.title }),
+				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
+				el('td', { text: task.planned_minutes + ' min' }),
+			])))]));
+			result.replaceChildren(...out);
+		};
+		root.replaceChildren(
+			el('p', { class: 'rc-muted', text: t(draft ? 'preview_source_draft' : 'preview_source_file') }),
+			el('label', { for: 'rc-preview-calendar' }, [checkbox, ' ' + t('preview_calendar', { minutes: 30 })]),
+			el('button', { type: 'button', text: t('preview_run'), onclick: run }),
+			result,
+		);
+	};
+
+	/* ---------- JSON ---------- */
+
+	views.json = function (root) {
+		const file = RC.config.file || {};
+		const draft = RC.draftInstance();
+		const area = el('textarea', { class: 'rc-json', rows: 28, spellcheck: 'false', 'aria-label': 'instance.json' });
+		area.value = draft ? RC.pretty(draft) : file.text || RC.pretty(RC.emptyInstance());
+		const out = el('div');
+		const check = async () => {
+			let value;
+			try {
+				value = JSON.parse(area.value);
+			} catch (e) {
+				RC.message(out, t('json_not_json', { message: e.message }), 'error');
+				return false;
+			}
+			const { data } = await RC.api('POST', '/api/validate', { instance: value });
+			if (data && data.ok) {
+				RC.message(out, t('json_valid'), 'ok');
+				return true;
+			}
+			RC.message(out, data && data.path ? t('invalid_at', { path: data.path, message: data.error }) : t('invalid', { message: data ? data.error : '?' }), 'error');
+			return false;
+		};
+		if (file.error) RC.message(out, t('invalid_at', { path: file.error.path || '/', message: file.error.message }), 'error');
+		root.replaceChildren(area, el('div', { class: 'rc-actions' }, [
+			RC.button(t('json_validate'), check),
+			el('button', { type: 'button', text: t('save'), onclick: async () => {
+				if (await check()) await RC.save(out, { text: area.value, base: file.hash || null });
+			} }),
+		]), out);
+	};
+
+	/* ---------- history ---------- */
+
+	views.history = async function (root) {
+		const { status, data } = await RC.api('GET', '/api/backups');
+		if (status !== 200) {
+			RC.message(root, t('invalid', { message: (data && data.error) || status }), 'error');
+			return;
+		}
+		if (!data.length) {
+			RC.message(root, t('history_empty'));
+			return;
+		}
+		const detail = el('div', { class: 'rc-detail' });
+		const read = async (name) => (await RC.api('GET', '/api/backups/' + encodeURIComponent(name))).data;
+		const rows = data.map((backup) => el('tr', {}, [
+			el('td', { text: RC.time(backup.created) }),
+			el('td', {}, [el('code', { text: backup.name })]),
+			el('td', { class: 'rc-row-actions' }, [
+				RC.button(t('view'), async () => {
+					const b = await read(backup.name);
+					detail.replaceChildren(el('h3', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
+				}),
+				RC.button(t('compare'), async () => {
+					const b = await read(backup.name);
+					const current = (await RC.api('GET', '/api/config')).data;
+					detail.replaceChildren(el('h3', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
+				}),
+				RC.button(t('restore'), async () => {
+					const current = (await RC.api('GET', '/api/config')).data;
+					const { status: s, data: d } = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
+					if (s === 200) {
+						sessionStorage.removeItem('recupero-draft');
+						RC.message(detail, t('restored'), 'ok');
+						views.history(root);
+					} else {
+						RC.message(detail, t('invalid', { message: (d && d.error) || s }), 'error');
+					}
+				}),
+				RC.button(t('remove'), async () => {
+					if (!window.confirm(t('confirm_delete', { name: backup.name }))) return;
+					await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
+					views.history(root);
+				}),
+			]),
+		]));
+		root.replaceChildren(el('table', { class: 'rc-list' }, [el('tbody', {}, rows)]), detail);
+	};
+
+	/* ---------- login ---------- */
+
+	views.login = function (root) {
+		if (RC.session.auth === 'none') {
+			RC.message(root, t('login_none'));
+			return;
+		}
+		if (RC.session.authenticated) {
+			root.replaceChildren(el('p', { text: t('logged_in') }), el('button', { type: 'button', class: 'secondary', text: t('logout'), onclick: async () => {
+				await RC.api('POST', '/api/logout');
+				sessionStorage.clear();
+				window.location.href = '?page=login';
+			} }));
+			return;
+		}
+		const token = el('input', { type: 'password', id: 'rc-token', autocomplete: 'current-password', required: true });
+		const code = el('input', { type: 'text', id: 'rc-code', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6', required: true });
+		const out = el('div');
+		const form = el('form', {}, [
+			el('label', { for: 'rc-token', text: t('login_token') }), token,
+			el('label', { for: 'rc-code', text: t('login_code') }), code,
+			el('button', { type: 'submit', text: t('login') }),
+			out,
+			el('p', { class: 'rc-muted', text: t('login_help') }),
+		]);
+		form.addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const { status, data } = await RC.api('POST', '/api/login', { token: token.value.trim(), code: code.value.trim() });
+			if (status === 200) {
+				window.location.href = '.';
+			} else {
+				RC.message(out, t('login_failed', { message: (data && data.error) || status }), 'error');
+			}
+		});
+		root.replaceChildren(form);
+	};
+
+	RC.onPage((main) => {
+		const jobs = Array.from(main.querySelectorAll('[data-rc-view]')).map((node) => {
+			const view = views[node.getAttribute('data-rc-view')];
+			return view ? view(node) : null;
+		});
+		return Promise.all(jobs);
+	});
+})();
