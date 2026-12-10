@@ -13,13 +13,17 @@
 //! | `POST /v1/preview`           | [`PreviewRequest`]   | [`PlanView`]      |
 //! | `DELETE /v1/preview/<id>`    |                      | `204`             |
 //!
-//! Errors are answered with a 4xx or 5xx status and an [`ApiError`].
+//! Errors are answered with a 4xx or 5xx status and an [`ApiError`]. More
+//! than [`CALDAV_TESTS_PER_MINUTE`] connection tests within a minute are
+//! answered with 429; one preview runs at a time, others get 409.
 //!
 //! [`Status`]: crate::Status
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, Conflict, WriteStatus};
+use crate::{Conflict, Id, WriteStatus};
 
 /// Prefix of every path of this version of the API.
 pub const API_PREFIX: &str = "/v1";
@@ -34,28 +38,87 @@ pub struct ApiError {
     pub path: Option<String>,
 }
 
-/// Asks the worker to connect to a `CalDAV` account with the password
-/// from its secrets directory and to list what it finds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Asks the worker to connect to a `CalDAV` account and to list what it
+/// finds: either an account of the saved `instance.json`, by id, with its
+/// URL, user name and secret file as saved there; or a new account that is
+/// not saved yet, with a password typed once for this test.
+///
+/// A saved account's secret goes only to that account's URL: a request
+/// cannot pair a URL with a secret file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaldavTest {
-    pub account: Account,
+    /// Id of an account in the saved `instance.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Id>,
+    /// An account that is not saved yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_account: Option<NewAccount>,
 }
 
-/// The outcome of a [`CaldavTest`].
+/// An account to test before it is saved. The password is used for this
+/// one test only: it is never stored, logged or sent back.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAccount {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for NewAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewAccount")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The outcome of a [`CaldavTest`]: a summary only. Nothing the server
+/// sent is passed on but the calendars' paths, display names and kinds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaldavResult {
-    pub ok: bool,
+    /// The server answered over HTTP.
+    pub reachable: bool,
+    /// The server accepted the user name and password and named the
+    /// calendar home.
+    pub auth_ok: bool,
     /// What went wrong, if something did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// The calendar home, if it was found.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub home: Option<String>,
-    /// The calendars found in it.
+    pub error: Option<CaldavError>,
+    /// The calendars found.
     #[serde(default)]
     pub collections: Vec<CollectionInfo>,
 }
+
+/// Why a [`CaldavTest`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaldavError {
+    /// The account's secret file is missing or cannot be read.
+    SecretUnavailable,
+    /// The URL is not usable.
+    InvalidUrl,
+    /// No connection: unknown host, refused, timed out.
+    Unreachable,
+    /// The server's TLS certificate is not trusted, or the handshake
+    /// failed.
+    Tls,
+    /// The server refused the user name or password (HTTP 401 or 403).
+    AuthFailed,
+    /// The server redirected to another scheme, host or port, or too
+    /// often; the redirect was not followed.
+    RedirectRefused,
+    /// No `CalDAV` found at the URL.
+    NotCaldav,
+    /// The server answered with another error.
+    ServerError,
+}
+
+/// Connection tests allowed per minute.
+pub const CALDAV_TESTS_PER_MINUTE: usize = 5;
 
 /// A calendar found on an account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +134,9 @@ pub struct CollectionInfo {
 
 /// Asks the worker to plan with a configuration that is not saved: it
 /// reads the task lists and calendars of that configuration and plans,
-/// but writes nothing to the target calendar and nothing to disk.
+/// but writes nothing to the target calendar and nothing to disk. Its
+/// accounts must be those of the saved `instance.json`, unchanged, so a
+/// preview cannot pair a URL with a secret file either.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRequest {

@@ -10,6 +10,8 @@ mod client;
 mod event;
 mod ical;
 mod task;
+#[cfg(any(test, feature = "test-server"))]
+pub mod test_server;
 mod write;
 mod xml;
 

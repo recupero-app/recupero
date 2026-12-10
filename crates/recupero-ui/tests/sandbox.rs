@@ -4,8 +4,9 @@
 //! up and planning, a conflicting save and the backups.
 //!
 //! Needs `RECUPERO_UI_URL`, `RECUPERO_UI_TOKEN`, `RECUPERO_UI_TOTP` (base32),
-//! `RECUPERO_SANDBOX_URL`, `RECUPERO_SANDBOX_USER` and the sandbox password
-//! in the worker's secrets directory as `RECUPERO_SANDBOX_SECRET_FILE`.
+//! `RECUPERO_SANDBOX_URL`, `RECUPERO_SANDBOX_USER`, the sandbox password as
+//! `RECUPERO_SANDBOX_PASSWORD` (for the test of the unsaved account) and in
+//! the worker's secrets directory as `RECUPERO_SANDBOX_SECRET_FILE`.
 //! The configuration it saves has `writing.dry_run`, so nothing is written
 //! to the sandbox.
 
@@ -122,7 +123,8 @@ fn configures_and_observes_the_worker_through_the_ui() {
     let csp = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'"));
 
-    // The connection test lists the sandbox's calendars.
+    // The connection test of the account before it is saved, with the
+    // password typed once, lists the sandbox's calendars.
     let account = json!({
         "id": "sandbox",
         "type": "caldav",
@@ -130,14 +132,15 @@ fn configures_and_observes_the_worker_through_the_ui() {
         "username": var("RECUPERO_SANDBOX_USER"),
         "password": {"secret_file": var("RECUPERO_SANDBOX_SECRET_FILE")},
     });
-    let (status, test) = ui.call(
-        "POST",
-        "/api/caldav-test",
-        Some(&json!({"account": account})),
-        true,
-    );
+    let new_account = json!({"new_account": {
+        "url": var("RECUPERO_SANDBOX_URL"),
+        "username": var("RECUPERO_SANDBOX_USER"),
+        "password": var("RECUPERO_SANDBOX_PASSWORD"),
+    }});
+    let (status, test) = ui.call("POST", "/api/caldav-test", Some(&new_account), true);
     assert_eq!(status, 200, "{test}");
-    assert_eq!(test["ok"], true, "{test}");
+    assert_eq!(test["auth_ok"], true, "{test}");
+    assert!(test["error"].is_null(), "{test}");
     let collections = test["collections"].as_array().unwrap();
     let target = collections
         .iter()
@@ -169,6 +172,36 @@ fn configures_and_observes_the_worker_through_the_ui() {
     assert_eq!(error["ok"], false);
     assert_eq!(error["path"], "/timezone");
 
+    // Not saved yet: neither a test by id nor a preview uses the secret.
+    let by_id = json!({"account": "sandbox"});
+    assert_eq!(
+        ui.call("POST", "/api/caldav-test", Some(&by_id), true).0,
+        422
+    );
+    let (status, refused) = ui.call(
+        "POST",
+        "/api/preview",
+        Some(&json!({"instance": instance})),
+        true,
+    );
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["path"], "/accounts/0");
+
+    // Without the CSRF token nothing is saved.
+    let (_, current) = ui.call("GET", "/api/config", None, false);
+    let base_hash = current["hash"].clone();
+    let save = json!({"instance": instance, "base_hash": base_hash});
+    assert_eq!(ui.call("PUT", "/api/config", Some(&save), false).0, 403);
+
+    let (status, saved) = ui.call("PUT", "/api/config", Some(&save), true);
+    assert_eq!(status, 200, "{saved}");
+    let hash = saved["hash"].as_str().unwrap().to_owned();
+
+    // Saved, the account is tested by id with its secret file.
+    let (status, test) = ui.call("POST", "/api/caldav-test", Some(&by_id), true);
+    assert_eq!(status, 200, "{test}");
+    assert_eq!(test["auth_ok"], true, "{test}");
+
     // The preview plans the sandbox's to-dos with titles.
     let (status, preview) = ui.call(
         "POST",
@@ -184,16 +217,6 @@ fn configures_and_observes_the_worker_through_the_ui() {
             .iter()
             .all(|t| t["title"].as_str().is_some_and(|s| !s.is_empty()))
     );
-
-    // Without the CSRF token nothing is saved.
-    let (_, current) = ui.call("GET", "/api/config", None, false);
-    let base_hash = current["hash"].clone();
-    let save = json!({"instance": instance, "base_hash": base_hash});
-    assert_eq!(ui.call("PUT", "/api/config", Some(&save), false).0, 403);
-
-    let (status, saved) = ui.call("PUT", "/api/config", Some(&save), true);
-    assert_eq!(status, 200, "{saved}");
-    let hash = saved["hash"].as_str().unwrap().to_owned();
 
     // The worker takes it up, reads the sources and plans.
     wait_for(

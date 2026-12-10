@@ -22,6 +22,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use recupero_config::api::CaldavTest;
+
 use crate::auth::{self, Auth, LoginError, Mode};
 use crate::hosts::AllowedHosts;
 use crate::site::Site;
@@ -61,7 +63,10 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/status", get(worker_status))
         .route("/api/plan", get(worker_plan))
-        .route("/api/caldav-test", post(caldav_test))
+        .route(
+            "/api/caldav-test",
+            post(caldav_test).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
         .route("/api/preview", post(preview))
         .route("/api/preview/{id}", delete(discard_preview))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), guard));
@@ -474,8 +479,27 @@ async fn worker_plan(State(app): State<Arc<App>>) -> Response {
     forward(app, "GET", "/plan".into(), None).await
 }
 
+/// A connection test: a saved account by id, or a new account with a
+/// password typed for this test only. The request is checked here and
+/// passed on as parsed; the password is neither kept nor logged.
 async fn caldav_test(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    forward(app, "POST", "/caldav-test".into(), Some(body)).await
+    // serde's message could quote what was sent, a password too.
+    let Ok(test) = serde_json::from_slice::<CaldavTest>(&body) else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid request: send the id of a saved account, or a new account with url, username and password",
+        );
+    };
+    if test.account.is_some() == test.new_account.is_some() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "send either the id of a saved account or a new account",
+        );
+    }
+    let Ok(body) = serde_json::to_vec(&test) else {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed");
+    };
+    forward(app, "POST", "/caldav-test".into(), Some(Bytes::from(body))).await
 }
 
 async fn preview(State(app): State<Arc<App>>, body: Bytes) -> Response {

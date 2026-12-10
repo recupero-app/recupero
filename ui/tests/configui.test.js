@@ -114,3 +114,20 @@ console.log('hours ok');
 	assert.ok(!C.readForm(cf, cat, {}, null), 'category names compare without case');
 	console.log('edits ok');
 }
+
+// A connection test names a saved, unchanged account by id; anything else
+// needs a password typed for the test, and never pairs a URL with a secret file.
+{
+	const saved = { accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example/', username: 'u', password: { secret_file: 'home_pw' } }] };
+	const home = RC.clone(saved.accounts[0]);
+	assert.deepStrictEqual(C.savedTest(home, saved), { account: 'home' });
+	assert.strictEqual(C.savedTest(Object.assign({}, home, { url: 'https://elsewhere.example/' }), saved), null);
+	assert.strictEqual(C.savedTest(Object.assign({}, home, { username: 'v' }), saved), null);
+	assert.strictEqual(C.savedTest(Object.assign({}, home, { password: { secret_file: 'other_pw' } }), saved), null);
+	assert.strictEqual(C.savedTest(Object.assign({}, home, { id: 'new' }), saved), null);
+	assert.strictEqual(C.savedTest(home, null), null);
+	const request = C.newTest(Object.assign({}, home, { url: 'https://elsewhere.example/' }), 'typed');
+	assert.deepStrictEqual(request, { new_account: { url: 'https://elsewhere.example/', username: 'u', password: 'typed' } });
+	assert.ok(!JSON.stringify(request).includes('secret_file'));
+	console.log('connection test requests ok');
+}

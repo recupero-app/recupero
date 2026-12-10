@@ -180,7 +180,11 @@ fn sweep_previews(shared: &Arc<Shared>, instance: Instance) {
 
 /// Starts the internal API, if it is on.
 fn start_api(options: &Options) -> Result<Arc<Shared>, String> {
-    let shared = Shared::new(options.secrets_dir.clone(), options.data_dir.clone());
+    let shared = Shared::new(
+        options.config_dir.clone(),
+        options.secrets_dir.clone(),
+        options.data_dir.clone(),
+    );
     if let Some(addr) = options.api_addr {
         let bound =
             api::serve(addr, &shared).map_err(|e| format!("cannot listen on {addr}: {e}"))?;

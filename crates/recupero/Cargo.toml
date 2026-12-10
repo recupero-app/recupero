@@ -27,4 +27,5 @@ serde_json = "1.0.154"
 sandbox-tests = []
 
 [dev-dependencies]
+recupero-caldav = { path = "../recupero-caldav", features = ["test-server"] }
 tempfile = "3.27.0"
