@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use jiff::civil::time;
 use jiff::tz::TimeZone;
 use recupero_caldav::{Agent, Client, Event, EventStatus, Task, agent};
+use recupero_config::api::{BlockView, BusyView, PlanView, TaskView};
 use recupero_config::{
     Account, BusyMode, Calendar, Conflict, ConflictReason, DayHours, Instance, NextBlock,
     PlanStatus, Planning, WriteStatus, write_atomic,
@@ -43,11 +44,33 @@ pub struct Scheduler {
     /// [`Calendars::fingerprint`] after the last read.
     fingerprint: Option<u64>,
     last_write_at: Option<String>,
+    /// Whether the scheduler writes: blocks to the target calendar, the
+    /// ledger and `plan.json`. A preview reads only.
+    persist: bool,
+    /// The last plan as the UI shows it, with titles. Kept in memory only.
+    view: Option<PlanView>,
 }
 
 impl Scheduler {
+    /// A scheduler that plans with an unsaved configuration: it reads the
+    /// ledger in `data_dir` but writes nothing, neither to the target
+    /// calendar nor to disk.
+    pub fn preview(secrets_dir: &Path, data_dir: &Path) -> Self {
+        Self {
+            persist: false,
+            ..Self::new(secrets_dir, data_dir)
+        }
+    }
+
+    /// The last plan with titles, for the internal API.
+    pub fn view(&self) -> Option<&PlanView> {
+        self.view.as_ref()
+    }
+
     pub fn new(secrets_dir: &Path, data_dir: &Path) -> Self {
         Self {
+            persist: true,
+            view: None,
             calendars: Calendars::new(secrets_dir),
             agent: agent(),
             secrets_dir: secrets_dir.to_owned(),
@@ -87,6 +110,10 @@ impl Scheduler {
     /// already in the target calendar, writes the changes there and
     /// `plan.json`, and reports the result. Uses the calendars as last read
     /// by [`Scheduler::poll`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass from tasks to blocks, best read in order"
+    )]
     pub fn plan(
         &mut self,
         instance: &Instance,
@@ -101,12 +128,13 @@ impl Scheduler {
 
         // Busy time, and the trips to and from events, which depend on the
         // events alone.
-        let (mut busy, mut trips, mut trip_content) = {
+        let (mut busy, mut trips, mut trip_content, busy_view) = {
             let events = self.calendars.events();
             let blocking = blocking(instance, &tz, &events);
             let (trips, content) = travel::event_trips(instance, &tz, &blocking);
+            let busy_view = busy_view(&events, &blocking);
             let busy: Vec<planner::Busy> = blocking.into_iter().map(|(_, b)| b).collect();
-            (busy, trips, content)
+            (busy, trips, content, busy_view)
         };
         // Every kind of trip wanted, before the user's decisions count.
         let travel_keys: BTreeSet<UnitKey> = trips
@@ -166,6 +194,7 @@ impl Scheduler {
         }
 
         if let Some(ledger) = &self.ledger
+            && self.persist
             && self.ledger.as_ref() != before.as_ref()
             && let Err(error) = ledger.save(&self.ledger_path)
         {
@@ -188,6 +217,9 @@ impl Scheduler {
         conflicts.dedup();
 
         self.save_plan(&plan_json(&plan, &keys, &trips, &settings));
+        let view = plan_view(
+            instance, &plan, &keys, &trips, &content, &settings, busy_view,
+        );
         // From here on the plan speaks of to-dos.
         let task_of = |uid: &mut String| {
             if let Some(key) = keys.get(uid.as_str()) {
@@ -201,6 +233,12 @@ impl Scheduler {
         status.calendars = self.calendars.status();
         status.conflicts = conflicts;
         status.writes = write_status;
+        self.view = Some(PlanView {
+            conflicts: status.conflicts.clone(),
+            writes: status.writes.clone(),
+            errors: status.error.iter().cloned().collect(),
+            ..view
+        });
         (status, plan)
     }
 
@@ -252,7 +290,7 @@ impl Scheduler {
                 ..blocks::Applied::default()
             };
         }
-        if instance.writing.dry_run || ops.is_empty() {
+        if !self.persist || instance.writing.dry_run || ops.is_empty() {
             return blocks::count(ops);
         }
         match client(&self.agent, &self.secrets_dir, instance, target) {
@@ -267,8 +305,11 @@ impl Scheduler {
         }
     }
 
-    /// Writes `plan.json`.
+    /// Writes `plan.json`, unless this is a preview.
     fn save_plan(&self, plan: &serde_json::Value) {
+        if !self.persist {
+            return;
+        }
         let mut json = serde_json::to_vec_pretty(plan).expect("the plan serialises to JSON");
         json.push(b'\n');
         if let Err(error) = write_atomic(&self.plan_path, &json) {
@@ -291,7 +332,8 @@ impl Scheduler {
         let events = target.and_then(|t| self.calendars.current_events(t.id.as_str()));
         if let (Some(ledger), Some(events)) = (self.ledger.as_mut(), &events) {
             let found = blocks::reconcile(ledger, events, open, purge, now);
-            if found.any() {
+            // A preview changes only its own copy of the ledger.
+            if found.any() && self.persist {
                 eprintln!(
                     "target calendar: {} block(s) deleted, {} changed, {} released by hand, {} found again",
                     found.deleted, found.changed, found.released, found.adopted
@@ -309,7 +351,8 @@ impl Scheduler {
         dry_run: bool,
         now: Timestamp,
     ) -> WriteStatus {
-        if applied.wrote() && !dry_run {
+        // A preview writes nothing; it only counts what it would write.
+        if applied.wrote() && !dry_run && self.persist {
             self.last_write_at = Some(rfc3339(now));
             eprintln!(
                 "target calendar: {} block(s) created, {} moved or changed, {} deleted",
@@ -684,6 +727,97 @@ pub fn plan_json(
             "end": rfc3339(w.end),
         })).collect::<Vec<_>>(),
     })
+}
+
+/// The events that block time, with their calendar and title, for the UI.
+fn busy_view(events: &[(&str, &Event)], blocking: &[(&Event, planner::Busy)]) -> Vec<BusyView> {
+    blocking
+        .iter()
+        .map(|(event, busy)| BusyView {
+            calendar: events
+                .iter()
+                .find(|(_, e)| std::ptr::eq(*e, *event))
+                .map_or_else(String::new, |(c, _)| (*c).to_owned()),
+            title: event.summary.clone(),
+            start: rfc3339(busy.start),
+            end: rfc3339(busy.end),
+        })
+        .collect()
+}
+
+/// The plan as the UI shows it, with the titles of the blocks. Conflicts,
+/// writes and errors are added by the caller.
+fn plan_view(
+    instance: &Instance,
+    plan: &Plan,
+    keys: &BTreeMap<String, UnitKey>,
+    trips: &[blocks::Wanted],
+    content: &BTreeMap<UnitKey, Content>,
+    settings: &planner::Settings,
+    busy: Vec<BusyView>,
+) -> PlanView {
+    let context_id = |i: usize| {
+        settings
+            .contexts
+            .get(i)
+            .map_or_else(String::new, |c| c.id.as_str().to_owned())
+    };
+    let key = |uid: &str| keys.get(uid).cloned().unwrap_or_else(|| UnitKey::task(uid));
+    let title = |key: &UnitKey| {
+        content
+            .get(key)
+            .map_or_else(String::new, |c| c.title.clone())
+    };
+    let mut blocks: Vec<BlockView> = plan
+        .blocks
+        .iter()
+        .map(|b| {
+            let k = key(&b.uid);
+            BlockView {
+                title: title(&k),
+                task: k.task,
+                item: k.item,
+                travel: None,
+                context: context_id(b.context),
+                start: rfc3339(b.start),
+                end: rfc3339(b.end),
+            }
+        })
+        .chain(trips.iter().map(|w| BlockView {
+            title: title(&w.key),
+            task: w.key.task.clone(),
+            item: w.key.item.clone(),
+            travel: w.key.travel.map(|l| leg_name(l).to_owned()),
+            context: String::new(),
+            start: rfc3339(w.start),
+            end: rfc3339(w.end),
+        }))
+        .collect();
+    blocks.sort_by(|a, b| a.start.cmp(&b.start));
+    PlanView {
+        planned_at: now(),
+        horizon_end: rfc3339(plan.end),
+        timezone: instance.timezone.clone(),
+        blocks,
+        busy,
+        tasks: plan
+            .tasks
+            .iter()
+            .map(|t| {
+                let k = key(&t.uid);
+                TaskView {
+                    title: title(&k),
+                    task: k.task,
+                    item: k.item,
+                    outcome: outcome_name(t.outcome).to_owned(),
+                    overdue: t.overdue,
+                    planned_minutes: u64::try_from(t.planned.as_secs() / 60).unwrap_or(0),
+                    finish: t.finish.map(rfc3339),
+                }
+            })
+            .collect(),
+        ..PlanView::default()
+    }
 }
 
 /// The summary for `status.json`, without the calendar details.

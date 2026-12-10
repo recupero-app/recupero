@@ -1,8 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Version of the `status.json` format.
-pub const STATUS_SCHEMA_VERSION: u32 = 1;
+/// Version of the `status.json` format. 2 added `config.missing_secrets`.
+pub const STATUS_SCHEMA_VERSION: u32 = 2;
 
 /// File name of the worker's status report inside the status directory.
 pub const STATUS_FILE_NAME: &str = "status.json";
@@ -42,6 +42,10 @@ pub struct ConfigStatus {
     pub loaded_at: Option<String>,
     /// Why the current `instance.json` is not in use, if it is not.
     pub last_error: Option<ConfigErrorInfo>,
+    /// Secret files the active configuration refers to that are not in
+    /// the secrets directory, by name. Never their content.
+    #[serde(default)]
+    pub missing_secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

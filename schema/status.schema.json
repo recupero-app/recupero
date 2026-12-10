@@ -162,6 +162,14 @@
             "null"
           ]
         },
+        "missing_secrets": {
+          "description": "Secret files the active configuration refers to that are not in\nthe secrets directory, by name. Never their content.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "state": {
           "$ref": "#/$defs/ConfigState"
         }

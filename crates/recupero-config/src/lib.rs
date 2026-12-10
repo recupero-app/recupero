@@ -4,6 +4,7 @@
 //! two: the UI writes `instance.json`, the worker reads it and reports its
 //! state in `status.json`.
 
+pub mod api;
 mod diff;
 mod error;
 mod fs;

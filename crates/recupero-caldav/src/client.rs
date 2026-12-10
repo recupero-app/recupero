@@ -214,16 +214,60 @@ impl<'a> Client<'a> {
     /// Finds the user's calendars that can hold to-dos: principal, then
     /// calendar home, then its calendars (RFC 4791, 6.2.1; RFC 5397).
     pub fn task_lists(&self) -> Result<Vec<Collection>, Error> {
-        let principal = self.principal()?;
-        let home = self.home_set(&principal)?;
+        let mut lists = self.calendars()?;
+        lists.retain(|c| c.supports_vtodo);
+        Ok(lists)
+    }
+
+    /// Finds all of the user's calendars, whatever they hold, sorted by
+    /// path.
+    pub fn calendars(&self) -> Result<Vec<Collection>, Error> {
+        let home = self.home()?;
         let responses = self.multistatus("PROPFIND", &home, "1", PROPFIND_COLLECTION)?;
-        let mut lists: Vec<Collection> = responses
-            .iter()
-            .filter_map(|r| self.calendar(r))
-            .filter(|c| c.supports_vtodo)
-            .collect();
+        let mut lists: Vec<Collection> =
+            responses.iter().filter_map(|r| self.calendar(r)).collect();
         lists.sort_by(|a, b| a.href.cmp(&b.href));
         Ok(lists)
+    }
+
+    /// The path of the user's calendar home (`calendar-home-set`).
+    pub fn home(&self) -> Result<String, Error> {
+        let principal = self.principal()?;
+        self.home_set(&principal)
+    }
+
+    /// Creates a calendar for events at `path` (`MKCALENDAR`, RFC 4791,
+    /// 5.3.1). Fails with [`Error::Status`] if the server refuses, for
+    /// example with 403, 405 or 501 where it does not support it.
+    pub fn make_calendar(&self, path: &str, display_name: &str) -> Result<(), Error> {
+        let response = self.send(
+            "MKCALENDAR",
+            path,
+            &[("Content-Type", "application/xml; charset=utf-8")],
+            &crate::xml::mkcalendar(display_name),
+        )?;
+        match response.status().as_u16() {
+            200 | 201 => Ok(()),
+            status => Err(Error::Status {
+                method: "MKCALENDAR".to_owned(),
+                path: path.to_owned(),
+                status,
+            }),
+        }
+    }
+
+    /// Deletes a whole collection with everything in it. A collection that
+    /// is already gone counts as deleted.
+    pub fn delete_collection(&self, path: &str) -> Result<(), Error> {
+        let response = self.send("DELETE", path, &[], "")?;
+        match response.status().as_u16() {
+            200 | 202 | 204 | 404 | 410 => Ok(()),
+            status => Err(Error::Status {
+                method: "DELETE".to_owned(),
+                path: path.to_owned(),
+                status,
+            }),
+        }
     }
 
     /// Reads one collection's properties. Fails if it is not a calendar.

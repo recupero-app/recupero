@@ -82,6 +82,15 @@ pub fn calendar_multiget(hrefs: &[String], expand: Option<(&str, &str)>) -> Stri
 pub const PROPFIND_ETAG: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#;
 
+/// The body of a `MKCALENDAR` request for a calendar of events.
+pub fn mkcalendar(display_name: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>{}</d:displayname><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>"#,
+        escape(display_name)
+    )
+}
+
 /// Text as XML character data.
 fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

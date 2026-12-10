@@ -1,8 +1,10 @@
 //! Recupero: a self-hosted calendar assistant.
 
+mod api;
 mod blocks;
 mod calendars;
 mod health;
+mod http;
 mod schedule;
 mod sync;
 mod text;
@@ -31,8 +33,6 @@ enum Command {
     /// task sources and calendars, plan the tasks into free time and report
     /// the state in status.json
     Worker(WorkerArgs),
-    /// Run the configuration UI (not implemented yet)
-    Ui,
     /// Ask a running worker whether it is healthy; for container health checks
     Healthcheck(HealthArgs),
     /// Print a JSON Schema
@@ -60,6 +60,13 @@ struct WorkerArgs {
     #[arg(long, env = "RECUPERO_POLL_INTERVAL", default_value_t = 30,
           value_parser = clap::value_parser!(u64).range(1..=3600))]
     poll_interval: u64,
+    /// Address of the internal API for the configuration UI, or `off`. It
+    /// has no authentication: never publish it, reach it only from the UI
+    #[arg(long, env = "RECUPERO_API_ADDR", default_value = "127.0.0.1:8081",
+          value_parser = parse_api_addr)]
+    // Spelled out so clap takes the value as a whole, not as an optional
+    // `SocketAddr`: the parser itself yields the `Option`.
+    api_addr: std::option::Option<SocketAddr>,
     #[command(flatten)]
     health: HealthArgs,
 }
@@ -77,6 +84,14 @@ enum SchemaDocument {
     Status,
 }
 
+fn parse_api_addr(value: &str) -> Result<Option<SocketAddr>, String> {
+    if value == "off" {
+        Ok(None)
+    } else {
+        value.parse().map(Some).map_err(|e| format!("{e}"))
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Worker(args) => {
@@ -87,6 +102,7 @@ fn main() -> ExitCode {
                 secrets_dir: args.secrets_dir,
                 poll_interval: Duration::from_secs(args.poll_interval),
                 health_addr: args.health.health_addr,
+                api_addr: args.api_addr,
             };
             match worker::run(&options) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -95,10 +111,6 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
-        }
-        Command::Ui => {
-            eprintln!("error: the configuration UI is not implemented yet");
-            ExitCode::from(2)
         }
         Command::Healthcheck(args) => match health::check(args.health_addr) {
             Ok(()) => ExitCode::SUCCESS,
@@ -117,5 +129,39 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    fn api_addr(args: &[&str]) -> Option<SocketAddr> {
+        let cli = Cli::try_parse_from([&["recupero", "worker"], args].concat()).unwrap();
+        let Command::Worker(worker) = cli.command else {
+            panic!("not the worker");
+        };
+        worker.api_addr
+    }
+
+    #[test]
+    fn reads_the_api_address_or_off() {
+        // The environment may set it; the flag wins over it.
+        assert_eq!(
+            api_addr(&["--api-addr", "127.0.0.1:8081"]),
+            Some("127.0.0.1:8081".parse().unwrap())
+        );
+        assert_eq!(
+            api_addr(&["--api-addr", "0.0.0.0:9000"]),
+            Some("0.0.0.0:9000".parse().unwrap())
+        );
+        assert_eq!(api_addr(&["--api-addr", "off"]), None);
+        assert!(Cli::try_parse_from(["recupero", "worker", "--api-addr", "nonsense"]).is_err());
     }
 }
