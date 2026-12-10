@@ -14,6 +14,8 @@ pub struct Seen {
     pub method: String,
     pub path: String,
     pub authorization: Option<String>,
+    /// The request body, as text.
+    pub body: String,
 }
 
 /// An answer.
@@ -201,6 +203,7 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Seen>>, handler: &Handler) {
         method: method.to_owned(),
         path: path.to_owned(),
         authorization: None,
+        body: String::new(),
     };
     let mut length = 0;
     loop {
@@ -225,6 +228,7 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Seen>>, handler: &Handler) {
     if reader.read_exact(&mut body).is_err() {
         return;
     }
+    seen.body = String::from_utf8_lossy(&body).into_owned();
     let reply = handler(&seen);
     log.lock()
         .unwrap_or_else(PoisonError::into_inner)

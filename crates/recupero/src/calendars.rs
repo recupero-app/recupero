@@ -5,16 +5,18 @@
 //! only what changed is fetched: the server lists the changes
 //! (`sync-collection`), or else the `ETag`s of all events are compared.
 //! Everything is fetched again only the first time and when the planning
-//! range moves past what was fetched. The server expands recurring events.
+//! range moves past what was fetched. The server expands recurring events;
+//! where it cannot, Recupero does (see `recupero_caldav::parse_events_in`).
 //! A failing calendar keeps its last known events and is tried again at
 //! the next check.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{Agent, Client, Content, Event, agent, parse_events};
+use recupero_caldav::{Agent, Client, Content, Event, Fallback, agent, parse_events_in};
 use recupero_config::{Account, Calendar, CalendarStatus, Instance};
 
 use crate::health::Heartbeat;
@@ -23,6 +25,14 @@ use crate::worker::now;
 /// Fetched beyond the planning range, so that a range that moves on by a
 /// day does not need a new fetch.
 const MARGIN: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// How long a calendar the server cannot expand recurring events in is
+/// read without asking it to; then it is asked again, in case it was fixed.
+/// A restart or a change to the calendar's configuration asks at once.
+const RETRY_EXPANSION: SignedDuration = SignedDuration::from_hours(24);
+
+/// `status.json` for a calendar the server cannot expand recurring events in.
+const EXPANSION_BROKEN: &str = "the server cannot expand recurring events in this calendar (a known issue of Baïkal with calendars created on its administration page); Recupero expands them itself";
 
 /// What is known about one calendar.
 struct Known {
@@ -37,6 +47,13 @@ struct Known {
     objects: BTreeMap<String, (Option<String>, Vec<Event>)>,
     last_success_at: Option<String>,
     error: Option<String>,
+    /// What the server failed on for the objects as they are known, and
+    /// how it was worked around; the events may be incomplete.
+    fallbacks: Vec<Fallback>,
+    /// Since when the server is known to fail on expanding recurring
+    /// events in this calendar. It is then not asked to until
+    /// [`RETRY_EXPANSION`] has passed; Recupero expands them itself.
+    expansion_broken_at: Option<Timestamp>,
     /// Whether the last read succeeded, so the events are current.
     current: bool,
 }
@@ -85,10 +102,29 @@ impl Calendars {
             }
             let before = known.error.clone();
             match read(&self.agent, &self.secrets_dir, known, from, to) {
-                Ok(()) => {
+                Ok(fallbacks) => {
                     known.last_success_at = Some(now());
                     known.error = None;
                     known.current = true;
+                    if let Some(fallbacks) = fallbacks {
+                        if fallbacks != known.fallbacks {
+                            // What is new; what is still so was logged before.
+                            for f in fallbacks.iter().filter(|f| !known.fallbacks.contains(f)) {
+                                eprintln!(
+                                    "warning: calendar \"{}\": {}",
+                                    config.id,
+                                    fallback_line(f)
+                                );
+                            }
+                            if fallbacks.is_empty() && !known.fallbacks.is_empty() {
+                                eprintln!(
+                                    "calendar \"{}\" read without fallbacks again",
+                                    config.id
+                                );
+                            }
+                        }
+                        known.fallbacks = fallbacks;
+                    }
                 }
                 Err(error) => {
                     known.error = Some(error);
@@ -145,7 +181,7 @@ impl Calendars {
                     id: id.clone(),
                     event_count: u32::try_from(k.events().count()).unwrap_or(u32::MAX),
                     last_success_at: k.last_success_at.clone(),
-                    error: k.error.clone().or_else(|| {
+                    error: k.error.clone().or_else(|| fallback_summary(&k.fallbacks)).or_else(|| {
                         (unexpanded > 0).then(|| {
                             format!(
                                 "the server did not expand {unexpanded} recurring event(s); only their first occurrence counts"
@@ -187,6 +223,8 @@ impl Known {
             objects: BTreeMap::new(),
             last_success_at: None,
             error: None,
+            fallbacks: Vec::new(),
+            expansion_broken_at: None,
             current: false,
         }
     }
@@ -198,7 +236,7 @@ fn read(
     known: &mut Known,
     from: Timestamp,
     to: Timestamp,
-) -> Result<(), String> {
+) -> Result<Option<Vec<Fallback>>, String> {
     let Account::Caldav {
         url,
         username,
@@ -209,55 +247,54 @@ fn read(
         .resolve(secrets_dir)
         .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
     let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
+    // A server known to fail on expansion is not asked to, for a while.
+    let started = Timestamp::now();
+    let skip_expansion = known
+        .expansion_broken_at
+        .is_some_and(|t| started.duration_since(t) < RETRY_EXPANSION);
+    let retry_expansion = known.expansion_broken_at.is_some() && !skip_expansion;
+    let client = if skip_expansion {
+        client.without_expansion()
+    } else {
+        client
+    };
 
     let path = known.config.collection.clone();
-    let collection = client.collection(&path).map_err(|e| e.to_string())?;
+    let collection = client
+        .collection(&path)
+        .map_err(|e| crate::sync::collection_error(&e))?;
     if !collection.supports_vevent {
         return Err(format!("{path} cannot hold events"));
     }
-    let covered = known
-        .range
-        .is_some_and(|(start, end)| start <= from && end >= to);
+    // To ask about expansion again, everything is read again: the server
+    // may have been fixed (such as the calendar's time zone) without the
+    // calendar's change token changing.
+    let covered = !retry_expansion
+        && known
+            .range
+            .is_some_and(|(start, end)| start <= from && end >= to);
     if covered && known.token.is_some() && known.token == collection.change_token {
-        return Ok(());
+        return Ok(None);
+    }
+    let mut fallbacks: Vec<Fallback> = Vec::new();
+    if skip_expansion {
+        // Still so; the client did not ask this time.
+        fallbacks.extend(
+            known
+                .fallbacks
+                .iter()
+                .filter(|f| f.expansion_broken())
+                .cloned(),
+        );
     }
 
     if let (true, Some((start, end))) = (covered, known.range) {
-        // Only what changed.
-        let etags: BTreeMap<String, Option<String>> = known
-            .objects
-            .iter()
-            .map(|(href, (etag, _))| (href.clone(), etag.clone()))
-            .collect();
-        let delta = client
-            .delta(
-                &path,
-                Content::Events { start, end },
-                known.sync_token.as_deref(),
-                &etags,
-            )
-            .map_err(|e| e.to_string())?;
-        for href in &delta.removed {
-            known.objects.remove(href);
-        }
-        for object in delta.changed {
-            match parse_events(&object.href, &object.data) {
-                Ok(mut events) => {
-                    for e in &mut events {
-                        e.etag.clone_from(&object.etag);
-                    }
-                    known.objects.insert(object.href, (object.etag, events));
-                }
-                Err(error) => {
-                    log_skipped(&known.config, &object.href, &error);
-                    known.objects.remove(&object.href);
-                }
-            }
-        }
-        known.sync_token = delta.sync_token.or(collection.sync_token);
+        known.sync_token = read_changes(&client, known, &path, (start, end), &mut fallbacks)?
+            .or(collection.sync_token);
     } else {
         let end = to.checked_add(MARGIN).unwrap_or(to);
         let read = client.events(&path, from, end).map_err(|e| e.to_string())?;
+        fallbacks.extend(read.fallbacks);
         for (href, error) in &read.skipped {
             log_skipped(&known.config, href, error);
         }
@@ -274,7 +311,113 @@ fn read(
         known.sync_token = collection.sync_token;
     }
     known.token = collection.change_token;
-    Ok(())
+    if fallbacks.iter().any(Fallback::expansion_broken) {
+        if known.expansion_broken_at.is_none() || retry_expansion {
+            known.expansion_broken_at = Some(started);
+        }
+    } else if !skip_expansion {
+        known.expansion_broken_at = None;
+    }
+    Ok(Some(fallbacks))
+}
+
+/// Reads what changed in a calendar whose events are known for `range`:
+/// the objects the server lists as changed, with what it failed on.
+fn read_changes(
+    client: &Client,
+    known: &mut Known,
+    path: &str,
+    (start, end): (Timestamp, Timestamp),
+    fallbacks: &mut Vec<Fallback>,
+) -> Result<Option<String>, String> {
+    // Only what changed.
+    let etags: BTreeMap<String, Option<String>> = known
+        .objects
+        .iter()
+        .map(|(href, (etag, _))| (href.clone(), etag.clone()))
+        .collect();
+    let delta = client
+        .delta(
+            path,
+            Content::Events { start, end },
+            known.sync_token.as_deref(),
+            &etags,
+        )
+        .map_err(|e| e.to_string())?;
+    // What the server failed on for objects it did not send again is
+    // still so.
+    let fetched: std::collections::BTreeSet<&str> = delta
+        .changed
+        .iter()
+        .map(|o| o.href.as_str())
+        .chain(delta.removed.iter().map(String::as_str))
+        .chain(delta.failed.iter().map(|(h, _)| h.as_str()))
+        .collect();
+    fallbacks.extend(
+        known
+            .fallbacks
+            .iter()
+            .filter(|f| {
+                f.object
+                    .as_deref()
+                    .is_some_and(|h| known.objects.contains_key(h) && !fetched.contains(h))
+            })
+            .cloned(),
+    );
+    fallbacks.extend(delta.fallbacks);
+    for href in &delta.removed {
+        known.objects.remove(href);
+    }
+    for object in delta.changed {
+        match parse_events_in(&object.href, &object.data, start, end) {
+            Ok(mut events) => {
+                for e in &mut events {
+                    e.etag.clone_from(&object.etag);
+                }
+                known.objects.insert(object.href, (object.etag, events));
+            }
+            Err(error) => {
+                log_skipped(&known.config, &object.href, &error);
+                known.objects.remove(&object.href);
+            }
+        }
+    }
+    Ok(delta.sync_token)
+}
+
+/// A fallback as a log line, naming the object it is about the way the
+/// log names objects: by hash and the start of its name, never its path.
+fn fallback_line(fallback: &Fallback) -> String {
+    match &fallback.object {
+        Some(href) => fallback.naming(&crate::sync::object_label(href)),
+        None => fallback.to_string(),
+    }
+}
+
+/// For `status.json`: that the server failed on requests and the events
+/// may be incomplete. The log has the details.
+fn fallback_summary(fallbacks: &[Fallback]) -> Option<String> {
+    let skipped = fallbacks.iter().filter(|f| f.skipped()).count();
+    if fallbacks.iter().any(Fallback::expansion_broken) {
+        let mut text = EXPANSION_BROKEN.to_owned();
+        if skipped > 0 {
+            let _ = write!(
+                text,
+                "; the server also fails on {skipped} calendar object(s), whose events are missing"
+            );
+        }
+        return Some(text);
+    }
+    match (fallbacks.is_empty(), skipped) {
+        (true, _) => None,
+        (false, 0) => Some(format!(
+            "the server failed on {} request(s); read in another way, see the log",
+            fallbacks.len()
+        )),
+        (false, n) => Some(format!(
+            "the server fails on {n} calendar object(s); their events are missing, see the log"
+        )),
+    }
 }
 
 fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseError) {
@@ -283,4 +426,56 @@ fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseErro
         config.id,
         crate::sync::object_label(href)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fallback_on_one_object_names_it_without_its_path() {
+        let on_object = Fallback {
+            request: "REPORT calendar-multiget with expand",
+            status: 500,
+            object: Some("/dav.php/calendars/someone/work/broken-event.ics".to_owned()),
+            instead: "read it without expansion",
+        };
+        let line = fallback_line(&on_object);
+        let label = crate::sync::object_label("/dav.php/calendars/someone/work/broken-event.ics");
+        assert_eq!(
+            line,
+            format!(
+                "REPORT calendar-multiget with expand: HTTP 500 on {label}; read it without expansion"
+            )
+        );
+        assert!(line.contains("\"brok…\""), "{line}");
+        assert!(
+            !line.contains("/dav.php") && !line.contains("someone"),
+            "{line}"
+        );
+
+        let general = Fallback {
+            request: "REPORT calendar-query with expand",
+            status: 500,
+            object: None,
+            instead: "read by calendar-multiget instead",
+        };
+        assert_eq!(
+            fallback_line(&general),
+            "REPORT calendar-query with expand: HTTP 500; read by calendar-multiget instead"
+        );
+    }
+
+    #[test]
+    fn a_skipped_object_counts_as_missing_events() {
+        let skipped = Fallback {
+            request: "REPORT calendar-multiget",
+            status: 500,
+            object: Some("/cal/x.ics".to_owned()),
+            instead: "skipped",
+        };
+        assert!(skipped.skipped());
+        let summary = fallback_summary(&[skipped]).unwrap();
+        assert!(summary.contains("1 calendar object(s)"), "{summary}");
+    }
 }

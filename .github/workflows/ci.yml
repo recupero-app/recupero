@@ -114,7 +114,7 @@ jobs:
 
       - name: Start sandbox
         id: sandbox
-        uses: recupero-app/sandbox@f074a4fd7cd24cbcf538c9e378dc7159c4c4b064  # v0.4.0
+        uses: recupero-app/sandbox@15229c023b5dac210c29235853f498b2d5a5bc8a  # v0.5.0
         with:
           seed-date: ${{ env.SEED_DATE }}
 
@@ -177,7 +177,7 @@ jobs:
 
       - name: Start sandbox
         id: sandbox
-        uses: recupero-app/sandbox@f074a4fd7cd24cbcf538c9e378dc7159c4c4b064  # v0.4.0
+        uses: recupero-app/sandbox@15229c023b5dac210c29235853f498b2d5a5bc8a  # v0.5.0
         with:
           scenario: ${{ env.SCENARIO }}
           seed-date: ${{ env.SEED_DATE }}
@@ -192,6 +192,51 @@ jobs:
         run: |
           cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
           cargo test --locked -p recupero --features sandbox-tests -- schedule::
+
+      - name: Stop sandbox
+        if: always()
+        run: docker compose -p recupero-sandbox down --volumes
+
+  # The sandbox scenario `baikal-admin-calendar`: a calendar as Baïkal's
+  # administration page creates it, whose time zone Baïkal cannot read, so
+  # it fails on every request with <c:expand> (HTTP 500). Recurring events
+  # there must come out as the server expands them in a normal calendar.
+  sandbox-admin-calendar:
+    name: sandbox-admin-calendar
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SCENARIO: baikal-admin-calendar
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-sandbox-admin-calendar-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-sandbox-admin-calendar-${{ runner.os }}-
+
+      - name: Start sandbox
+        id: sandbox
+        uses: recupero-app/sandbox@15229c023b5dac210c29235853f498b2d5a5bc8a  # v0.5.0
+        with:
+          scenario: ${{ env.SCENARIO }}
+
+      - name: Run integration tests
+        env:
+          RECUPERO_SANDBOX_URL: ${{ steps.sandbox.outputs.caldav-url }}
+          RECUPERO_SANDBOX_USER: ${{ steps.sandbox.outputs.username }}
+          RECUPERO_SANDBOX_PASSWORD: ${{ steps.sandbox.outputs.password }}
+          RECUPERO_SANDBOX_SCENARIO: ${{ env.SCENARIO }}
+        run: cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
 
       - name: Stop sandbox
         if: always()

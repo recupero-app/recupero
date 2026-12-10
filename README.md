@@ -9,11 +9,12 @@ your tasks, finds time for them in your calendar and reschedules when plans
 change. It runs on your own hardware, down to a small single-board computer.
 
 > [!NOTE]
-> Recupero is at an early stage. There is no release yet. This repository
-> holds the code, the configuration UI, the configuration schema and the
-> deployment files.
+> Recupero is at an early stage; 0.1.0 is its first release. Before 1.0, a
+> minor version may change the configuration in an incompatible way; the
+> release notes say so. This repository holds the code, the configuration
+> UI, the configuration schema and the deployment files.
 
-## Planned design
+## Design
 
 - **A standalone worker** written in Rust. It reads tasks (CalDAV to-dos
   first), schedules them and writes the resulting events to your calendar. It
@@ -54,6 +55,22 @@ events into your calendar. It replans when something changes. What works:
     calendar-query`, the server expands recurring events). Per calendar,
     `busy` decides: `auto` (default) honours `TRANSP`, `always` blocks every
     event (holidays), `never` none (birthdays). Cancelled events never block.
+    If the server fails on that report (HTTP 5xx), as servers do when they
+    cannot expand one of the objects, the events are fetched object by
+    object instead; an object the server still fails on is read without
+    expansion or skipped. Recurring events the server sent unexpanded are
+    expanded by Recupero itself, in the event's own time zone: `RRULE`
+    (daily to yearly, with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`,
+    `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`), `RDATE`, `EXDATE` and
+    moved occurrences (`RECURRENCE-ID`); other rules keep their first
+    occurrence and `status.json` says so. If the server fails on expansion
+    as such, as Baïkal does with the calendars its administration page
+    creates (their time zone is a bare name, which sabre/dav cannot read),
+    Recupero stops asking it to for that calendar and asks again after a
+    day, after a restart or when the calendar's configuration changes;
+    the log says so once. The log names each failed request and object, by
+    hash and the start of its name, and `status.json` reports it for the
+    calendar.
   - **Contexts** (`planning.contexts`) give each kind of work its own hours
     per weekday and an optional daily budget (`max_minutes`). Busy time of
     the context's `calendars` or `event_categories` counts toward the budget,
@@ -191,6 +208,10 @@ next to the worker, in a container of its own; Recupero works without it.
   time, category rules, sync and writing, a JSON page for the whole file, a
   history of backups, a preview, and the login. Changes on several pages
   are kept as a draft in the browser until they are saved.
+- **Task lists and calendars** are chosen from a list: the connection test
+  of the account finds its calendars, and the page offers those that can
+  hold to-dos or events. A path typed by hand still works; a whole URL on
+  the account's server is turned into its path.
 - **Saving:** the browser checks input as it is typed; the UI checks the
   whole file with the worker's own rules (`recupero_config::parse`) before
   it writes it, atomically. The worker picks it up by itself. If the file
@@ -355,6 +376,13 @@ test fails if they differ. After a deliberate change, regenerate them:
 ```sh
 UPDATE_SCHEMA=1 cargo test -p recupero-config --test schema
 ```
+
+Released versions are frozen: [`schema/released/`](schema/released/) keeps
+the schema of every released version (`instance-v3`, `status-v2` since
+0.1.0), and a test fails if the schema changes while `SCHEMA_VERSION` or
+`STATUS_SCHEMA_VERSION` still names a released version. Both schemas reject
+unknown keys, so any change, even a new optional key, needs the next
+version. Copy the new schema into `schema/released/` when it is released.
 
 For CalDAV work, use the
 [sandbox](https://github.com/recupero-app/sandbox): mock servers with test

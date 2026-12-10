@@ -14,6 +14,14 @@ use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError(String);
 
+impl ParseError {
+    /// An object that could not be read for another reason than its
+    /// content, such as the server failing on it.
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -27,14 +35,23 @@ fn error(message: impl Into<String>) -> ParseError {
 }
 
 /// One content line: `NAME;PARAM=VALUE:value`.
-struct Property {
-    name: String,
-    params: Vec<(String, String)>,
-    value: String,
+pub(crate) struct Property {
+    pub(crate) name: String,
+    pub(crate) params: Vec<(String, String)>,
+    pub(crate) value: String,
 }
 
 impl Property {
-    fn param(&self, name: &str) -> Option<&str> {
+    /// A property with only a name, to read a value with no parameters.
+    pub(crate) fn bare(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            params: Vec::new(),
+            value: String::new(),
+        }
+    }
+
+    pub(crate) fn param(&self, name: &str) -> Option<&str> {
         self.params
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -138,7 +155,7 @@ pub fn parse_events(href: &str, ics: &str) -> Result<Vec<Event>, ParseError> {
         .collect()
 }
 
-fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
+pub(crate) fn event(href: &str, props: &[Property]) -> Result<Event, ParseError> {
     let first = |name: &str| props.iter().find(|p| p.name == name);
     let uid = first("UID")
         .map(|p| p.value.trim())
@@ -219,7 +236,7 @@ fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
 /// The properties of every `component` (an upper-case name such as
 /// `VEVENT`) directly inside `VCALENDAR`, in order, each without those of
 /// nested components such as `VALARM`.
-fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseError> {
+pub(crate) fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseError> {
     let mut stack: Vec<String> = Vec::new();
     let mut found = Vec::new();
     let mut current: Option<Vec<Property>> = None;
@@ -435,7 +452,7 @@ fn date_value(property: &Property) -> Result<DateValue, String> {
 
 /// Looks up a `TZID`. Besides IANA names this accepts the old Mozilla form
 /// `/mozilla.org/20050126_1/Europe/Berlin`.
-fn time_zone(tzid: &str) -> Option<TimeZone> {
+pub(crate) fn time_zone(tzid: &str) -> Option<TimeZone> {
     let tzid = tzid.trim();
     if let Ok(tz) = TimeZone::get(tzid.trim_start_matches('/')) {
         return Some(tz);
@@ -457,7 +474,7 @@ fn digits(s: &str, what: &str) -> Result<i16, String> {
     s.parse().map_err(|_| format!("invalid {what}"))
 }
 
-fn parse_date(s: &str) -> Result<civil::Date, String> {
+pub(crate) fn parse_date(s: &str) -> Result<civil::Date, String> {
     if s.len() != 8 || !s.is_ascii() {
         return Err("invalid date".to_owned());
     }
@@ -467,7 +484,7 @@ fn parse_date(s: &str) -> Result<civil::Date, String> {
     civil::Date::new(year, month, day).map_err(|_| "invalid date".to_owned())
 }
 
-fn parse_time(s: &str) -> Result<civil::Time, String> {
+pub(crate) fn parse_time(s: &str) -> Result<civil::Time, String> {
     if s.len() != 6 || !s.is_ascii() {
         return Err("invalid time".to_owned());
     }
@@ -637,6 +654,21 @@ mod tests {
         );
         let t = task(&wrap("UID:a\r\nX-ESTIMATED-DURATION:-PT1H"));
         assert_eq!(t.estimate, None);
+    }
+
+    /// RFC 5545 does not allow DUE with DURATION in a to-do, but clients
+    /// write it: both are kept, DURATION as the estimate.
+    #[test]
+    fn due_with_duration_is_read_both() {
+        let t = task(&wrap("UID:a\r\nDUE:20270110T170000Z\r\nDURATION:PT2H"));
+        assert!(t.due.is_some());
+        assert_eq!(
+            t.estimate,
+            Some(Estimate {
+                duration: SignedDuration::from_hours(2),
+                source: EstimateSource::Duration
+            })
+        );
     }
 
     #[test]

@@ -10,7 +10,8 @@ use ureq::http::{Method, Request};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::event::Event;
-use crate::ical::{ParseError, parse_events, parse_task};
+use crate::ical::{ParseError, parse_task};
+use crate::recur::parse_events_in;
 use crate::task::{DateValue, Task};
 use crate::xml::{
     CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_ETAG, PROPFIND_HOME_SET,
@@ -44,6 +45,11 @@ pub struct Delta {
     /// Whether the server told the changes (`sync-collection`), rather than
     /// all `ETag`s being compared.
     pub incremental: bool,
+    /// Changed members the server failed on (HTTP 5xx) even one by one,
+    /// with the reason; they are neither in `changed` nor in `removed`.
+    pub failed: Vec<(String, String)>,
+    /// Requests the server failed on (HTTP 5xx) and how they were replaced.
+    pub fallbacks: Vec<Fallback>,
 }
 
 /// When a [`Client::put`] may write.
@@ -61,6 +67,20 @@ impl Error {
     #[must_use]
     pub fn is_precondition_failed(&self) -> bool {
         matches!(self, Error::Status { status: 412, .. })
+    }
+
+    /// Whether the server failed on its side (HTTP 5xx). A `CalDAV` server
+    /// does so on a report when it cannot process one of the objects it
+    /// covers, so asking in another way may still work.
+    #[must_use]
+    pub fn is_server_error(&self) -> bool {
+        matches!(
+            self,
+            Error::Status {
+                status: 500..=599,
+                ..
+            }
+        )
     }
 }
 /// Largest response body read; a task list is far smaller.
@@ -207,6 +227,97 @@ pub struct Events {
     pub events: Vec<Event>,
     /// Calendar objects that could not be read, with the reason.
     pub skipped: Vec<(String, ParseError)>,
+    /// Requests the server failed on (HTTP 5xx) and how they were replaced.
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// A request the server failed on (HTTP 5xx) and what was done instead.
+/// Its text names no path; [`Fallback::object`] holds the href of the one
+/// object it is about, for the caller to name in its own way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fallback {
+    /// The request, such as `REPORT calendar-query with expand`.
+    pub request: &'static str,
+    /// The HTTP status the server answered with.
+    pub status: u16,
+    /// The href of the one object the request was about, if it was.
+    pub object: Option<String>,
+    /// What was done instead, such as `read by calendar-multiget instead`.
+    pub instead: &'static str,
+}
+
+impl Fallback {
+    /// Whether the object was given up on.
+    #[must_use]
+    pub fn skipped(&self) -> bool {
+        self.instead == SKIPPED
+    }
+
+    /// The text, with the object named as `name`.
+    #[must_use]
+    pub fn naming(&self, name: &str) -> String {
+        format!(
+            "{}: HTTP {} on {name}; {}",
+            self.request, self.status, self.instead
+        )
+    }
+}
+
+impl std::fmt::Display for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.object.is_some() {
+            f.write_str(&self.naming("one object"))
+        } else {
+            write!(
+                f,
+                "{}: HTTP {}; {}",
+                self.request, self.status, self.instead
+            )
+        }
+    }
+}
+
+const SKIPPED: &str = "skipped";
+const UNEXPANDED: &str = "read it without expansion";
+const EXPAND_BROKEN: &str = "the server cannot expand recurring events in this calendar, as Baïkal \
+     cannot for calendars created on its administration page (their time zone, \
+     calendar-timezone, is unreadable to it); all events are read unexpanded and \
+     expanded by Recupero";
+/// A range no calendar has events in, to ask whether the server can expand
+/// at all.
+const PROBE_START: &str = "19000101T000000Z";
+const PROBE_END: &str = "19000102T000000Z";
+/// How many objects the server must fail to expand, with none expanded,
+/// for it to be taken to fail on all of them.
+const EXPAND_PROBES: usize = 2;
+
+/// Replaces the entries per object read without expansion, from `first`
+/// on, with one that says the server expands none.
+fn expansion_broken(fallbacks: &mut Vec<Fallback>, first: usize) {
+    let status = fallbacks[first..]
+        .iter()
+        .find(|f| f.instead == UNEXPANDED)
+        .map_or(500, |f| f.status);
+    let mut at = 0;
+    fallbacks.retain(|f| {
+        at += 1;
+        at <= first || f.instead != UNEXPANDED
+    });
+    fallbacks.push(Fallback {
+        request: "REPORT calendar-multiget with expand",
+        status,
+        object: None,
+        instead: EXPAND_BROKEN,
+    });
+}
+
+impl Fallback {
+    /// Whether the server failed on expanding every object of the calendar,
+    /// rather than on single ones.
+    #[must_use]
+    pub fn expansion_broken(&self) -> bool {
+        self.instead == EXPAND_BROKEN
+    }
 }
 
 /// A connection to one `CalDAV` account.
@@ -217,6 +328,8 @@ pub struct Client<'a> {
     /// Path of the configured URL, ending with `/`.
     base_path: String,
     authorization: String,
+    /// Whether the server is asked to expand recurring events.
+    expand: bool,
 }
 
 impl<'a> Client<'a> {
@@ -232,7 +345,18 @@ impl<'a> Client<'a> {
                 "Basic {}",
                 base64(format!("{username}:{password}").as_bytes())
             ),
+            expand: true,
         })
+    }
+
+    /// Never asks the server to expand recurring events, for a calendar it
+    /// is known to fail on that for: [`Client::events`] and
+    /// [`Client::delta`] fetch the objects as they are, and recurring
+    /// events are expanded by [`parse_events_in`](crate::parse_events_in).
+    #[must_use]
+    pub fn without_expansion(mut self) -> Self {
+        self.expand = false;
+        self
     }
 
     /// Finds the user's calendars that can hold to-dos: principal, then
@@ -340,24 +464,66 @@ impl<'a> Client<'a> {
     /// server expands recurring events into their occurrences in that range
     /// (RFC 4791, 9.6.5), so each occurrence is an [`Event`] of its own.
     /// Sorted by `UID`, href and start.
+    ///
+    /// If the server fails on that report (HTTP 5xx), as servers do when
+    /// they cannot expand one of the objects, the events are listed
+    /// without their data and fetched with `calendar-multiget`, split
+    /// until the objects the server fails on are found; those are read
+    /// without expansion or, failing that, skipped. One broken object thus
+    /// costs its own events only. [`Events::fallbacks`] tells what failed.
+    ///
+    /// If the server fails on expansion as such (a request for a range
+    /// without events fails too), everything is read without expansion.
+    /// Recurring events are then expanded here
+    /// ([`parse_events_in`](crate::parse_events_in)), as they are anyway
+    /// for objects the server sent unexpanded. With
+    /// [`Client::without_expansion`] the server is not asked to expand.
     pub fn events(&self, path: &str, start: Timestamp, end: Timestamp) -> Result<Events, Error> {
-        let body = report_vevents(&utc_basic(start), &utc_basic(end));
-        let responses = self.multistatus("REPORT", path, "1", &body)?;
+        let (from, to) = (utc_basic(start), utc_basic(end));
         let mut out = Events::default();
-        for response in &responses {
-            let Some(data) = response.text(CALDAV, "calendar-data") else {
-                continue;
-            };
-            let href = self
-                .resolve(&response.href)
-                .unwrap_or_else(|_| response.href.clone());
-            let etag = response.text(DAV, "getetag");
-            match parse_events(&href, data) {
+        let first = self
+            .expand
+            .then(|| self.multistatus("REPORT", path, "1", &report_vevents(&from, &to)));
+        let objects = match first {
+            Some(Ok(responses)) => self.objects(&responses),
+            Some(Err(error)) if !error.is_server_error() => return Err(error),
+            Some(Err(error)) => {
+                out.fallbacks.push(Fallback {
+                    request: "REPORT calendar-query with expand",
+                    status: status_of(&error),
+                    object: None,
+                    instead: "read by calendar-multiget instead",
+                });
+                // Whether the server fails on expansion as such: asked for a
+                // range without events, it has no object to fail on.
+                let expand = match self.multistatus(
+                    "REPORT",
+                    path,
+                    "1",
+                    &report_vevents(PROBE_START, PROBE_END),
+                ) {
+                    Err(probe) if probe.is_server_error() => {
+                        out.fallbacks.push(Fallback {
+                            request: "REPORT calendar-query with expand",
+                            status: status_of(&probe),
+                            object: None,
+                            instead: EXPAND_BROKEN,
+                        });
+                        None
+                    }
+                    _ => Some((from.as_str(), to.as_str())),
+                };
+                self.list_and_fetch(path, &from, &to, expand, &mut out)?
+            }
+            None => self.list_and_fetch(path, &from, &to, None, &mut out)?,
+        };
+        for object in objects {
+            match parse_events_in(&object.href, &object.data, start, end) {
                 Ok(events) => out.events.extend(events.into_iter().map(|mut e| {
-                    e.etag = etag.map(str::to_owned);
+                    e.etag.clone_from(&object.etag);
                     e
                 })),
-                Err(e) => out.skipped.push((href, e)),
+                Err(e) => out.skipped.push((object.href, e)),
             }
         }
         out.events.sort_by(|a, b| {
@@ -489,7 +655,19 @@ impl<'a> Client<'a> {
                     report_vevent_etags(&utc_basic(start), &utc_basic(end))
                 }
             };
-            for response in self.multistatus("REPORT", path, "1", &body)? {
+            let responses = match self.multistatus("REPORT", path, "1", &body) {
+                Err(error) if error.is_server_error() => {
+                    delta.fallbacks.push(Fallback {
+                        request: "REPORT calendar-query",
+                        status: status_of(&error),
+                        object: None,
+                        instead: "listed by PROPFIND instead",
+                    });
+                    self.multistatus("PROPFIND", path, "1", PROPFIND_ETAG)?
+                }
+                other => other?,
+            };
+            for response in responses {
                 let Ok(href) = self.resolve(&response.href) else {
                     continue;
                 };
@@ -510,10 +688,20 @@ impl<'a> Client<'a> {
             .filter(|(href, etag)| etag.is_none() || known.get(href) != Some(etag))
             .map(|(href, _)| href)
             .collect();
-        delta.changed = self.multiget(path, &changed, content)?;
+        let range = if self.expand { range_of(content) } else { None };
+        delta.changed = self.multiget_split(
+            path,
+            &changed,
+            range.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
+            &mut delta.failed,
+            &mut delta.fallbacks,
+        )?;
         // Listed but gone by the time of the multiget: removed after all.
         for href in &changed {
-            if !delta.changed.iter().any(|o| &o.href == href) && known.contains_key(href) {
+            if !delta.changed.iter().any(|o| &o.href == href)
+                && !delta.failed.iter().any(|(h, _)| h == href)
+                && known.contains_key(href)
+            {
                 delta.removed.push(href.clone());
             }
         }
@@ -531,28 +719,169 @@ impl<'a> Client<'a> {
         hrefs: &[String],
         content: Content,
     ) -> Result<Vec<CalendarObject>, Error> {
-        let range = match content {
-            Content::Todos => None,
-            Content::Events { start, end } => Some((utc_basic(start), utc_basic(end))),
-        };
+        let range = range_of(content);
         let mut out = Vec::new();
         for chunk in hrefs.chunks(MULTIGET_CHUNK) {
             let body =
                 calendar_multiget(chunk, range.as_ref().map(|(s, e)| (s.as_str(), e.as_str())));
-            for response in self.multistatus("REPORT", path, "1", &body)? {
-                let Some(data) = response.text(CALDAV, "calendar-data") else {
-                    continue;
-                };
-                out.push(CalendarObject {
+            out.extend(self.objects(&self.multistatus("REPORT", path, "1", &body)?));
+        }
+        Ok(out)
+    }
+
+    /// [`Client::multiget`] that survives objects the server fails on
+    /// (HTTP 5xx): a failing request is split in halves until the objects
+    /// are found; one of those is fetched again without expansion, and if
+    /// the server fails on that too, it goes to `failed` with the reason.
+    /// `fallbacks` gets an entry per such object, with its href in
+    /// [`Fallback::object`].
+    ///
+    /// If the server fails on the expansion of the first objects found and
+    /// has expanded none, it is taken to fail on the expansion of all of
+    /// them, as it does when the calendar itself is the problem (Baïkal's
+    /// administration page, for one, gives the calendars it creates a time
+    /// zone `sabre/dav` cannot read). The rest is then fetched without
+    /// expansion, and a single entry without an object says so.
+    fn multiget_split(
+        &self,
+        path: &str,
+        hrefs: &[String],
+        expand: Option<(&str, &str)>,
+        failed: &mut Vec<(String, String)>,
+        fallbacks: &mut Vec<Fallback>,
+    ) -> Result<Vec<CalendarObject>, Error> {
+        let mut expand = expand;
+        let mut out = Vec::new();
+        let mut pending: Vec<&[String]> = hrefs.chunks(MULTIGET_CHUNK).rev().collect();
+        // Objects read without expansion while none was read with it.
+        let mut unexpandable = 0;
+        let mut expanded_any = false;
+        let first = fallbacks.len();
+        while let Some(part) = pending.pop() {
+            if expand.is_some() && !expanded_any && unexpandable >= EXPAND_PROBES {
+                expand = None;
+                expansion_broken(fallbacks, first);
+            }
+            match self.multistatus("REPORT", path, "1", &calendar_multiget(part, expand)) {
+                Ok(responses) => {
+                    expanded_any |= expand.is_some();
+                    out.extend(self.objects(&responses));
+                }
+                Err(error) if error.is_server_error() && part.len() > 1 => {
+                    let (a, b) = part.split_at(part.len() / 2);
+                    pending.push(b);
+                    pending.push(a);
+                }
+                Err(error) if error.is_server_error() => {
+                    let href = &part[0];
+                    let unexpanded = if expand.is_some() {
+                        self.multistatus("REPORT", path, "1", &calendar_multiget(part, None))
+                    } else {
+                        Err(error.clone())
+                    };
+                    match unexpanded {
+                        Ok(responses) => {
+                            unexpandable += 1;
+                            fallbacks.push(Fallback {
+                                request: "REPORT calendar-multiget with expand",
+                                status: status_of(&error),
+                                object: Some(href.clone()),
+                                instead: UNEXPANDED,
+                            });
+                            out.extend(self.objects(&responses));
+                        }
+                        Err(again) if again.is_server_error() => {
+                            fallbacks.push(Fallback {
+                                request: "REPORT calendar-multiget",
+                                status: status_of(&again),
+                                object: Some(href.clone()),
+                                instead: SKIPPED,
+                            });
+                            failed.push((
+                                href.clone(),
+                                format!("the server fails on it (HTTP {})", status_of(&again)),
+                            ));
+                        }
+                        Err(again) => return Err(again),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // All there were, and none could be expanded.
+        if expand.is_some() && !expanded_any && unexpandable >= EXPAND_PROBES {
+            expansion_broken(fallbacks, first);
+        }
+        Ok(out)
+    }
+
+    /// The events in `from..to` listed without their data, then fetched by
+    /// `calendar-multiget`, expanded by the server if `expand` is given.
+    /// Objects the server fails on go to `out.skipped`.
+    fn list_and_fetch(
+        &self,
+        path: &str,
+        from: &str,
+        to: &str,
+        expand: Option<(&str, &str)>,
+        out: &mut Events,
+    ) -> Result<Vec<CalendarObject>, Error> {
+        let hrefs = self.event_hrefs(path, from, to, &mut out.fallbacks)?;
+        let mut failed = Vec::new();
+        let objects = self.multiget_split(path, &hrefs, expand, &mut failed, &mut out.fallbacks)?;
+        out.skipped.extend(
+            failed
+                .into_iter()
+                .map(|(href, reason)| (href, ParseError::new(reason))),
+        );
+        Ok(objects)
+    }
+
+    /// The hrefs of the events that overlap `from..to`, listed without
+    /// their data; if the server fails on that too, every member of the
+    /// collection (`PROPFIND`), whose to-dos then simply hold no event.
+    fn event_hrefs(
+        &self,
+        path: &str,
+        from: &str,
+        to: &str,
+        fallbacks: &mut Vec<Fallback>,
+    ) -> Result<Vec<String>, Error> {
+        let responses = match self.multistatus("REPORT", path, "1", &report_vevent_etags(from, to))
+        {
+            Err(error) if error.is_server_error() => {
+                fallbacks.push(Fallback {
+                    request: "REPORT calendar-query",
+                    status: status_of(&error),
+                    object: None,
+                    instead: "listed by PROPFIND instead",
+                });
+                self.multistatus("PROPFIND", path, "1", PROPFIND_ETAG)?
+            }
+            other => other?,
+        };
+        Ok(responses
+            .iter()
+            .filter_map(|r| self.resolve(&r.href).ok())
+            .filter(|href| href != path)
+            .collect())
+    }
+
+    /// The calendar objects in a `multistatus` answer that carry data.
+    fn objects(&self, responses: &[Response]) -> Vec<CalendarObject> {
+        responses
+            .iter()
+            .filter_map(|response| {
+                let data = response.text(CALDAV, "calendar-data")?;
+                Some(CalendarObject {
                     href: self
                         .resolve(&response.href)
                         .unwrap_or_else(|_| response.href.clone()),
                     etag: response.text(DAV, "getetag").map(str::to_owned),
                     data: data.to_owned(),
-                });
-            }
-        }
-        Ok(out)
+                })
+            })
+            .collect()
     }
 
     /// Writes a calendar object, only if `condition` holds, and returns its
@@ -710,6 +1039,22 @@ impl<'a> Client<'a> {
 
     fn resolve(&self, href: &str) -> Result<String, Error> {
         resolve(&self.origin, &self.base_path, href)
+    }
+}
+
+/// The time range of [`Content::Events`] in the form of a request body.
+fn range_of(content: Content) -> Option<(String, String)> {
+    match content {
+        Content::Todos => None,
+        Content::Events { start, end } => Some((utc_basic(start), utc_basic(end))),
+    }
+}
+
+/// The HTTP status of an [`Error::Status`], 0 for any other error.
+fn status_of(error: &Error) -> u16 {
+    match error {
+        Error::Status { status, .. } => *status,
+        _ => 0,
     }
 }
 
@@ -893,6 +1238,8 @@ mod tests {
         }
     }
 
+    use std::fmt::Write as _;
+
     use crate::test_server::{Reply, TestServer, basic, caldav_answer, password};
 
     #[test]
@@ -982,5 +1329,232 @@ mod tests {
             rustls::CertificateError::UnknownIssuer,
         ));
         assert!(matches!(transport(&ureq::Error::Io(rustls)), Error::Tls(_)));
+    }
+
+    /// A server that, like sabre/dav with an object it cannot expand,
+    /// fails (HTTP 500) on every report with `<c:expand>` that covers
+    /// `bad.ics`, and on any report that covers `broken.ics`.
+    fn failing_server(etags_fail: bool) -> TestServer {
+        let event = |uid: &str, rrule: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T100000Z\r\n{rrule}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let data = |href: &str, ics: String| {
+            format!(
+                "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"{href}\"</d:getetag><c:calendar-data>{ics}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        };
+        let listing = |hrefs: &[&str]| {
+            hrefs.iter().fold(String::new(), |mut out, h| {
+                let _ = write!(
+                    out,
+                    "<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag>\"{h}\"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                );
+                out
+            })
+        };
+        TestServer::start(move |seen| {
+            let body = &seen.body;
+            let objects = [
+                "/cal/good.ics",
+                "/cal/bad.ics",
+                "/cal/broken.ics",
+                "/cal/todo.ics",
+            ];
+            if seen.method == "PROPFIND" {
+                let mut all = vec!["/cal/"];
+                all.extend(objects);
+                return Reply::multistatus(&listing(&all));
+            }
+            if body.contains("calendar-query") {
+                // Expansion as such works: a range without events is fine.
+                if body.contains(PROBE_START) {
+                    return Reply::multistatus("");
+                }
+                if body.contains("<c:expand") || etags_fail {
+                    return Reply::status(500);
+                }
+                return Reply::multistatus(&listing(&objects[..3]));
+            }
+            // calendar-multiget
+            let asked: Vec<&str> = objects
+                .iter()
+                .copied()
+                .filter(|h| body.contains(h))
+                .collect();
+            if asked.contains(&"/cal/broken.ics")
+                || (asked.contains(&"/cal/bad.ics") && body.contains("<c:expand"))
+            {
+                return Reply::status(500);
+            }
+            let mut out = String::new();
+            for href in asked {
+                let ics = match href {
+                    "/cal/good.ics" => event("good", ""),
+                    "/cal/bad.ics" => event("bad", "RRULE:FREQ=DAILY;COUNT=3\r\n"),
+                    _ => "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t\r\nEND:VTODO\r\nEND:VCALENDAR\r\n".to_owned(),
+                };
+                out.push_str(&data(href, ics));
+            }
+            Reply::multistatus(&out)
+        })
+    }
+
+    fn range() -> (Timestamp, Timestamp) {
+        (
+            "2027-01-01T00:00:00Z".parse().unwrap(),
+            "2027-01-31T00:00:00Z".parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn one_object_the_server_cannot_expand_costs_only_its_own_events() {
+        for etags_fail in [false, true] {
+            let server = failing_server(etags_fail);
+            let agent = agent();
+            let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+            let (start, end) = range();
+            let read = client.events("/cal/", start, end).unwrap();
+            let uids: Vec<&str> = read.events.iter().map(|e| e.uid.as_str()).collect();
+            // The server could not expand it; the client did: DAILY;COUNT=3.
+            assert_eq!(
+                uids,
+                ["bad", "bad", "bad", "good"],
+                "etags_fail={etags_fail}"
+            );
+            assert!(read.events.iter().all(|e| !e.recurring));
+            assert_eq!(read.skipped.len(), 1);
+            assert_eq!(read.skipped[0].0, "/cal/broken.ics");
+            let text = read
+                .fallbacks
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                text.contains("calendar-query with expand: HTTP 500"),
+                "{text}"
+            );
+            assert!(text.contains("read it without expansion"), "{text}");
+            assert!(text.contains("; skipped"), "{text}");
+            assert_eq!(text.contains("listed by PROPFIND"), etags_fail, "{text}");
+            assert!(!text.contains("/cal/"), "no paths in the messages: {text}");
+            let named: Vec<(&str, bool)> = read
+                .fallbacks
+                .iter()
+                .filter_map(|f| Some((f.object.as_deref()?, f.skipped())))
+                .collect();
+            assert_eq!(
+                named,
+                [("/cal/bad.ics", false), ("/cal/broken.ics", true)],
+                "the fallbacks on one object name it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delta_keeps_objects_the_server_fails_on() {
+        let server = failing_server(true);
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let (start, end) = range();
+        let known: BTreeMap<String, Option<String>> =
+            [("/cal/broken.ics".to_owned(), Some("\"old\"".to_owned()))].into();
+        let delta = client
+            .delta("/cal/", Content::Events { start, end }, None, &known)
+            .unwrap();
+        let changed: Vec<&str> = delta.changed.iter().map(|o| o.href.as_str()).collect();
+        assert_eq!(changed, ["/cal/good.ics", "/cal/bad.ics", "/cal/todo.ics"]);
+        assert_eq!(delta.failed.len(), 1);
+        assert_eq!(delta.failed[0].0, "/cal/broken.ics");
+        assert!(delta.removed.is_empty(), "a failed object is not removed");
+        assert!(
+            delta
+                .fallbacks
+                .iter()
+                .any(|f| f.to_string().contains("listed by PROPFIND"))
+        );
+    }
+
+    /// As Baïkal with a calendar its administration page created: every
+    /// request with `<c:expand>` fails, any other succeeds.
+    fn unexpandable_calendar(n: usize) {
+        let hrefs: Vec<String> = (0..n).map(|i| format!("/cal/e{i:02}.ics")).collect();
+        let listed = hrefs.clone();
+        let server = TestServer::start(move |seen| {
+            let body = &seen.body;
+            if body.contains("<c:expand") {
+                return Reply::status(500);
+            }
+            let mut out = String::new();
+            for (i, href) in listed.iter().enumerate() {
+                if body.contains("calendar-query") {
+                    let _ = write!(
+                        out,
+                        "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"{i}\"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    );
+                } else if body.contains(href.as_str()) {
+                    let rrule = if i == 0 { "RRULE:FREQ=WEEKLY\r\n" } else { "" };
+                    let _ = write!(
+                        out,
+                        "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"{i}\"</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u{i}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T100000Z\r\n{rrule}END:VEVENT\r\nEND:VCALENDAR\r\n</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    );
+                }
+            }
+            Reply::multistatus(&out)
+        });
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let (start, end) = range();
+        let read = client.events("/cal/", start, end).unwrap();
+        // The weekly event, expanded by the client: 4 Tuesdays in January.
+        assert_eq!(read.events.len(), n - 1 + 4);
+        assert_eq!(read.skipped.len(), 0);
+        assert_eq!(read.events.iter().filter(|e| e.uid == "u0").count(), 4);
+        assert!(read.events.iter().all(|e| !e.recurring));
+        let broken: Vec<&Fallback> = read
+            .fallbacks
+            .iter()
+            .filter(|f| f.expansion_broken())
+            .collect();
+        assert_eq!(broken.len(), 1, "{:?}", read.fallbacks);
+        assert!(
+            read.fallbacks.iter().all(|f| f.object.is_none()),
+            "no entry per object: {:?}",
+            read.fallbacks
+        );
+        let text = broken[0].to_string();
+        assert!(
+            text.contains("HTTP 500") && text.contains("calendar-timezone"),
+            "{text}"
+        );
+        // After the first objects, no more requests with expansion.
+        let with_expand = server
+            .seen()
+            .iter()
+            .filter(|s| s.body.contains("<c:expand"))
+            .count();
+        assert_eq!(with_expand, 2, "the query and the probe, then none: n={n}");
+    }
+
+    #[test]
+    fn a_calendar_the_server_cannot_expand_at_all_is_read_without_expansion() {
+        for n in [1, 2, 40] {
+            unexpandable_calendar(n);
+        }
+    }
+
+    #[test]
+    fn other_errors_are_not_worked_around() {
+        let server = TestServer::start(|_| Reply::status(403));
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let (start, end) = range();
+        assert!(matches!(
+            client.events("/cal/", start, end),
+            Err(Error::Status { status: 403, .. })
+        ));
+        assert_eq!(server.seen().len(), 1);
     }
 }
