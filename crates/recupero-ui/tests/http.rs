@@ -348,8 +348,10 @@ fn every_change_needs_csrf_and_bodies_are_limited() {
     assert!(ui.config.join(name).is_file());
     assert!(!ui.config.join("instance.json").exists());
 
-    // A body above the limit is refused before it is looked at.
-    let big = json!({"text": "x".repeat(2 * 1024 * 1024)});
+    // A body above the limit is refused before it is looked at. The bodies
+    // are only a little larger than the limits, so that the client has sent
+    // them whole before the early answer closes the connection.
+    let big = json!({"text": "x".repeat(1024 * 1024 + 1024)});
     let headers = [
         ("Cookie", cookie.as_str()),
         ("X-CSRF-Token", csrf.as_str()),
@@ -361,7 +363,7 @@ fn every_change_needs_csrf_and_bodies_are_limited() {
             "POST",
             "/api/login",
             &[],
-            Some(json!({"token": "x".repeat(2 * 1024 * 1024), "code": "000000"}))
+            Some(json!({"token": "x".repeat(8 * 1024), "code": "000000"}))
         )
         .0,
         413
