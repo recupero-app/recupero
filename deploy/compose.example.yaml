@@ -1,11 +1,17 @@
-# Example deployment of the Recupero worker.
+# Example deployment of Recupero: the worker and the configuration UI.
 #
-# 1. Copy `instance.example.json` to `./config/instance.json` and adapt it
-#    (the format is described by `schema/instance.schema.json`).
-# 2. Put each secret the configuration refers to into a file and list it
-#    under `secrets` below.
+# 1. Put each secret the configuration refers to into a file and list it
+#    under `secrets` below (the worker reads them; the UI never does).
+# 2. Start it: `docker compose up -d`. The UI prints a login token and a
+#    TOTP secret once to its log at the first start:
+#    `docker compose logs ui`. Add the secret to an authenticator app.
+# 3. Open http://127.0.0.1:8082 and configure the accounts, task lists and
+#    calendars. Or copy `instance.example.json` to `./config/instance.json`
+#    and leave the UI out.
 #
-# The worker publishes no port. Its health check runs inside the container.
+# Ports (see the README): the worker's health check (8080) and internal API
+# (8081) are not published; the UI (8082) only on the host's loopback. Put a
+# reverse proxy with HTTPS in front of it to reach it from elsewhere.
 
 services:
   worker:
@@ -19,20 +25,52 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      # The internal API for the UI, on the compose network only. It has
+      # no login of its own: never publish this port.
+      RECUPERO_API_ADDR: 0.0.0.0:8081
     volumes:
-      # The configuration: written by you or the configuration UI, only
-      # read by the worker.
+      # The configuration: written by the UI (or you), only read by the
+      # worker.
       - ./config:/config:ro
       # The worker's own state. Nothing else needs access.
       - data:/data
-      # status.json, written by the worker. The configuration UI reads it.
+      # status.json, written by the worker, for monitoring.
       - status:/status
     secrets:
       - caldav_home_password
 
+  ui:
+    # To build from source instead, replace `image` with
+    # `build: {context: .., target: ui}`.
+    image: ghcr.io/recupero-app/recupero-ui:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - worker
+    environment:
+      RECUPERO_WORKER_URL: http://worker:8081
+      # Behind a reverse proxy with HTTPS:
+      # RECUPERO_UI_SECURE_COOKIE: "true"
+      # To give the login instead of having it generated:
+      # RECUPERO_UI_TOKEN_FILE: /run/secrets/recupero_ui_token
+      # RECUPERO_UI_TOTP_FILE: /run/secrets/recupero_ui_totp
+    ports:
+      - "127.0.0.1:8082:8082"
+    volumes:
+      # instance.json and its backups.
+      - ./config:/config
+      # The generated login; only the UI reads it.
+      - ui-state:/state
+
 volumes:
   data:
   status:
+  ui-state:
 
 secrets:
   caldav_home_password:

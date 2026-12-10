@@ -3,9 +3,11 @@ name: Release
 # Pushing a tag `vX.Y.Z` (or a pre-release such as `vX.Y.Z-rc.1`) publishes
 # a release after approval in the `release` environment:
 #
-# - a multi-architecture container image on GHCR, tagged `X.Y.Z`, `X.Y`,
-#   `X` (from 1.0 on) and `latest` (pre-releases: only `X.Y.Z-rc.1`),
-# - static musl binaries for the same platforms, with checksums,
+# - multi-architecture container images of the worker and of the
+#   configuration UI (`-ui`) on GHCR, tagged `X.Y.Z`, `X.Y`, `X` (from 1.0
+#   on) and `latest` (pre-releases: only `X.Y.Z-rc.1`),
+# - static musl binaries of the worker for the same platforms, with
+#   checksums (the UI needs its site and ships as an image only),
 # - CycloneDX SBOMs and signed provenance and SBOM attestations for both,
 # - a GitHub release with notes from the commits since the last release.
 #
@@ -31,6 +33,7 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE_UI: ghcr.io/${{ github.repository }}-ui
   PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6
   # Prebuilt cargo-cyclonedx, checked against the hash published with it.
   CYCLONEDX_VERSION: 0.5.10
@@ -117,16 +120,17 @@ jobs:
           mkdir -p "$assets"
           mtime="$(git log -1 --format=%ct)"
 
-          # SBOM for a target. cargo-cyclonedx writes one file next to each
-          # workspace member's Cargo.toml; the binary's crate is the one
-          # that counts.
+          # SBOM for a target and a binary crate (default: recupero).
+          # cargo-cyclonedx writes one file next to each workspace member's
+          # Cargo.toml; the binary's crate is the one that counts.
           sbom() {
-            rm -f crates/recupero/sbom-out*
+            crate="${3:-recupero}"
+            find crates -name 'sbom-out*' -delete
             cargo cyclonedx --quiet --format json --spec-version 1.5 \
               --target "$1" --override-filename sbom-out
-            set -- crates/recupero/sbom-out* "$2"
+            set -- "crates/$crate"/sbom-out* "$2"
             if [ "$#" -ne 2 ] || [ ! -f "$1" ]; then
-              echo "::error::Expected exactly one SBOM in crates/recupero."
+              echo "::error::Expected exactly one SBOM in crates/$crate."
               exit 1
             fi
             mv "$1" "$2"
@@ -151,6 +155,7 @@ jobs:
 
           # The image holds the binaries of all four targets.
           sbom all dist/image.cdx.json
+          sbom all dist/image-ui.cdx.json recupero-ui
 
           (cd "$assets" && sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS)
           cat "$assets/SHA256SUMS"
@@ -189,6 +194,7 @@ jobs:
             echo '```sh'
             echo "gh attestation verify recupero-$VERSION-x86_64-unknown-linux-musl.tar.gz --repo $GITHUB_REPOSITORY"
             echo "gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify oci://$IMAGE_UI:$VERSION --repo $GITHUB_REPOSITORY"
             echo '```'
           } > dist/release-notes.md
           cat dist/release-notes.md
@@ -287,6 +293,51 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           sbom-path: dist/image.cdx.json
+          push-to-registry: true
+
+      # The UI image shares the build stage, so it comes from the cache.
+      - name: Generate tags, labels and annotations (UI)
+        id: meta-ui
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ env.IMAGE_UI }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+
+      - name: Build and push UI image
+        id: build-ui
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: ui
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta-ui.outputs.tags }}
+          labels: ${{ steps.meta-ui.outputs.labels }}
+          annotations: ${{ steps.meta-ui.outputs.annotations }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+
+      - name: Attest UI image build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_UI }}
+          subject-digest: ${{ steps.build-ui.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest UI image SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_UI }}
+          subject-digest: ${{ steps.build-ui.outputs.digest }}
+          sbom-path: dist/image-ui.cdx.json
           push-to-registry: true
 
       - name: Attest binary build provenance
