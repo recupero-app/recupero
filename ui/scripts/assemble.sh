@@ -21,7 +21,7 @@ cp "$renderer/markdown-pages.js" "$out/"
 cp "$renderer/LICENSE" "$out/LICENSE-markdown-pages.txt"
 # Only what the UI loads, each library with its licence; not the
 # highlighter or the editor.
-for lib in showdown dompurify showdown-forms pico; do
+for lib in showdown dompurify showdown-forms; do
   cp -r "$renderer/assets/vendor/$lib" "$out/assets/vendor/"
 done
 cp -r "$root/site/." "$out/"

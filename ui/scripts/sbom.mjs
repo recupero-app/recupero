@@ -5,7 +5,8 @@
 //     Prints the SBOM of the front end: every package that `npm ci`
 //     installed from package-lock.json (markdown-pages.js, pinned to a git
 //     commit), and the libraries markdown-pages.js vendors, for those the
-//     site ships in assets/vendor/ (versions from its versions.json).
+//     site ships in assets/vendor/ (versions from its versions.json), and
+//     the fonts in assets/fonts/.
 //     Run in ui/ after `npm ci` and scripts/assemble.sh.
 //
 //   node scripts/sbom.mjs merge <crate SBOM> <front-end SBOM>
@@ -29,6 +30,14 @@ const VENDORED_LICENSES = {
   '@schreibtischhelden/markdown-pages-editor': 'MIT',
   '@highlightjs/cdn-assets': 'BSD-3-Clause',
   '@picocss/pico': 'MIT',
+};
+
+// The font files in site/assets/fonts/, copied unchanged from these
+// Fontsource packages (the same files as the Recupero website). A font the
+// site starts to ship needs an entry here.
+const BUNDLED_FONTS = {
+  'inter-latin-wght-normal.woff2': { name: '@fontsource-variable/inter', version: '5.3.0', license: 'OFL-1.1' },
+  'ibm-plex-mono-latin-400-normal.woff2': { name: '@fontsource/ibm-plex-mono', version: '5.3.0', license: 'OFL-1.1' },
 };
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -155,6 +164,29 @@ export function vendoredComponents(versions, shipped) {
   });
 }
 
+// The fonts the site ships, one component per package.
+export function fontComponents(files) {
+  const packages = new Map();
+  for (const file of files) {
+    const font = BUNDLED_FONTS[file];
+    if (!font) throw new Error(`assets/fonts/${file}: font unknown`);
+    packages.set(font.name, font);
+  }
+  return [...packages.values()].map((font) => {
+    const purl = npmPurl(font.name, font.version);
+    return {
+      type: 'library',
+      'bom-ref': purl,
+      ...splitScope(font.name),
+      version: font.version,
+      scope: 'required',
+      description: 'Font files in assets/fonts',
+      licenses: licenses(font.license),
+      purl,
+    };
+  });
+}
+
 function strip(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -177,6 +209,10 @@ export function siteSbom(uiDir, siteDir) {
   const vendored = vendoredComponents(versions, shipped);
   const rendererDeps = dependencies.find((dep) => dep.ref === refs.get(renderer));
   rendererDeps.dependsOn.push(...vendored.map((c) => c['bom-ref']));
+  const fontDir = join(siteDir, 'assets/fonts');
+  const fonts = fontComponents(
+    existsSync(fontDir) ? readdirSync(fontDir).filter((name) => name.endsWith('.woff2')).sort() : [],
+  );
 
   const root = pkg.name;
   return strip({
@@ -193,11 +229,12 @@ export function siteSbom(uiDir, siteDir) {
         licenses: licenses(pkg.license),
       },
     },
-    components: [...components, ...vendored],
+    components: [...components, ...vendored, ...fonts],
     dependencies: [
-      { ref: root, dependsOn: direct },
+      { ref: root, dependsOn: [...direct, ...fonts.map((c) => c['bom-ref'])] },
       ...dependencies,
       ...vendored.map((c) => ({ ref: c['bom-ref'], dependsOn: [] })),
+      ...fonts.map((c) => ({ ref: c['bom-ref'], dependsOn: [] })),
     ],
   });
 }
