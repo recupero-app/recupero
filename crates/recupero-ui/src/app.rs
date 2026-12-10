@@ -281,6 +281,15 @@ async fn login(
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
             response
         }
+        Err(LoginError::Unsaved) => {
+            eprintln!(
+                "error: login refused: the used TOTP step cannot be saved in the state directory"
+            );
+            fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the login cannot be saved; try again with the next code",
+            )
+        }
     }
 }
 
