@@ -5,9 +5,13 @@
   "description": "Front-end libraries of the Recupero configuration UI, copied into the UI image by scripts/assemble.sh",
   "license": "MIT",
   "scripts": {
-    "test": "node tests/configui.test.js && node --test tests/sbom.test.mjs"
+    "test": "node tests/configui.test.js && node --test tests/sbom.test.mjs",
+    "test:layout": "node --test tests/layout.test.mjs"
   },
   "dependencies": {
     "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.2.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
   }
 }

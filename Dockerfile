@@ -13,7 +13,7 @@ FROM --platform=$BUILDPLATFORM node:22.23.5-alpine3.25@sha256:4e5e4d771c83a7427b
 RUN apk add --no-cache git
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
-RUN npm ci --ignore-scripts --no-audit --no-fund
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY ui/ ./
 RUN scripts/assemble.sh /out/site
 
