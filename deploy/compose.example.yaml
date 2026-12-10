@@ -1,7 +1,13 @@
 # Example deployment of Recupero: the worker and the configuration UI.
 #
-# 1. Put each secret the configuration refers to into a file and list it
-#    under `secrets` below (the worker reads them; the UI never does).
+# 1. Create the directories next to this file. The UI runs as UID 65532
+#    and writes the configuration and its backups; the worker only reads:
+#    `mkdir -p config secrets && sudo chown 65532:65532 config`
+#    Put each secret the configuration names into a file in ./secrets that
+#    UID 65532 can read, e.g. `sudo chown 65532 secrets/* && sudo chmod 600
+#    secrets/*`. The worker reads them; the UI only names them. A missing
+#    secret file stops nothing: the worker reports it in status.json and
+#    on the UI's status page.
 # 2. Start it: `docker compose up -d`. The UI prints a login token and a
 #    TOTP secret once to its log at the first start:
 #    `docker compose logs ui`. Add the secret to an authenticator app.
@@ -37,8 +43,10 @@ services:
       - data:/data
       # status.json, written by the worker, for monitoring.
       - status:/status
-    secrets:
-      - caldav_home_password
+      # The secret files, one per secret the configuration names. A
+      # directory rather than Compose secrets: a new secret needs no change
+      # here, and a missing one does not keep the stack from starting.
+      - ./secrets:/run/secrets:ro
 
   ui:
     # To build from source instead, replace `image` with
@@ -71,7 +79,3 @@ volumes:
   data:
   status:
   ui-state:
-
-secrets:
-  caldav_home_password:
-    file: ./secrets/caldav_home_password
