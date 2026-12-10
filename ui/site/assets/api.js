@@ -248,6 +248,13 @@
 	RC.renderBar = function () {
 		const bar = document.getElementById('rc-bar');
 		if (!bar) return;
+		if (!RC.config.dirty) {
+			// "Not saved yet" next to a form is out of date once saved; the
+			// bar, with its own message, goes away.
+			document.querySelectorAll('.rc-applied').forEach((note) => {
+				if (note.firstChild) RC.message(note, RC.t('saved'), 'ok');
+			});
+		}
 		if (!RC.config.dirty || RC.page === 'json' || RC.page === 'login') {
 			bar.hidden = true;
 			return;
@@ -258,7 +265,7 @@
 		bar.replaceChildren(
 			RC.el('p', { text: RC.t(baseChanged ? 'unsaved_base_changed' : 'unsaved') }),
 			RC.el('div', { class: 'rc-actions' }, [
-				RC.el('button', { type: 'button', text: RC.t('save'), onclick: () => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } }) }),
+				RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: () => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } }) }),
 				RC.el('a', { href: '?page=preview', role: 'button', class: 'secondary', text: RC.t('preview') }),
 				RC.button(RC.t('discard'), RC.discard),
 			]),

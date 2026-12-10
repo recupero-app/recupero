@@ -10,5 +10,5 @@ Duration minutes = ___:number
 Priority = ___:number
 Split = {inherit -> as planning settings, yes -> may be split, no -> never split}
 Rhythm = ___
-[[ Save rule ]]
+[[ Apply rule ]]
 :::

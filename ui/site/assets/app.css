@@ -62,3 +62,8 @@ form[data-mdp-form] button { width: auto; margin-right: 0.5rem; }
 .rc-block { background: var(--rc-block); }
 .rc-travel { background: var(--rc-travel); }
 .rc-busy { background: var(--rc-busy); left: 40%; }
+.rc-picker { margin: -0.25rem 0 1rem; }
+.rc-picker label { font-size: 0.875em; }
+/* Unsaved changes stand out: the worker does not see them yet. */
+#rc-bar { border-left: 6px solid var(--pico-mark-background-color); }
+.rc-applied .rc-msg button { width: auto; margin: 0 0 0 0.5rem; padding: 0.1rem 0.6rem; font-size: 0.85rem; }

@@ -102,7 +102,11 @@
 				const checked = els.find((r) => r.checked);
 				return checked ? checked.value : '';
 			}
-			return el.value.trim();
+			const value = el.value.trim();
+			if (!f.normalize) return value;
+			const normalized = f.normalize(value, form);
+			if (normalized !== value) el.value = normalized;
+			return normalized;
 		},
 		write(form, f, value) {
 			const els = Array.from(form.querySelectorAll('[name="' + CSS.escape(f.name) + '"]'));
@@ -158,7 +162,27 @@
 
 	const checkId = (v) => (ID.test(v) ? null : t('must_be_id'));
 	const checkUrl = (v) => (/^https?:\/\/\S+$/.test(v) ? null : t('must_be_url'));
-	const checkPath = (v) => (v.startsWith('/') ? null : t('must_be_path'));
+	const checkPath = (v) => (v.startsWith('/') ? null : t(/^https?:\/\//i.test(v) ? 'must_be_path_not_url' : 'must_be_path'));
+
+	/* A collection is a path on the account's server. Someone who pastes
+	   the calendar's whole URL means its path, if the URL is on the
+	   account's server; a URL elsewhere stays as typed and is refused. */
+	function collectionPath(value, accountUrl) {
+		if (!/^https?:\/\//i.test(value) || !accountUrl) return value;
+		try {
+			const url = new URL(value);
+			return url.origin === new URL(accountUrl).origin ? url.pathname : value;
+		} catch (e) {
+			return value;
+		}
+	}
+
+	function accountUrl(form) {
+		const id = FIELD.read(form, { name: 'account' });
+		const account = (getPath(RC.config.instance, 'accounts') || []).find((a) => a.id === id);
+		return account ? account.url : undefined;
+	}
+	const normalizeCollection = (value, form) => collectionPath(value, accountUrl(form));
 	const int = (name, key, min, max, extra) => Object.assign({ name: name, key: key, type: 'int', min: min, max: max }, extra);
 
 	/* ---------- page specs ---------- */
@@ -181,14 +205,14 @@
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				{ name: 'account', key: 'account', required: true, check: checkId, options: () => ids('accounts') },
-				{ name: 'collection', key: 'collection', check: checkPath, options: () => collections('tasks') },
+				{ name: 'path', key: 'collection', check: checkPath, normalize: normalizeCollection, picker: 'tasks' },
 			],
 		}, {
 			list: 'calendars', key: 'id', label: (c) => c.id + ' – ' + c.role + ', ' + c.account + ' ' + c.collection,
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				{ name: 'account', key: 'account', required: true, check: checkId, options: () => ids('accounts') },
-				{ name: 'collection', key: 'collection', required: true, check: checkPath, options: () => collections('events') },
+				{ name: 'path', key: 'collection', required: true, check: checkPath, normalize: normalizeCollection, picker: 'events' },
 				{ name: 'role', key: 'role', type: 'choice', fallback: 'busy', always: true },
 				{ name: 'busy', key: 'busy', type: 'choice', fallback: 'auto' },
 			],
@@ -279,14 +303,76 @@
 		return (getPath(RC.config.instance, path) || []).map((x) => x.id).filter(Boolean);
 	}
 
-	function collections(kind) {
-		let found = [];
-		try {
-			found = JSON.parse(sessionStorage.getItem('recupero-collections') || '[]');
-		} catch (e) {
-			found = [];
+	/* The calendars a connection test found, per account id, for this
+	   browser session: paths, names and kinds only. */
+	const COLLECTIONS_KEY = 'recupero-collections';
+	const collections = {
+		all() {
+			try {
+				const found = JSON.parse(sessionStorage.getItem(COLLECTIONS_KEY) || '{}');
+				return found && typeof found === 'object' && !Array.isArray(found) ? found : {};
+			} catch (e) {
+				return {};
+			}
+		},
+		/* The account's calendars that can hold `kind` (tasks, events), or
+		   undefined if the account was not tested in this session. */
+		of(account, kind) {
+			const found = collections.all()[account];
+			return Array.isArray(found) ? found.filter((c) => c[kind]) : undefined;
+		},
+		remember(account, found) {
+			const all = collections.all();
+			all[account] = found;
+			sessionStorage.setItem(COLLECTIONS_KEY, JSON.stringify(all));
+			document.dispatchEvent(new CustomEvent('rc:collections'));
+		},
+	};
+
+	/* Under a collection field: a list of the account's calendars to pick
+	   from, once a connection test has found them, or a button that finds
+	   them. Typing the path stays possible. */
+	function attachPicker(form, f) {
+		if (!f.picker) return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input || input.tagName !== 'INPUT') return;
+		let box = form.querySelector('[data-rc-picker="' + CSS.escape(f.name) + '"]');
+		if (!box) {
+			box = RC.el('div', { 'data-rc-picker': f.name, class: 'rc-picker' });
+			input.after(box);
 		}
-		return found.filter((c) => c[kind]).map((c) => c.path);
+		const id = FIELD.read(form, { name: 'account' });
+		const account = (getPath(RC.config.instance, 'accounts') || []).find((a) => a.id === id);
+		if (!account) {
+			box.replaceChildren(RC.el('small', { class: 'rc-muted', text: t(id ? 'picker_unknown_account' : 'picker_no_account', { account: id }) }));
+			return;
+		}
+		const find = RC.button(t('picker_find', { account: id }), () => RC.views.caldavTest(account));
+		const found = collections.of(id, f.picker);
+		if (!found) {
+			box.replaceChildren(RC.el('div', { class: 'rc-actions' }, [find]));
+			return;
+		}
+		const selectId = input.id + '-picker';
+		const current = input.value.trim();
+		const choices = [RC.el('option', { value: '', text: t(found.length ? 'picker_choose' : 'picker_none') })];
+		if (f.picker === 'tasks') choices.push(RC.el('option', { value: '*', text: t('picker_all_lists') }));
+		found.forEach((c) => choices.push(RC.el('option', { value: c.path, text: (c.name ? c.name + ' – ' : '') + c.path })));
+		const select = RC.el('select', {
+			id: selectId,
+			onchange: () => {
+				if (!select.value) return;
+				input.value = select.value === '*' ? '' : select.value;
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+			},
+		}, choices);
+		select.value = found.some((c) => c.path === current) ? current : (f.picker === 'tasks' && !current ? '*' : '');
+		box.replaceChildren(
+			RC.el('label', { for: selectId, text: t('picker_label', { account: id }) }),
+			select,
+			RC.el('div', { class: 'rc-actions' }, [find]),
+		);
+		find.textContent = t('picker_find_again');
 	}
 
 	function timezones() {
@@ -375,6 +461,7 @@
 			FIELD.write(form, f, FIELD.show(f, obj || {}));
 			showError(form, f, null);
 		});
+		section.fields.forEach((f) => attachPicker(form, f));
 	}
 
 	/* ---------- object sections: applied as typed ---------- */
@@ -405,6 +492,31 @@
 
 	/* ---------- list sections: a table plus the form as the editor ---------- */
 
+	/* What a form's button did: the form changes the draft only, and the
+	   file changes with the bar's button. Saying so here, next to the
+	   form, keeps the two steps from looking like one. */
+	function appliedText(changed, dirty) {
+		if (dirty) return 'applied_draft';
+		return changed ? null : 'applied_same';
+	}
+
+	function showApplied(outcome, changed) {
+		const key = appliedText(changed, RC.config.dirty);
+		if (!key) {
+			outcome.replaceChildren();
+			return;
+		}
+		RC.message(outcome, t(key), 'info');
+		outcome.classList.add('rc-applied');
+		if (key !== 'applied_draft') return;
+		outcome.firstChild.append(' ', RC.button(t('go_to_save'), () => {
+			const save = document.getElementById('rc-save');
+			if (!save) return;
+			save.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			save.focus({ preventScroll: true });
+		}));
+	}
+
 	function bindList(form, section, holder) {
 		let editing = null; // the item being edited, or null for a new one
 		const status = RC.el('p', { class: 'rc-editing', hidden: true });
@@ -412,6 +524,17 @@
 		cancel.hidden = true;
 		form.appendChild(cancel);
 		form.before(status);
+		// Why a click on the form's button changed nothing.
+		const outcome = RC.el('div', { 'aria-live': 'polite' });
+		form.after(outcome);
+		const refreshPickers = () => {
+			if (!form.isConnected) {
+				document.removeEventListener('rc:collections', refreshPickers);
+				return;
+			}
+			section.fields.forEach((f) => attachPicker(form, f));
+		};
+		document.addEventListener('rc:collections', refreshPickers);
 
 		// The list in the configuration; created only when an entry is added,
 		// so that a list left out of the file is not added by looking.
@@ -427,6 +550,13 @@
 		function reset() {
 			editing = null;
 			fillForm(form, section, section.defaults || {});
+			// With a single account there is nothing to choose.
+			const accounts = ids('accounts');
+			const account = section.fields.find((f) => f.name === 'account');
+			if (account && accounts.length === 1) {
+				FIELD.write(form, account, accounts[0]);
+				section.fields.forEach((f) => attachPicker(form, f));
+			}
 			status.hidden = true;
 			cancel.hidden = true;
 			section.fields.forEach((f) => attachOptions(form, f));
@@ -475,25 +605,31 @@
 		form.addEventListener('mdp:form-submit', (e) => {
 			e.stopPropagation();
 			const item = Object.assign({}, section.defaults || {}, RC.clone(editing) || {});
-			if (!readForm(form, section, item, editing)) return;
+			if (!readForm(form, section, item, editing)) {
+				RC.message(outcome, t('not_applied'), 'error');
+				const first = form.querySelector('[aria-invalid="true"]');
+				if (first) first.focus();
+				return;
+			}
 			const arr = items(true);
 			const at = editing ? arr.indexOf(editing) : -1;
+			let changed = true;
 			if (at >= 0) {
-				if (!same(arr[at], item)) {
-					arr[at] = item;
-					RC.changed();
-				}
+				if (same(arr[at], item)) changed = false;
+				else arr[at] = item;
 			} else {
 				arr.push(item);
-				RC.changed();
 			}
+			if (changed) RC.changed();
 			reset();
 			render();
+			showApplied(outcome, changed);
 		});
 		// Check a field as soon as it is left.
 		form.addEventListener('change', (e) => {
 			const f = section.fields.find((x) => x.name === e.target.name);
 			if (!f) return;
+			if (f.name === 'account') refreshPickers();
 			try {
 				FIELD.parse(f, FIELD.read(form, f));
 				showError(form, f, null);
@@ -550,5 +686,5 @@
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
 
-	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest };
+	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText };
 })();

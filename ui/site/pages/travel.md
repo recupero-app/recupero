@@ -21,5 +21,5 @@ Minutes to and from particular places. The first entry that matches wins.
 :::form
 Location* = ___
 Minutes* = ___:number
-[[ Save place ]]
+[[ Apply place ]]
 :::

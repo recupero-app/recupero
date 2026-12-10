@@ -23,5 +23,5 @@ Event categories = ___
 Task lists = ___
 Task categories = ___
 Rhythm = ___
-[[ Save context ]]
+[[ Apply context ]]
 :::
