@@ -8,7 +8,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -95,7 +95,7 @@ impl Shared {
     fn delete_calendar(&self, preview: &TempCalendar) {
         let result = client(&self.agent, &self.secrets_dir, &preview.account).and_then(|c| {
             c.delete_collection(&preview.path)
-                .map_err(|e| e.to_string())
+                .map_err(|e| log_error(&e))
         });
         match result {
             Ok(()) => eprintln!("preview calendar {} deleted", preview.id),
@@ -105,23 +105,80 @@ impl Shared {
             ),
         }
     }
+
+    /// Deletes the preview calendars on the accounts of `instance` that
+    /// this worker does not know: those an earlier run left behind when it
+    /// was killed or crashed. Runs while no preview does.
+    pub fn sweep_previews(&self, instance: &Instance) {
+        let _running = lock(&self.preview);
+        let known: Vec<String> = lock(&self.previews).iter().map(|p| p.id.clone()).collect();
+        let mut deleted = 0;
+        for account in &instance.accounts {
+            // The worker reports accounts it cannot reach elsewhere.
+            let Ok(client) = client(&self.agent, &self.secrets_dir, account) else {
+                continue;
+            };
+            let Ok(calendars) = client.calendars() else {
+                continue;
+            };
+            for calendar in calendars {
+                match preview_id(&calendar.href) {
+                    Some(id) if !known.iter().any(|k| k == id) => {
+                        match client.delete_collection(&calendar.href) {
+                            Ok(()) => deleted += 1,
+                            Err(e) => eprintln!(
+                                "warning: cannot delete a preview calendar left behind: {}",
+                                log_error(&e)
+                            ),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if deleted > 0 {
+            eprintln!("{deleted} preview calendar(s) left behind deleted");
+        }
+    }
+}
+
+/// The name of every preview calendar starts with this.
+const PREVIEW_PREFIX: &str = "recupero-preview-";
+
+/// The id of a preview calendar, from its path.
+fn preview_id(path: &str) -> Option<&str> {
+    let name = path.trim_end_matches('/').rsplit('/').next()?;
+    name.strip_prefix(PREVIEW_PREFIX)
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// An error for the log: without the paths on the server.
+fn log_error(error: &Error) -> String {
+    match error {
+        Error::Status { method, status, .. } => format!("{method}: HTTP {status}"),
+        e => e.to_string(),
+    }
 }
 
 /// Serves the API on `addr`; returns the bound address. A thread deletes
 /// expired preview calendars.
 pub fn serve(addr: SocketAddr, shared: &Arc<Shared>) -> io::Result<SocketAddr> {
+    let server = Arc::clone(shared);
+    let bound = http::serve(addr, "api", move |request| route(&server, &request))?;
     let cleaner = Arc::clone(shared);
     thread::Builder::new()
         .name("preview-cleanup".into())
         .spawn(move || {
             loop {
-                thread::sleep(Duration::from_mins(1));
+                thread::sleep(CLEANUP_INTERVAL);
                 cleaner.expire_previews(false);
             }
         })?;
-    let shared = Arc::clone(shared);
-    http::serve(addr, "api", move |request| route(&shared, &request))
+    Ok(bound)
 }
+
+/// How often expired preview calendars are looked for.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(15);
 
 fn error(status: u16, message: impl Into<String>) -> Response {
     Response::json(
@@ -253,8 +310,11 @@ fn describe(error: &Error) -> String {
 }
 
 fn run_preview(shared: &Shared, request: &PreviewRequest) -> Response {
-    let Ok(_running) = shared.preview.try_lock() else {
-        return error(409, "another preview is running");
+    // A preview that panicked leaves the lock poisoned, not taken.
+    let _running = match shared.preview.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return error(409, "another preview is running"),
     };
     let instance = match parse(request.instance.to_string().as_bytes()) {
         Ok(instance) => instance,
@@ -328,7 +388,7 @@ fn preview_calendar(
         Ok(home) => home,
         Err(e) => return fail(describe(&e)),
     };
-    let path = format!("{}/recupero-preview-{id}/", home.trim_end_matches('/'));
+    let path = format!("{}/{PREVIEW_PREFIX}{id}/", home.trim_end_matches('/'));
     if let Err(e) = client.make_calendar(&path, "Recupero preview") {
         return fail(match e {
             Error::Status { status, .. } => {
@@ -351,7 +411,7 @@ fn preview_calendar(
         let (Ok(start), Ok(end)) = (block.start.parse(), block.end.parse()) else {
             continue;
         };
-        let uid = format!("recupero-preview-{id}-{n}");
+        let uid = format!("{PREVIEW_PREFIX}{id}-{n}");
         let ics = block_ics(&BlockEvent {
             uid: &uid,
             task_uid: &block.task,
@@ -446,6 +506,35 @@ mod tests {
         let (_, answer) = call(addr, "POST", "/v1/caldav-test", bad);
         assert!(answer.contains("https://"), "{answer}");
         assert_eq!(call(addr, "POST", "/v1/caldav-test", "{").0, 400);
+    }
+
+    #[test]
+    fn recognises_preview_calendars_by_name_only() {
+        assert_eq!(
+            preview_id("/dav.php/calendars/u/recupero-preview-1a2b/"),
+            Some("1a2b")
+        );
+        assert_eq!(preview_id("recupero-preview-ff"), Some("ff"));
+        assert_eq!(preview_id("/cal/u/recupero-preview-/"), None);
+        assert_eq!(preview_id("/cal/u/recupero-preview-work/"), None);
+        assert_eq!(preview_id("/cal/u/recupero-preview-1a/x/"), None);
+        assert_eq!(preview_id("/cal/u/default/"), None);
+        let id = new_id();
+        assert_eq!(preview_id(&format!("/c/{PREVIEW_PREFIX}{id}/")), Some(&*id));
+    }
+
+    #[test]
+    fn a_poisoned_preview_lock_does_not_block_previews() {
+        let (_dir, shared, addr) = start();
+        let poisoner = Arc::clone(&shared);
+        let _ = thread::spawn(move || {
+            let _guard = poisoner.preview.lock().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(shared.preview.is_poisoned());
+        let body = r#"{"instance":{"schema_version":3,"timezone":"UTC"}}"#;
+        assert_eq!(call(addr, "POST", "/v1/preview", body).0, 200);
     }
 
     #[test]

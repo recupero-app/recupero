@@ -4,6 +4,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -71,27 +72,39 @@ where
                 continue;
             }
             let handler = Arc::clone(&handler);
-            let counter = Arc::clone(&active);
-            let spawned = thread::Builder::new()
+            // Frees the slot when the request is done, even if it panicked.
+            let slot = Slot(Arc::clone(&active));
+            // If the thread cannot be spawned, the closure and with it the
+            // slot are dropped here.
+            let _ = thread::Builder::new()
                 .name("api-request".into())
                 .spawn(move || {
+                    let _slot = slot;
                     // A failed request only concerns its client.
                     let _ = handle(&stream, handler.as_ref());
-                    counter.fetch_sub(1, Ordering::SeqCst);
                 });
-            if spawned.is_err() {
-                active.fetch_sub(1, Ordering::SeqCst);
-            }
         }
     })?;
     Ok(bound)
+}
+
+/// One connection being served; counted in the server's `active`.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn handle<H: Fn(Request) -> Response>(stream: &TcpStream, handler: &H) -> io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let response = match read_request(stream) {
-        Ok(request) => handler(request),
+        // A bug in a handler answers 500 instead of leaving the client
+        // without an answer.
+        Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handler(request)))
+            .unwrap_or_else(|_| Response::empty(500)),
         Err(status) => Response::empty(status),
     };
     write_response(stream, &response)
@@ -164,6 +177,7 @@ fn reason(status: u16) -> &'static str {
         413 => "Content Too Large",
         422 => "Unprocessable Content",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "Error",
@@ -214,6 +228,21 @@ mod tests {
             response.ends_with("[\"POST\",\"/v1/x\",\"body\"]\n"),
             "{response}"
         );
+    }
+
+    #[test]
+    fn a_panicking_handler_answers_500_and_frees_its_slot() {
+        let addr = serve("127.0.0.1:0".parse().unwrap(), "test", |r: Request| {
+            assert!(r.path != "/panic", "handler bug");
+            Response::empty(204)
+        })
+        .unwrap();
+        for _ in 0..=MAX_CONNECTIONS {
+            let response = send(addr, b"GET /panic HTTP/1.1\r\n\r\n");
+            assert!(response.starts_with("HTTP/1.1 500 "), "{response}");
+        }
+        let response = send(addr, b"GET /ok HTTP/1.1\r\n\r\n");
+        assert!(response.starts_with("HTTP/1.1 204 "), "{response}");
     }
 
     #[test]

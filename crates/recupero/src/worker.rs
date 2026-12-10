@@ -102,9 +102,14 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
     let mut watch = Watch::default();
     let mut tasks_seen: Option<u64> = None;
+    let mut swept = false;
 
     loop {
         heartbeat.beat();
+        if !swept && let Some(active) = &loader.active {
+            swept = true;
+            sweep_previews(&shared, active.instance.clone());
+        }
         // Check the task sources and calendars for changes and plan when
         // due. A failed read is recorded in the status and tried again at
         // the next check; planning goes on with what is known.
@@ -159,6 +164,18 @@ pub fn run(options: &Options) -> Result<(), String> {
     shared.expire_previews(true);
     eprintln!("recupero worker stopping");
     Ok(())
+}
+
+/// Preview calendars of a run that was killed are not known to this one:
+/// deletes them, in the background.
+fn sweep_previews(shared: &Arc<Shared>, instance: Instance) {
+    let shared = Arc::clone(shared);
+    let spawned = std::thread::Builder::new()
+        .name("preview-sweep".into())
+        .spawn(move || shared.sweep_previews(&instance));
+    if let Err(error) = spawned {
+        eprintln!("warning: cannot look for preview calendars left behind: {error}");
+    }
 }
 
 /// Starts the internal API, if it is on.

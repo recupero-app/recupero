@@ -332,7 +332,8 @@ impl Scheduler {
         let events = target.and_then(|t| self.calendars.current_events(t.id.as_str()));
         if let (Some(ledger), Some(events)) = (self.ledger.as_mut(), &events) {
             let found = blocks::reconcile(ledger, events, open, purge, now);
-            if found.any() {
+            // A preview changes only its own copy of the ledger.
+            if found.any() && self.persist {
                 eprintln!(
                     "target calendar: {} block(s) deleted, {} changed, {} released by hand, {} found again",
                     found.deleted, found.changed, found.released, found.adopted
@@ -350,7 +351,8 @@ impl Scheduler {
         dry_run: bool,
         now: Timestamp,
     ) -> WriteStatus {
-        if applied.wrote() && !dry_run {
+        // A preview writes nothing; it only counts what it would write.
+        if applied.wrote() && !dry_run && self.persist {
             self.last_write_at = Some(rfc3339(now));
             eprintln!(
                 "target calendar: {} block(s) created, {} moved or changed, {} deleted",
