@@ -3,11 +3,13 @@
 :root {
 	--rc-block: #3b6ea5;
 	--rc-travel: #8a6d3b;
-	--rc-busy: #8c8c8c;
+	--rc-busy: #696969; /* white text: 5.5:1 */
 }
 
 .skip-link { position: absolute; left: -999px; }
 .skip-link:focus { left: 1rem; top: 1rem; z-index: 10; }
+/* Read out, not shown. */
+.rc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .rc-layout { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; }
 #sidebar { padding: 1.25rem 1rem; border-right: 1px solid var(--pico-muted-border-color); }
@@ -59,4 +61,4 @@ form[data-mdp-form] button { width: auto; margin-right: 0.5rem; }
 	border-radius: 3px; color: #fff; }
 .rc-block { background: var(--rc-block); }
 .rc-travel { background: var(--rc-travel); }
-.rc-busy { background: var(--rc-busy); left: 40%; opacity: 0.85; }
+.rc-busy { background: var(--rc-busy); left: 40%; }

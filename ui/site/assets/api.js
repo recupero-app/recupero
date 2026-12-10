@@ -196,7 +196,18 @@
 		return pre;
 	};
 
-	RC.pretty = (value) => JSON.stringify(value, null, 2) + '\n';
+	/* The text the backend writes for a configuration from the forms: keys
+	   sorted, two spaces, a final line break. Differences against the file
+	   then show what changed, not the order of keys. */
+	const sorted = (value) => {
+		if (Array.isArray(value)) return value.map(sorted);
+		if (value === null || typeof value !== 'object') return value;
+		return Object.keys(value).sort().reduce((out, key) => {
+			out[key] = sorted(value[key]);
+			return out;
+		}, {});
+	};
+	RC.pretty = (value) => JSON.stringify(sorted(value), null, 2) + '\n';
 
 	/* Saves the draft (or `text` from the JSON page). Shows conflicts with
 	   a difference and "overwrite anyway". Resolves to true when saved. */

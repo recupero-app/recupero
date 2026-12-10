@@ -4,6 +4,9 @@
   "private": true,
   "description": "Front-end libraries of the Recupero configuration UI, copied into the UI image by scripts/assemble.sh",
   "license": "MIT",
+  "scripts": {
+    "test": "node tests/configui.test.js"
+  },
   "dependencies": {
     "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.1.1"
   }

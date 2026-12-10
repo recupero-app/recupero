@@ -11,6 +11,7 @@
 	const t = RC.t;
 	const ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 	const FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+	const CLOCK = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
 	const DAYS = [['monday', 'mon'], ['tuesday', 'tue'], ['wednesday', 'wed'], ['thursday', 'thu'], ['friday', 'fri'], ['saturday', 'sat'], ['sunday', 'sun']];
 
 	/* ---------- values ---------- */
@@ -19,19 +20,27 @@
 		return path.split('.').reduce((v, k) => (v == null ? undefined : v[k]), obj);
 	}
 
+	/* Sets a key; `undefined` removes it, without creating the objects on
+	   the way, so that a key left out stays left out. */
 	function setPath(obj, path, value) {
 		const keys = path.split('.');
 		let target = obj;
-		keys.slice(0, -1).forEach((k) => {
-			if (typeof target[k] !== 'object' || target[k] === null) target[k] = {};
+		for (const k of keys.slice(0, -1)) {
+			if (typeof target[k] !== 'object' || target[k] === null) {
+				if (value === undefined) return;
+				target[k] = {};
+			}
 			target = target[k];
-		});
+		}
 		const last = keys[keys.length - 1];
 		if (value === undefined) delete target[last];
 		else target[last] = value;
 	}
 
+	const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 	const list = (text) => String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
+	// How the worker compares category names and places.
+	const fold = (v) => String(v).trim().split(/\s+/).join(' ').toLowerCase();
 
 	/* Day hours as text: "08:00-12:00, 13:00-17:00 / 480". */
 	function hoursToText(day) {
@@ -43,26 +52,46 @@
 	function textToHours(text) {
 		const value = String(text || '').trim();
 		if (!value) return undefined;
-		const [windowsText, maxText] = value.split('/');
+		const parts = value.split('/');
+		if (parts.length > 2) throw new Error('hours');
+		const [windowsText, maxText] = parts;
+		// The worker's rules: HH:MM from 00:00 to 24:00, start before end,
+		// windows in order and not overlapping.
+		const minutes = (s) => {
+			const [h, m] = s.split(':').map(Number);
+			return h * 60 + m;
+		};
+		let previousEnd = -1;
 		const windows = list(windowsText).map((w) => {
-			const m = /^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/.exec(w);
+			const m = /^(\d{1,2}:[0-5]\d)\s*-\s*(\d{1,2}:[0-5]\d)$/.exec(w);
 			if (!m) throw new Error('hours');
 			const pad = (s) => (s.length === 4 ? '0' + s : s);
-			return { start: pad(m[1]), end: pad(m[2]) };
+			const start = pad(m[1]);
+			const end = pad(m[2]);
+			if (!CLOCK.test(start) || !CLOCK.test(end)) throw new Error('hours');
+			if (minutes(start) >= minutes(end) || minutes(start) < previousEnd) throw new Error('hours');
+			previousEnd = minutes(end);
+			return { start: start, end: end };
 		});
 		const day = { windows: windows };
 		if (maxText !== undefined && maxText.trim()) {
-			if (!/^\d+$/.test(maxText.trim())) throw new Error('hours');
-			day.max_minutes = parseInt(maxText.trim(), 10);
+			const max = maxText.trim();
+			if (!/^\d+$/.test(max) || Number(max) < 1 || Number(max) > 1440) throw new Error('hours');
+			day.max_minutes = parseInt(max, 10);
 		}
 		return day;
 	}
 
 	/* A field descriptor maps one form field to a key:
-	     { name, key, type, required, min, max, check }
+	     { name, key, type, required, min, max, check, fallback, unique,
+	       onlyOne, always }
 	   type: text (default; empty = key left out), int, bool (checkbox),
 	   choice (radio or select), list (comma-separated), secret
-	   ({secret_file}), hours (one weekday), optbool (inherit/yes/no). */
+	   ({secret_file}), hours (one weekday), optbool (inherit/yes/no).
+	   fallback is what the field shows for a key left out (the worker's
+	   default); a key left out stays left out as long as the field shows
+	   that, unless `always`. unique: true, or a function giving the value
+	   to compare (fold); onlyOne: a bool that only one entry may have. */
 	const FIELD = {
 		read(form, f) {
 			const els = Array.from(form.querySelectorAll('[name="' + CSS.escape(f.name) + '"]'));
@@ -91,7 +120,7 @@
 				case 'hours': return hoursToText(v);
 				case 'bool': return v === undefined ? f.fallback : v;
 				case 'optbool': return v === true ? 'yes' : v === false ? 'no' : 'inherit';
-				default: return v === undefined ? (f.fallback !== undefined ? f.fallback : '') : v;
+				default: return v == null ? (f.fallback !== undefined ? f.fallback : '') : v;
 			}
 		},
 		/* From the field to the configuration; throws a message if invalid. */
@@ -160,7 +189,7 @@
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				{ name: 'account', key: 'account', required: true, check: checkId, options: () => ids('accounts') },
 				{ name: 'collection', key: 'collection', required: true, check: checkPath, options: () => collections('events') },
-				{ name: 'role', key: 'role', type: 'choice', fallback: 'busy' },
+				{ name: 'role', key: 'role', type: 'choice', fallback: 'busy', always: true },
 				{ name: 'busy', key: 'busy', type: 'choice', fallback: 'auto' },
 			],
 		}],
@@ -169,7 +198,7 @@
 			defaults: { hours: {} },
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
-				{ name: 'default_context', key: 'default', type: 'bool', fallback: false },
+				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true },
 			].concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' }))).concat([
 				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars') },
 				{ name: 'event_categories', key: 'event_categories', type: 'list' },
@@ -211,14 +240,14 @@
 		}, {
 			list: 'planning.travel.places', key: 'location', label: (p) => p.location + ' – ' + p.minutes + ' min',
 			fields: [
-				{ name: 'location', key: 'location', required: true },
+				{ name: 'location', key: 'location', required: true, unique: fold },
 				int('minutes', 'minutes', 0, 480, { required: true }),
 			],
 		}],
 		categories: [{
 			list: 'planning.categories', key: 'name', label: (c) => c.name,
 			fields: [
-				{ name: 'name', key: 'name', required: true, unique: true },
+				{ name: 'name', key: 'name', required: true, unique: fold },
 				int('duration_minutes', 'duration_minutes', 1, 1440),
 				int('priority', 'priority', 1, 9),
 				{ name: 'split', key: 'split', type: 'optbool' },
@@ -288,34 +317,48 @@
 
 	/* ---------- field errors ---------- */
 
+	let errorCount = 0;
+
 	function showError(form, f, message) {
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
 		if (!input) return;
 		const holder = input.closest('fieldset') || input;
-		let note = holder.parentNode.querySelector('[data-rc-error="' + f.name + '"]');
+		let note = holder.parentNode.querySelector('[data-rc-error="' + CSS.escape(f.name) + '"]');
 		if (message) {
 			input.setAttribute('aria-invalid', 'true');
 			if (!note) {
-				note = RC.el('small', { 'data-rc-error': f.name, class: 'rc-field-error' });
+				errorCount += 1;
+				note = RC.el('small', { 'data-rc-error': f.name, id: 'rc-error-' + errorCount, class: 'rc-field-error' });
 				holder.after(note);
 			}
+			// Read out with the field, for screen readers.
+			input.setAttribute('aria-describedby', note.id);
 			note.textContent = message;
 		} else {
 			input.removeAttribute('aria-invalid');
+			input.removeAttribute('aria-describedby');
 			if (note) note.remove();
 		}
 	}
 
-	/* Reads all fields of `form` into `target`; returns false if a field is
-	   invalid (and marks it). */
+	/* Reads all fields of `form` into `target`, a copy of `existing` (or of
+	   the section's object); returns false if a field is invalid (and marks
+	   it). A field that still shows what `target` holds leaves the key as
+	   it is – left out, null or written differently – so that loading and
+	   saving changes nothing; `always` writes a key left out anyway. */
 	function readForm(form, section, target, existing) {
 		let ok = true;
 		section.fields.forEach((f) => {
 			try {
-				const value = FIELD.parse(f, FIELD.read(form, f));
-				if (f.unique && value !== undefined) {
-					const items = getPath(RC.config.instance, section.list) || [];
-					if (items.some((item) => item !== existing && item[f.key] === value)) throw t('duplicate');
+				const raw = FIELD.read(form, f);
+				let value = FIELD.parse(f, raw);
+				const before = getPath(target, f.key);
+				if (String(raw) === String(FIELD.show(f, target)) && !(f.always && before === undefined)) value = before;
+				if (section.list && value !== undefined) {
+					const others = (getPath(RC.config.instance, section.list) || []).filter((item) => item !== existing);
+					const key = typeof f.unique === 'function' ? f.unique : (v) => v;
+					if (f.unique && others.some((item) => item[f.key] !== undefined && key(item[f.key]) === key(value))) throw t('duplicate');
+					if (f.onlyOne && value === true && others.some((item) => item[f.key] === true)) throw t('only_one');
 				}
 				setPath(target, f.key, value);
 				showError(form, f, null);
@@ -337,24 +380,21 @@
 	/* ---------- object sections: applied as typed ---------- */
 
 	function bindObject(form, section) {
-		const target = () => {
-			if (!section.object) return RC.config.instance;
-			let obj = getPath(RC.config.instance, section.object);
-			if (typeof obj !== 'object' || obj === null) {
-				obj = {};
-				setPath(RC.config.instance, section.object, obj);
-			}
-			return obj;
+		// Read only: a section left out of the file is not added by looking.
+		const current = () => {
+			const obj = section.object ? getPath(RC.config.instance, section.object) : RC.config.instance;
+			return typeof obj === 'object' && obj !== null ? obj : undefined;
 		};
-		fillForm(form, section, target());
+		fillForm(form, section, current() || {});
 		section.fields.forEach((f) => attachOptions(form, f));
 		const apply = () => {
-			const copy = RC.clone(target());
-			if (readForm(form, section, copy)) {
-				if (section.object) setPath(RC.config.instance, section.object, copy);
-				else Object.assign(RC.config.instance, copy);
-				RC.changed();
-			}
+			const before = current();
+			const copy = RC.clone(before) || {};
+			if (!readForm(form, section, copy)) return;
+			if (same(copy, before) || (before === undefined && !Object.keys(copy).length)) return;
+			if (section.object) setPath(RC.config.instance, section.object, copy);
+			else Object.assign(RC.config.instance, copy);
+			RC.changed();
 		};
 		form.addEventListener('change', apply);
 		form.addEventListener('mdp:form-submit', (e) => {
@@ -373,11 +413,13 @@
 		form.appendChild(cancel);
 		form.before(status);
 
-		const items = () => {
+		// The list in the configuration; created only when an entry is added,
+		// so that a list left out of the file is not added by looking.
+		const items = (create) => {
 			let arr = getPath(RC.config.instance, section.list);
 			if (!Array.isArray(arr)) {
 				arr = [];
-				setPath(RC.config.instance, section.list, arr);
+				if (create) setPath(RC.config.instance, section.list, arr);
 			}
 			return arr;
 		};
@@ -399,25 +441,33 @@
 			}
 			holder.replaceChildren(RC.el('table', { class: 'rc-list' }, [RC.el('tbody', {}, arr.map((item) => {
 				const extra = section.extra ? section.extra(item) : '';
+				const name = String(item[section.key]);
 				return RC.el('tr', {}, [
 					RC.el('td', {}, [section.label(item), extra ? RC.el('mark', { text: ' ' + extra }) : null]),
 					RC.el('td', { class: 'rc-row-actions' }, [
 						RC.button(t('edit'), () => {
 							editing = item;
 							fillForm(form, section, item);
-							status.textContent = t('editing', { name: item[section.key] });
+							status.textContent = t('editing', { name: name });
 							status.hidden = false;
 							cancel.hidden = false;
 							form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+							// Keyboard users continue in the form.
+							const first = form.querySelector('input, select, textarea');
+							if (first) first.focus({ preventScroll: true });
 						}),
 						RC.button(t('remove'), () => {
-							if (!window.confirm(t('confirm_remove', { name: item[section.key] }))) return;
+							if (!window.confirm(t('confirm_remove', { name: name }))) return;
 							arr.splice(arr.indexOf(item), 1);
 							if (editing === item) reset();
 							RC.changed();
 							render();
 						}),
-					].concat(section.actions ? section.actions(item) : [])),
+					].concat(section.actions ? section.actions(item) : []).map((button) => {
+						// "Edit" alone does not say which entry, out of the table.
+						button.setAttribute('aria-label', button.textContent + ': ' + name);
+						return button;
+					})),
 				]);
 			}))]));
 		}
@@ -426,10 +476,17 @@
 			e.stopPropagation();
 			const item = Object.assign({}, section.defaults || {}, RC.clone(editing) || {});
 			if (!readForm(form, section, item, editing)) return;
-			const arr = items();
-			if (editing && arr.indexOf(editing) >= 0) arr[arr.indexOf(editing)] = item;
-			else arr.push(item);
-			RC.changed();
+			const arr = items(true);
+			const at = editing ? arr.indexOf(editing) : -1;
+			if (at >= 0) {
+				if (!same(arr[at], item)) {
+					arr[at] = item;
+					RC.changed();
+				}
+			} else {
+				arr.push(item);
+				RC.changed();
+			}
 			reset();
 			render();
 		});
@@ -474,5 +531,5 @@
 		}
 	});
 
-	RC.configui = { specs: SPECS, textToHours: textToHours, hoursToText: hoursToText };
+	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText };
 })();

@@ -169,7 +169,10 @@
 				const start = minutesOfDay(e.start);
 				const sameDay = dayKey(e.end) === key;
 				const end = sameDay ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
-				const node = el('div', { class: 'rc-entry rc-' + e.kind, title: e.title, text: e.title });
+				// The time is read out too; on screen the position shows it.
+				const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+				const span = clock(e.start) + '–' + clock(e.end);
+				const node = el('div', { class: 'rc-entry rc-' + e.kind, title: span + ': ' + e.title }, [el('span', { class: 'rc-sr', text: span + ': ' }), e.title]);
 				// Positions are set through the CSSOM, which the CSP allows.
 				node.style.top = (start / 60 * HOUR_PX) + 'px';
 				node.style.height = ((end - start) / 60 * HOUR_PX) + 'px';
@@ -289,6 +292,9 @@
 					const { status: s, data: d } = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
 					if (s === 200) {
 						sessionStorage.removeItem('recupero-draft');
+					// The draft was based on the file before; it is gone with it.
+					RC.config.dirty = false;
+					RC.renderBar();
 						RC.message(detail, t('restored'), 'ok');
 						views.history(root);
 					} else {
