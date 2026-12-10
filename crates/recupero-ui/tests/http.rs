@@ -3,7 +3,7 @@
 //! there.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
@@ -128,6 +128,62 @@ impl Running {
             .unwrap_or(0);
         let (_, body) = response.split_once("\r\n\r\n").unwrap_or_default();
         (status, body.to_owned())
+    }
+
+    /// Sends a JSON body above a limit; returns the status of the answer.
+    ///
+    /// The UI answers 413 as soon as it sees the length and closes the
+    /// connection without reading the body, so writing the rest may fail
+    /// with a broken pipe or a reset. The answer has arrived before the
+    /// close all the same: write what goes through, then read the status.
+    fn send_oversized(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+    ) -> u16 {
+        let body = body.to_string();
+        let mut request = Vec::new();
+        write!(
+            request,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n",
+            self.addr
+        )
+        .unwrap();
+        for (k, v) in headers {
+            write!(request, "{k}: {v}\r\n").unwrap();
+        }
+        write!(
+            request,
+            "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut stream = TcpStream::connect(self.addr).unwrap();
+        if let Err(e) = stream.write_all(&request) {
+            assert!(
+                matches!(
+                    e.kind(),
+                    ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                ),
+                "{e}"
+            );
+        }
+        let mut response = Vec::new();
+        let mut chunk = [0; 4096];
+        // A reset after the answer ends the reading like the end of stream.
+        while let Ok(n @ 1..) = stream.read(&mut chunk) {
+            response.extend_from_slice(&chunk[..n]);
+        }
+        let response = String::from_utf8_lossy(&response);
+        response
+            .strip_prefix("HTTP/1.1 ")
+            .and_then(|s| s.get(..3))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("no status line: {response:?}"))
     }
 
     fn send(
@@ -440,24 +496,21 @@ fn every_change_needs_csrf_and_bodies_are_limited() {
     assert!(ui.config.join(name).is_file());
     assert!(!ui.config.join("instance.json").exists());
 
-    // A body above the limit is refused before it is looked at. The bodies
-    // are only a little larger than the limits, so that the client has sent
-    // them whole before the early answer closes the connection.
+    // A body above the limit is refused before it is looked at.
     let big = json!({"text": "x".repeat(1024 * 1024 + 1024)});
     let headers = [
         ("Cookie", cookie.as_str()),
         ("X-CSRF-Token", csrf.as_str()),
         ("Origin", ui.base.as_str()),
     ];
-    assert_eq!(ui.send("PUT", "/api/config", &headers, Some(big)).0, 413);
+    assert_eq!(ui.send_oversized("PUT", "/api/config", &headers, &big), 413);
     assert_eq!(
-        ui.send(
+        ui.send_oversized(
             "POST",
             "/api/login",
             &[],
-            Some(json!({"token": "x".repeat(8 * 1024), "code": "000000"}))
-        )
-        .0,
+            &json!({"token": "x".repeat(8 * 1024), "code": "000000"})
+        ),
         413
     );
 }
