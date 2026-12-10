@@ -52,12 +52,11 @@ enum Message {
 
 pub fn run(options: &Options) -> Result<(), String> {
     eprintln!(
-        "recupero worker {} starting (config: {}, data: {}, status: {}, secrets: {})",
+        "recupero worker {} starting (config: {}, data: {}, status: {})",
         env!("CARGO_PKG_VERSION"),
         options.config_dir.display(),
         options.data_dir.display(),
         options.status_dir.display(),
-        options.secrets_dir.display(),
     );
 
     // Healthy as long as the loop has run within three poll intervals.
@@ -306,15 +305,22 @@ impl Loader {
     fn activate(&mut self, instance: Instance, hash: String) {
         let changes = diff(self.active.as_ref().map(|a| &a.instance), &instance);
         eprintln!("configuration loaded ({hash}): {}", describe(&changes));
-        for account in &instance.accounts {
-            let secret = &account.secret().secret_file;
-            if !self.secrets_dir.join(secret).is_file() {
-                eprintln!(
-                    "warning: secret file \"{secret}\" for account \"{}\" not found in {}",
-                    account.id(),
-                    self.secrets_dir.display()
-                );
-            }
+        // Only a count: the names are in status.json (config.missing_secrets),
+        // so nothing that points at a secret ends up in the log.
+        let missing = instance
+            .accounts
+            .iter()
+            .filter(|account| {
+                !self
+                    .secrets_dir
+                    .join(&account.secret().secret_file)
+                    .is_file()
+            })
+            .count();
+        if missing > 0 {
+            eprintln!(
+                "warning: {missing} secret file(s) not found; see config.missing_secrets in status.json"
+            );
         }
         self.active = Some(Active {
             instance,
