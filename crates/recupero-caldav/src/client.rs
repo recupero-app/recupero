@@ -893,15 +893,16 @@ mod tests {
         }
     }
 
-    use crate::test_server::{Reply, TestServer, basic, caldav_answer};
+    use crate::test_server::{Reply, TestServer, basic, caldav_answer, password};
 
     #[test]
     fn a_redirect_to_another_host_is_not_followed() {
+        let secret = password();
         let foreign = TestServer::start(|_| Reply::status(500));
         let target = format!("{}/steal/", foreign.url());
         let origin = TestServer::start(move |_| Reply::redirect(301, &target));
         let agent = agent();
-        let client = Client::new(&agent, &origin.url(), "u", "secret").unwrap();
+        let client = Client::new(&agent, &origin.url(), "u", &secret).unwrap();
         assert!(matches!(client.home(), Err(Error::Redirect(_))));
         assert!(foreign.seen().is_empty(), "{:?}", foreign.seen());
         // The base path and /.well-known/caldav, nothing else.
@@ -910,6 +911,7 @@ mod tests {
 
     #[test]
     fn a_redirect_to_another_name_or_scheme_of_the_same_server_is_not_followed() {
+        let secret = password();
         for scheme_and_host in ["http://localhost", "https://127.0.0.1"] {
             // The port is known once the server listens: the redirect
             // points to the same port under another name or scheme.
@@ -924,7 +926,7 @@ mod tests {
             });
             port.set(origin.addr.port()).unwrap();
             let agent = agent();
-            let client = Client::new(&agent, &origin.url(), "u", "secret").unwrap();
+            let client = Client::new(&agent, &origin.url(), "u", &secret).unwrap();
             assert!(matches!(client.home(), Err(Error::Redirect(_))));
             assert!(origin.seen().iter().all(|s| s.path != "/dav/"));
         }
@@ -932,7 +934,8 @@ mod tests {
 
     #[test]
     fn a_redirect_on_the_same_host_keeps_the_credentials() {
-        let expected = basic("u", "secret");
+        let secret = password();
+        let expected = basic("u", &secret);
         let server = TestServer::start(move |seen| {
             if seen.path == "/" {
                 Reply::redirect(301, "/dav/")
@@ -941,24 +944,25 @@ mod tests {
             }
         });
         let agent = agent();
-        let client = Client::new(&agent, &server.url(), "u", "secret").unwrap();
+        let client = Client::new(&agent, &server.url(), "u", &secret).unwrap();
         assert_eq!(client.home().unwrap(), "/calendars/u/");
         let seen = server.seen();
         assert_eq!(seen[1].path, "/dav/");
         assert!(
             seen.iter()
-                .all(|s| s.authorization.as_deref() == Some(basic("u", "secret").as_str()))
+                .all(|s| s.authorization.as_deref() == Some(basic("u", &secret).as_str()))
         );
     }
 
     #[test]
     fn redirects_are_followed_a_few_times_only() {
+        let secret = password();
         let server = TestServer::start(|seen| {
             let n: u32 = seen.path.trim_matches('/').parse().unwrap_or(0);
             Reply::redirect(302, &format!("/{}/", n + 1))
         });
         let agent = agent();
-        let client = Client::new(&agent, &server.url(), "u", "secret").unwrap();
+        let client = Client::new(&agent, &server.url(), "u", &secret).unwrap();
         assert!(matches!(client.home(), Err(Error::Redirect(_))));
         // The base path and /.well-known/caldav, each with its redirects.
         assert_eq!(server.seen().len(), 2 * (MAX_REDIRECTS + 1));

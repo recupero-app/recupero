@@ -482,9 +482,9 @@ async fn worker_plan(State(app): State<Arc<App>>) -> Response {
 /// A connection test: a saved account by id, or a new account with a
 /// password typed for this test only. The request is checked here and
 /// passed on as parsed; the password is neither kept nor logged.
-async fn caldav_test(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    // serde's message could quote what was sent, a password too.
-    let Ok(test) = serde_json::from_slice::<CaldavTest>(&body) else {
+async fn caldav_test(State(app): State<Arc<App>>, body: JsonBody<CaldavTest>) -> Response {
+    // The rejection's message could quote what was sent, a password too.
+    let Ok(Json(test)) = body else {
         return fail(
             StatusCode::BAD_REQUEST,
             "invalid request: send the id of a saved account, or a new account with url, username and password",

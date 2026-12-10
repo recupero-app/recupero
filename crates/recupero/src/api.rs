@@ -448,14 +448,19 @@ fn category(error: &Error) -> CaldavError {
     }
 }
 
-/// A connection test's outcome for the log: no server, path or secret.
-fn outcome(result: &CaldavResult) -> String {
+/// A connection test's outcome for the log: a fixed word, nothing the
+/// server sent and nothing of the credentials.
+fn outcome(result: &CaldavResult) -> &'static str {
     match result.error {
-        None => format!("ok, {} calendar(s)", result.collections.len()),
-        Some(error) => serde_json::to_value(error)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
+        None => "ok",
+        Some(CaldavError::SecretUnavailable) => "secret_unavailable",
+        Some(CaldavError::InvalidUrl) => "invalid_url",
+        Some(CaldavError::Unreachable) => "unreachable",
+        Some(CaldavError::Tls) => "tls",
+        Some(CaldavError::AuthFailed) => "auth_failed",
+        Some(CaldavError::RedirectRefused) => "redirect_refused",
+        Some(CaldavError::NotCaldav) => "not_caldav",
+        Some(CaldavError::ServerError) => "server_error",
     }
 }
 
@@ -625,7 +630,7 @@ fn preview_calendar(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use recupero_caldav::test_server::{Reply, TestServer, basic};
+    use recupero_caldav::test_server::{Reply, TestServer, basic, password};
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -688,12 +693,13 @@ mod tests {
 
     #[test]
     fn caldav_test_uses_a_saved_account_with_its_own_secret() {
+        let saved = password();
         let (dir, _shared, addr) = start();
-        let server = TestServer::caldav("u", "saved-pw");
+        let server = TestServer::caldav("u", &saved);
         save(
             &dir,
             &serde_json::json!([account("home", &server.url(), "home_pw")]),
-            &[("home_pw", "saved-pw")],
+            &[("home_pw", &saved)],
         );
         let (status, answer) = test(addr, &serde_json::json!({"account": "home"}));
         assert_eq!(status, 200, "{answer}");
@@ -703,12 +709,12 @@ mod tests {
         let names: Vec<_> = result.collections.iter().map(|c| c.name.clone()).collect();
         assert_eq!(names, [Some("Tasks".to_owned()), Some("Work".to_owned())]);
         assert!(result.collections[0].tasks && result.collections[1].events);
-        assert!(!answer.contains("saved-pw"));
+        assert!(!answer.contains(&saved));
         assert!(
             server
                 .seen()
                 .iter()
-                .all(|s| s.authorization.as_deref() == Some(basic("u", "saved-pw").as_str()))
+                .all(|s| s.authorization.as_deref() == Some(basic("u", &saved).as_str()))
         );
 
         // A saved account whose secret file is missing.
@@ -725,13 +731,14 @@ mod tests {
 
     #[test]
     fn a_url_cannot_be_paired_with_another_secret() {
+        let (home_pw, other_pw) = (password(), password());
         let (dir, _shared, addr) = start();
-        let home = TestServer::caldav("u", "home-pw");
+        let home = TestServer::caldav("u", &home_pw);
         let thief = TestServer::start(|_| Reply::status(200));
         save(
             &dir,
             &serde_json::json!([account("home", &home.url(), "home_pw")]),
-            &[("home_pw", "home-pw"), ("other_pw", "other-pw")],
+            &[("home_pw", &home_pw), ("other_pw", &other_pw)],
         );
         // The old request shape, a URL next to an id, a secret file in a
         // new account, both kinds at once: refused before anything else.
@@ -777,16 +784,17 @@ mod tests {
 
     #[test]
     fn a_new_account_is_tested_with_a_one_off_password() {
+        let typed = password();
         let (dir, _shared, addr) = start();
-        let server = TestServer::caldav("u", "typed-pw");
+        let server = TestServer::caldav("u", &typed);
         let new = |password: &str| serde_json::json!({"new_account": {"url": server.url(), "username": "u", "password": password}});
-        let (status, answer) = test(addr, &new("typed-pw"));
+        let (status, answer) = test(addr, &new(&typed));
         assert_eq!(status, 200, "{answer}");
         let result: CaldavResult = serde_json::from_str(&answer).unwrap();
         assert!(result.auth_ok && result.error.is_none(), "{answer}");
-        assert!(!answer.contains("typed-pw"));
+        assert!(!answer.contains(&typed));
 
-        let (_, answer) = test(addr, &new("wrong-pw"));
+        let (_, answer) = test(addr, &new(&password()));
         let result: CaldavResult = serde_json::from_str(&answer).unwrap();
         assert!(result.reachable && !result.auth_ok);
         assert_eq!(result.error, Some(CaldavError::AuthFailed));

@@ -116,6 +116,19 @@ impl TestServer {
     }
 }
 
+/// A random password for a test, so that none is written in the code.
+#[must_use]
+pub fn password() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    );
+    format!("{:016x}", hasher.finish())
+}
+
 /// The `Authorization` header for `username` and `password`.
 #[must_use]
 pub fn basic(username: &str, password: &str) -> String {
