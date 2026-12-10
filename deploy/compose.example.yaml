@@ -76,6 +76,9 @@ services:
       # Behind a reverse proxy with HTTPS:
       # RECUPERO_UI_SECURE_COOKIE: "true"
       # RECUPERO_UI_ALLOWED_HOSTS: ui.example.org
+      # The proxy's address or network, so that failed logins count per
+      # client (from X-Forwarded-For) instead of for the proxy as a whole:
+      # RECUPERO_UI_TRUSTED_PROXIES: 172.16.0.0/12
       # When the published port differs from 8082 (here "9000:8082"):
       # RECUPERO_UI_ALLOWED_HOSTS: localhost:9000,127.0.0.1:9000
       # To give the login instead of having it generated:
