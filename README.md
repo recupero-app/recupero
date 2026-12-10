@@ -214,7 +214,9 @@ next to the worker, in a container of its own; Recupero works without it.
   (`RECUPERO_UI_TOKEN_FILE`, `RECUPERO_UI_TOTP_FILE`, the TOTP secret in
   base32), or the UI makes them at its first start, prints them once to its
   log and keeps them in its state volume (`/state/login.json`; delete it to
-  start over). Failed logins count per client (IP address, IPv6 /64):
+  start over). Each code works once, also across restarts: the last one
+  used is kept in `/state/totp-step`, and if it cannot be saved, the login
+  is refused. Failed logins, replayed codes too, count per client (IP address, IPv6 /64):
   after five, that client waits a minute, twice as long after each further
   failure, up to an hour. All clients together may fail 100 times, then
   once per 36 seconds. So one client guessing cannot lock you out.

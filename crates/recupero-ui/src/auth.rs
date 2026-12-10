@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +25,9 @@ use crate::throttle::{Client, Throttle};
 pub const COOKIE: &str = "recupero_session";
 /// File in the state directory that keeps a generated login.
 pub const STATE_FILE: &str = "login.json";
+/// File in the state directory that keeps the last TOTP step used, so that
+/// a code works only once, also across restarts.
+pub const STEP_FILE: &str = "totp-step";
 /// A session ends this long after the login.
 const SESSION_LIFETIME: Duration = Duration::from_hours(12);
 /// Sessions kept at most; the oldest goes first.
@@ -140,10 +143,15 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// A login: the token (only its hash is kept) and the TOTP secret.
+/// A login: the token (only its hash is kept), the TOTP secret and where
+/// the last TOTP step used is kept.
 pub struct Login {
     token_hash: [u8; 32],
     totp: Vec<u8>,
+    /// `None` only in tests: the step is then kept in memory alone.
+    step_path: Option<PathBuf>,
+    /// The last step used when the login was set up.
+    used_step: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -176,6 +184,59 @@ fn owner_only(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Reads the last TOTP step used; none kept yet is step 0.
+fn read_step(path: &Path) -> io::Result<u64> {
+    match fs::read_to_string(path) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "no step number")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replaces the file at `path` with `bytes` in one step: a reader sees the
+/// old or the new content, never a part. Only the owner can read it, from
+/// the moment it is created.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = dir.join(tmp_name);
+
+    let result = (|| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        // The mode above does not apply to a file left over from before.
+        owner_only(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        // Makes the rename itself durable.
+        #[cfg(unix)]
+        fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 impl Login {
     /// Takes the token and the TOTP secret from their files, if given, and
     /// otherwise from the state directory; makes what is missing, keeps it
@@ -186,6 +247,9 @@ impl Login {
         state_dir: &Path,
     ) -> Result<Self, String> {
         let state_path = state_dir.join(STATE_FILE);
+        let step_path = state_dir.join(STEP_FILE);
+        let used_step = read_step(&step_path)
+            .map_err(|e| format!("cannot read {}: {e}", step_path.display()))?;
         let mut stored: Stored = match fs::read(&state_path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| format!("cannot read {}: {e}", state_path.display()))?,
@@ -252,7 +316,12 @@ impl Login {
                 "Add the TOTP secret to an authenticator app. To start over, delete {STATE_FILE} in the state directory."
             );
         }
-        Ok(Self { token_hash, totp })
+        Ok(Self {
+            token_hash,
+            totp,
+            step_path: Some(step_path),
+            used_step,
+        })
     }
 
     #[cfg(test)]
@@ -260,6 +329,17 @@ impl Login {
         Self {
             token_hash: sha256(token),
             totp: totp.to_vec(),
+            step_path: None,
+            used_step: 0,
+        }
+    }
+
+    /// Keeps `step` as the last step used, so that its code is refused
+    /// after a restart too.
+    fn save_step(&self, step: u64) -> io::Result<()> {
+        match &self.step_path {
+            Some(path) => write_private(path, format!("{step}\n").as_bytes()),
+            None => Ok(()),
         }
     }
 
@@ -297,6 +377,9 @@ pub enum LoginError {
     Wrong,
     /// Too many failures; try again after this long.
     Locked(Duration),
+    /// The code was right, but its step could not be kept: the login is
+    /// refused, as the code would otherwise work again after a restart.
+    Unsaved,
 }
 
 pub struct Auth {
@@ -304,7 +387,8 @@ pub struct Auth {
     pub secure_cookie: bool,
     sessions: Mutex<HashMap<String, Session>>,
     throttle: Mutex<Throttle>,
-    /// Steps already used, so that a code works only once.
+    /// The last step used, so that a code works only once. Kept in
+    /// [`STEP_FILE`] as well.
     last_step: Mutex<u64>,
     /// CSRF token of the UI without login.
     open_csrf: String,
@@ -316,12 +400,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Auth {
     pub fn new(mode: Mode, secure_cookie: bool) -> Self {
+        let used_step = match &mode {
+            Mode::Totp(login) => login.used_step,
+            Mode::Open => 0,
+        };
         Self {
             mode,
             secure_cookie,
             sessions: Mutex::new(HashMap::new()),
             throttle: Mutex::new(Throttle::new(Instant::now())),
-            last_step: Mutex::new(0),
+            last_step: Mutex::new(used_step),
             open_csrf: base64url(&random(24)),
         }
     }
@@ -348,7 +436,11 @@ impl Auth {
             let mut last = lock(&self.last_step);
             match step {
                 Some(step) if step > *last => {
+                    // Used up even if it cannot be kept: fail closed.
                     *last = step;
+                    // A fault of the server, not of the client: it neither
+                    // counts as a failure nor clears the earlier ones.
+                    login.save_step(step).map_err(|_| LoginError::Unsaved)?;
                     throttle.success(client);
                 }
                 _ => {
@@ -525,6 +617,102 @@ mod tests {
         ));
         // The owner, elsewhere, still gets in.
         assert!(auth.login(HOME, "tok", &code, 5).is_ok());
+    }
+
+    #[test]
+    fn a_used_code_stays_used_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        fs::write(&token, "tok\n").unwrap();
+        let totp_file = dir.path().join("totp");
+        let secret = &random(20);
+        fs::write(&totp_file, base32(secret)).unwrap();
+        let start = || {
+            Auth::new(
+                Mode::Totp(Login::setup(Some(&token), Some(&totp_file), dir.path()).unwrap()),
+                false,
+            )
+        };
+        let step = 1000;
+        let code = |s| format!("{:06}", totp(secret, s));
+
+        let auth = start();
+        assert!(auth.login(HOME, "tok", &code(step), step).is_ok());
+        let kept = fs::read_to_string(dir.path().join(STEP_FILE)).unwrap();
+        assert_eq!(kept.trim(), "1000");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join(STEP_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(auth);
+
+        // After a restart, the same code and the one before are refused,
+        // also while they are still in the window.
+        let auth = start();
+        assert_eq!(
+            auth.login(HOME, "tok", &code(step), step),
+            Err(LoginError::Wrong)
+        );
+        assert_eq!(
+            auth.login(HOME, "tok", &code(step - 1), step),
+            Err(LoginError::Wrong)
+        );
+        // The next code works.
+        assert!(auth.login(HOME, "tok", &code(step + 1), step).is_ok());
+        drop(auth);
+        assert_eq!(
+            start().login(HOME, "tok", &code(step + 1), step + 1),
+            Err(LoginError::Wrong)
+        );
+
+        // Replaying the used code after a restart counts as a failure of
+        // that client: it is locked out, the owner elsewhere is not.
+        let auth = start();
+        for _ in 0..crate::throttle::FREE_FAILURES {
+            assert_eq!(
+                auth.login(ATTACKER, "tok", &code(step + 1), step + 1),
+                Err(LoginError::Wrong)
+            );
+        }
+        assert!(matches!(
+            auth.login(ATTACKER, "tok", &code(step + 2), step + 1),
+            Err(LoginError::Locked(_))
+        ));
+        assert!(auth.login(HOME, "tok", &code(step + 2), step + 1).is_ok());
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_saved_refuses_the_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = &random(20);
+        let mut login = Login::new("tok", secret);
+        // A directory in place of the file: the rename onto it fails.
+        let step_path = dir.path().join(STEP_FILE);
+        fs::create_dir(&step_path).unwrap();
+        fs::write(step_path.join("blocker"), "").unwrap();
+        login.step_path = Some(step_path);
+        let auth = Auth::new(Mode::Totp(login), false);
+        let step = 1000;
+        let code = format!("{:06}", totp(secret, step));
+        assert_eq!(
+            auth.login(HOME, "tok", &code, step),
+            Err(LoginError::Unsaved)
+        );
+        // The code is used up all the same.
+        assert_eq!(auth.login(HOME, "tok", &code, step), Err(LoginError::Wrong));
+        assert!(auth.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_step_file_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(STEP_FILE), "not a number\n").unwrap();
+        assert!(Login::setup(None, None, dir.path()).is_err());
     }
 
     #[test]
