@@ -68,6 +68,9 @@ jobs:
         run: |
           docker build --tag recupero:ci .
           docker build --target ui --tag recupero-ui:ci .
+          # The front-end SBOM that the release and edge workflows attest.
+          docker build --target ui-sbom --output "type=local,dest=$RUNNER_TEMP/ui-sbom" .
+          jq -e '.components[] | select(.name == "markdown-pages")' "$RUNNER_TEMP/ui-sbom/site.cdx.json"
 
       - name: Smoke-test container images
         run: |

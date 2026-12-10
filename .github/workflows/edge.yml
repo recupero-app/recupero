@@ -2,7 +2,7 @@ name: Edge
 
 # Every push to main publishes the multi-architecture container images of the
 # worker and of the configuration UI to GHCR, tagged `edge` (moving) and
-# `sha-<short sha>` (fixed), with signed build provenance attestations.
+# `sha-<short sha>` (fixed), with signed build provenance and SBOM attestations.
 
 on:
   push:
@@ -20,6 +20,9 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
   IMAGE_UI: ghcr.io/${{ github.repository }}-ui
   PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6
+  # Prebuilt cargo-cyclonedx, checked against the hash published with it.
+  CYCLONEDX_VERSION: 0.5.10
+  CYCLONEDX_SHA256: 2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f
 
 jobs:
   edge:
@@ -49,6 +52,51 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # SBOMs of both images: the crates of each binary (cargo-cyclonedx),
+      # and for the UI also the front end of its site (markdown-pages.js and
+      # the libraries it vendors), from the image's own site stage.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install cargo-cyclonedx
+        run: |
+          archive=cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-$CYCLONEDX_VERSION/$archive"
+          echo "$CYCLONEDX_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" --strip-components=1
+          install -D "$RUNNER_TEMP/cargo-cyclonedx" "$HOME/.local/bin/cargo-cyclonedx"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # No cache written, so as not to replace the cache of the images.
+      - name: Generate front-end SBOM of the UI image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: ui-sbom
+          outputs: type=local,dest=${{ runner.temp }}/ui-sbom
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=edge
+
+      # cargo-cyclonedx writes one file next to each workspace member's
+      # Cargo.toml; the binary's crate is the one that counts.
+      - name: Generate SBOMs
+        run: |
+          mkdir -p dist
+          find crates -name 'sbom-out*' -delete
+          cargo cyclonedx --quiet --format json --spec-version 1.5 \
+            --target all --override-filename sbom-out
+          mv crates/recupero/sbom-out.json dist/image.cdx.json
+          mv crates/recupero-ui/sbom-out.json "$RUNNER_TEMP/ui-crate.cdx.json"
+          find crates -name 'sbom-out*' -delete
+          node ui/scripts/sbom.mjs merge "$RUNNER_TEMP/ui-crate.cdx.json" \
+            "$RUNNER_TEMP/ui-sbom/site.cdx.json" > dist/image-ui.cdx.json
+          jq -e '.components[] | select(.name == "markdown-pages")' dist/image-ui.cdx.json > /dev/null \
+            || { echo "::error::markdown-pages.js missing from the UI image SBOM."; exit 1; }
 
       - name: Generate tags, labels and annotations
         id: meta
@@ -86,6 +134,14 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: dist/image.cdx.json
+          push-to-registry: true
+
       # The UI image shares the build stage, so it comes from the cache.
       - name: Generate tags, labels and annotations (UI)
         id: meta-ui
@@ -118,4 +174,12 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE_UI }}
           subject-digest: ${{ steps.build-ui.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest UI SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_UI }}
+          subject-digest: ${{ steps.build-ui.outputs.digest }}
+          sbom-path: dist/image-ui.cdx.json
           push-to-registry: true
