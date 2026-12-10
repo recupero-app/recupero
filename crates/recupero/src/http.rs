@@ -27,8 +27,11 @@ const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 /// Time to send the body, from the end of the headers: [`MAX_BODY`] needs
 /// about 52 KiB/s, which any client on the internal network manages.
 const BODY_DEADLINE: Duration = Duration::from_secs(20);
-/// A preview reads every calendar first, so answers may take a while.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time for the client to take the whole response: a slow reader must not
+/// keep its slot either.
+const WRITE_DEADLINE: Duration = Duration::from_secs(30);
+/// Time for a turned-away client to take its 503, on the accepting thread.
+const REFUSE_DEADLINE: Duration = Duration::from_secs(1);
 
 pub struct Request {
     pub method: String,
@@ -72,17 +75,19 @@ where
     serve_with(addr, name, Deadlines::DEFAULT, handler)
 }
 
-/// How long a client may take to send a request.
+/// How long a client may take to send a request and to take the response.
 #[derive(Clone, Copy)]
 struct Deadlines {
     head: Duration,
     body: Duration,
+    write: Duration,
 }
 
 impl Deadlines {
     const DEFAULT: Self = Self {
         head: HEAD_DEADLINE,
         body: BODY_DEADLINE,
+        write: WRITE_DEADLINE,
     };
 }
 
@@ -103,7 +108,7 @@ where
         for stream in listener.incoming().flatten() {
             if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 active.fetch_sub(1, Ordering::SeqCst);
-                let _ = write_response(&stream, &Response::empty(503));
+                let _ = write_response(&stream, &Response::empty(503), REFUSE_DEADLINE);
                 continue;
             }
             let handler = Arc::clone(&handler);
@@ -132,22 +137,48 @@ impl Drop for Slot {
     }
 }
 
-/// Reads from a connection until a deadline: each read may wait only for
-/// the time left, and once it is up every read fails with `TimedOut`.
-struct DeadlineReader<'a> {
+/// A connection with a deadline: each read or write may wait only for the
+/// time left, and once it is up every one fails with `TimedOut`.
+struct Deadline<'a> {
     stream: &'a TcpStream,
     until: Instant,
 }
 
-impl Read for DeadlineReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl<'a> Deadline<'a> {
+    fn after(stream: &'a TcpStream, time: Duration) -> Self {
+        Self {
+            stream,
+            until: Instant::now() + time,
+        }
+    }
+
+    fn left(&self) -> io::Result<Duration> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
+        Ok(left)
+    }
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
         let mut stream = self.stream;
         stream.read(buf)
+    }
+}
+
+impl Write for Deadline<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        let mut stream = self.stream;
+        stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut stream = self.stream;
+        stream.flush()
     }
 }
 
@@ -165,9 +196,9 @@ fn handle<H: Fn(Request) -> Response>(
     deadlines: Deadlines,
     handler: &H,
 ) -> io::Result<()> {
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    // After a failed read the connection is answered and closed, so a slow
-    // client never keeps its slot past the deadline.
+    // After a failed read the connection is answered and closed, and a
+    // write past its deadline fails, so a slow client never keeps its slot
+    // past the deadlines.
     let response = match read_request(stream, deadlines) {
         // A bug in a handler answers 500 instead of leaving the client
         // without an answer.
@@ -175,7 +206,7 @@ fn handle<H: Fn(Request) -> Response>(
             .unwrap_or_else(|_| Response::empty(500)),
         Err(status) => Response::empty(status),
     };
-    write_response(stream, &response)
+    write_response(stream, &response, deadlines.write)
 }
 
 fn read_line(reader: &mut impl BufRead) -> Result<String, u16> {
@@ -193,10 +224,7 @@ fn read_line(reader: &mut impl BufRead) -> Result<String, u16> {
 }
 
 fn read_request(stream: &TcpStream, deadlines: Deadlines) -> Result<Request, u16> {
-    let mut reader = BufReader::new(DeadlineReader {
-        stream,
-        until: Instant::now() + deadlines.head,
-    });
+    let mut reader = BufReader::new(Deadline::after(stream, deadlines.head));
     let line = read_line(&mut reader)?;
     let mut parts = line.split(' ');
     let (Some(method), Some(target), Some(version), None) =
@@ -257,7 +285,10 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn write_response(mut stream: &TcpStream, response: &Response) -> io::Result<()> {
+/// Writes `response` within `deadline`; past it the write fails and the
+/// caller drops, and so closes, the connection.
+fn write_response(stream: &TcpStream, response: &Response, deadline: Duration) -> io::Result<()> {
+    let mut stream = Deadline::after(stream, deadline);
     write!(
         stream,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -321,6 +352,7 @@ mod tests {
     const SHORT: Deadlines = Deadlines {
         head: Duration::from_millis(300),
         body: Duration::from_millis(300),
+        write: Duration::from_millis(300),
     };
 
     fn echo_with(deadlines: Deadlines) -> SocketAddr {
@@ -391,14 +423,79 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 408 "), "{response}");
         }
         // The slots are freed right after the answers are written.
+        wait_for(addr, "HTTP/1.1 200 ");
+    }
+
+    /// Sends a request until the answer starts with `status`, for at most
+    /// 5 s. A refused request may end in a reset, which counts as no answer.
+    fn wait_for(addr: SocketAddr, status: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let response = send(addr, b"GET / HTTP/1.1\r\n\r\n");
-            if response.starts_with("HTTP/1.1 200 ") {
-                break;
+            let response = TcpStream::connect(addr)
+                .and_then(|mut stream| {
+                    stream.write_all(b"GET / HTTP/1.1\r\n\r\n")?;
+                    let mut response = String::new();
+                    stream.read_to_string(&mut response)?;
+                    Ok(response)
+                })
+                .unwrap_or_default();
+            if response.starts_with(status) {
+                return;
             }
             assert!(Instant::now() < deadline, "{response}");
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn slow_readers_are_cut_off_and_free_their_slots() {
+        // Far more than the socket buffers hold, so writing has to wait.
+        const BIG: usize = 8 * 1024 * 1024;
+        let addr = serve_with(
+            "127.0.0.1:0".parse().unwrap(),
+            "test",
+            SHORT,
+            |r: Request| {
+                if r.path == "/big" {
+                    Response {
+                        status: 200,
+                        content_type: "text/plain",
+                        body: vec![b'x'; BIG],
+                    }
+                } else {
+                    Response::empty(204)
+                }
+            },
+        )
+        .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let readers: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                stream.write_all(b"GET /big HTTP/1.1\r\n\r\n").unwrap();
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    // 1 KiB every 50 ms: the response would take minutes.
+                    let mut buf = [0; 1024];
+                    let mut total = 0;
+                    while !stop.load(Ordering::SeqCst) {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => total += n,
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    total
+                })
+            })
+            .collect();
+        // All slots are taken, so the next client is turned away.
+        assert!(send(addr, b"").starts_with("HTTP/1.1 503 "));
+        // The write deadline frees the slots long before the readers are done.
+        wait_for(addr, "HTTP/1.1 204 ");
+        stop.store(true, Ordering::SeqCst);
+        for reader in readers {
+            assert!(reader.join().unwrap() < BIG);
         }
     }
 
