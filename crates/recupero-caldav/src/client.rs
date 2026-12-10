@@ -1413,7 +1413,7 @@ mod tests {
         for etags_fail in [false, true] {
             let server = failing_server(etags_fail);
             let agent = agent();
-            let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+            let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
             let (start, end) = range();
             let read = client.events("/cal/", start, end).unwrap();
             let uids: Vec<&str> = read.events.iter().map(|e| e.uid.as_str()).collect();
@@ -1457,7 +1457,7 @@ mod tests {
     fn a_delta_keeps_objects_the_server_fails_on() {
         let server = failing_server(true);
         let agent = agent();
-        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
         let (start, end) = range();
         let known: BTreeMap<String, Option<String>> =
             [("/cal/broken.ics".to_owned(), Some("\"old\"".to_owned()))].into();
@@ -1505,7 +1505,7 @@ mod tests {
             Reply::multistatus(&out)
         });
         let agent = agent();
-        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
         let (start, end) = range();
         let read = client.events("/cal/", start, end).unwrap();
         // The weekly event, expanded by the client: 4 Tuesdays in January.
@@ -1549,7 +1549,7 @@ mod tests {
     fn other_errors_are_not_worked_around() {
         let server = TestServer::start(|_| Reply::status(403));
         let agent = agent();
-        let client = Client::new(&agent, &server.url(), "u", "p").unwrap();
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
         let (start, end) = range();
         assert!(matches!(
             client.events("/cal/", start, end),
