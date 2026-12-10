@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { lockPackages, mergeSboms, vendoredComponents } from './sbom.mjs';
+import { lockPackages, mergeSboms, vendoredComponents } from '../scripts/sbom.mjs';
 
 const lock = {
   lockfileVersion: 3,
