@@ -93,15 +93,21 @@ impl Shared {
     }
 
     fn delete_calendar(&self, preview: &TempCalendar) {
-        let result = client(&self.agent, &self.secrets_dir, &preview.account).and_then(|c| {
-            c.delete_collection(&preview.path)
-                .map_err(|e| log_error(&e))
-        });
-        match result {
-            Ok(()) => eprintln!("preview calendar {} deleted", preview.id),
-            Err(error) => eprintln!(
-                "warning: cannot delete preview calendar {}: {error}",
+        // The client's own error names the secret file: it stays out of the
+        // log, which only says that the account cannot be used.
+        let Ok(client) = client(&self.agent, &self.secrets_dir, &preview.account) else {
+            eprintln!(
+                "warning: cannot delete preview calendar {}: its account cannot be used",
                 preview.id
+            );
+            return;
+        };
+        match client.delete_collection(&preview.path) {
+            Ok(()) => eprintln!("preview calendar {} deleted", preview.id),
+            Err(e) => eprintln!(
+                "warning: cannot delete preview calendar {}: {}",
+                preview.id,
+                log_error(&e)
             ),
         }
     }
