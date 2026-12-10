@@ -64,7 +64,9 @@ struct WorkerArgs {
     /// has no authentication: never publish it, reach it only from the UI
     #[arg(long, env = "RECUPERO_API_ADDR", default_value = "127.0.0.1:8081",
           value_parser = parse_api_addr)]
-    api_addr: Option<SocketAddr>,
+    // Spelled out so clap takes the value as a whole, not as an optional
+    // `SocketAddr`: the parser itself yields the `Option`.
+    api_addr: std::option::Option<SocketAddr>,
     #[command(flatten)]
     health: HealthArgs,
 }
@@ -127,5 +129,39 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    fn api_addr(args: &[&str]) -> Option<SocketAddr> {
+        let cli = Cli::try_parse_from([&["recupero", "worker"], args].concat()).unwrap();
+        let Command::Worker(worker) = cli.command else {
+            panic!("not the worker");
+        };
+        worker.api_addr
+    }
+
+    #[test]
+    fn reads_the_api_address_or_off() {
+        // The environment may set it; the flag wins over it.
+        assert_eq!(
+            api_addr(&["--api-addr", "127.0.0.1:8081"]),
+            Some("127.0.0.1:8081".parse().unwrap())
+        );
+        assert_eq!(
+            api_addr(&["--api-addr", "0.0.0.0:9000"]),
+            Some("0.0.0.0:9000".parse().unwrap())
+        );
+        assert_eq!(api_addr(&["--api-addr", "off"]), None);
+        assert!(Cli::try_parse_from(["recupero", "worker", "--api-addr", "nonsense"]).is_err());
     }
 }
