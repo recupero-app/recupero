@@ -71,6 +71,11 @@ struct ServeArgs {
     /// Mark the session cookie `Secure` (when served over HTTPS)
     #[arg(long, env = "RECUPERO_UI_SECURE_COOKIE")]
     secure_cookie: bool,
+    /// Host header values to answer to, comma-separated (`name` or
+    /// `name:port`); default: `localhost`, `127.0.0.1` and `[::1]` with the
+    /// port of --addr. Guards against DNS rebinding
+    #[arg(long, env = "RECUPERO_UI_ALLOWED_HOSTS", value_delimiter = ',')]
+    allowed_hosts: Vec<String>,
 }
 
 fn serve(args: ServeArgs) -> Result<(), String> {
@@ -82,6 +87,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         worker_url: args.worker_url,
         login: (args.auth == AuthMode::Totp).then_some((args.token_file, args.totp_file)),
         secure_cookie: args.secure_cookie,
+        allowed_hosts: args.allowed_hosts,
     };
     eprintln!(
         "recupero-ui {} starting (config: {}, worker: {})",

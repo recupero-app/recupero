@@ -18,10 +18,12 @@
 # Ports (see the README): the worker's health check (8080) and internal API
 # (8081) are not published; the UI (8082) only on the host's loopback. Put a
 # reverse proxy with HTTPS in front of it to reach it from elsewhere. The
-# proxy must pass the original Host header on (nginx:
-# `proxy_set_header Host $host;`; Caddy and Traefik do by default): the UI
-# accepts a change only if the browser's Origin matches the Host, and
-# answers 403 otherwise.
+# UI answers only to the hosts in RECUPERO_UI_ALLOWED_HOSTS (by default
+# localhost, 127.0.0.1 and [::1] with port 8082; others get 421), and
+# accepts a change only if the browser's Origin is one of them: put the
+# proxy's public name there. If the proxy rewrites the Host header instead
+# of passing it on (nginx: `proxy_set_header Host $host;`; Caddy and
+# Traefik pass it on by default), list the rewritten host too.
 
 services:
   worker:
@@ -73,6 +75,9 @@ services:
       RECUPERO_WORKER_URL: http://worker:8081
       # Behind a reverse proxy with HTTPS:
       # RECUPERO_UI_SECURE_COOKIE: "true"
+      # RECUPERO_UI_ALLOWED_HOSTS: ui.example.org
+      # When the published port differs from 8082 (here "9000:8082"):
+      # RECUPERO_UI_ALLOWED_HOSTS: localhost:9000,127.0.0.1:9000
       # To give the login instead of having it generated:
       # RECUPERO_UI_TOKEN_FILE: /run/secrets/recupero_ui_token
       # RECUPERO_UI_TOTP_FILE: /run/secrets/recupero_ui_totp

@@ -3,7 +3,8 @@
 //! there.
 
 use std::fs;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
 use recupero_ui::auth::{base32, current_step, random, totp};
@@ -14,6 +15,7 @@ use ureq::Agent;
 struct Running {
     _dir: tempfile::TempDir,
     config: PathBuf,
+    addr: SocketAddr,
     base: String,
     agent: Agent,
     /// The TOTP secret of the login, new for every run.
@@ -21,6 +23,12 @@ struct Running {
 }
 
 fn start(login: bool) -> Running {
+    start_with(login, &[]).unwrap()
+}
+
+/// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
+/// (empty: the default).
+fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");
     let site = dir.path().join("site");
@@ -32,8 +40,12 @@ fn start(login: bool) -> Running {
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
     let secret = random(20);
     fs::write(dir.path().join("totp"), base32(&secret)).unwrap();
+    // Bound first, so that the default allowed hosts carry the real port.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
     let options = Options {
-        addr: "127.0.0.1:0".parse().unwrap(),
+        addr,
         config_dir: config.clone(),
         state_dir: state,
         site_dir: site,
@@ -46,34 +58,68 @@ fn start(login: bool) -> Running {
             )
         }),
         secure_cookie: false,
+        allowed_hosts: allowed_hosts.iter().map(|&h| h.to_owned()).collect(),
     };
-    let app = build(&options).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel::<SocketAddr>();
+    let app = build(&options)?;
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind(options.addr).await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             serve(listener, app).await.unwrap();
         });
     });
-    let addr = rx.recv().unwrap();
-    Running {
+    Ok(Running {
         _dir: dir,
         config,
+        addr,
         base: format!("http://{addr}"),
         agent: Agent::config_builder()
             .http_status_as_error(false)
             .build()
             .new_agent(),
         secret,
-    }
+    })
 }
 
 impl Running {
+    /// Sends a request as written, `Host` included (none if `host` is
+    /// `None`); returns the status and the body.
+    fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        host: Option<&str>,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String) {
+        let mut stream = TcpStream::connect(self.addr).unwrap();
+        write!(stream, "{method} {path} HTTP/1.1\r\n").unwrap();
+        if let Some(host) = host {
+            write!(stream, "Host: {host}\r\n").unwrap();
+        }
+        for (k, v) in headers {
+            write!(stream, "{k}: {v}\r\n").unwrap();
+        }
+        write!(
+            stream,
+            "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response
+            .split(' ')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let (_, body) = response.split_once("\r\n\r\n").unwrap_or_default();
+        (status, body.to_owned())
+    }
+
     fn send(
         &self,
         method: &str,
@@ -368,4 +414,108 @@ fn every_change_needs_csrf_and_bodies_are_limited() {
         .0,
         413
     );
+}
+
+#[test]
+fn only_allowed_hosts_are_answered_against_dns_rebinding() {
+    for login in [false, true] {
+        let ui = start(login);
+        let port = ui.addr.port();
+        let own = format!("127.0.0.1:{port}");
+        let rebound = format!("evil.example:{port}");
+        // The health check answers to any host.
+        assert_eq!(ui.raw("GET", "/healthz", Some(&rebound), &[], "").0, 200);
+        // Everything else only to loopback with the UI's port.
+        for host in [
+            own.clone(),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ] {
+            assert_eq!(ui.raw("GET", "/", Some(&host), &[], "").0, 200, "{host}");
+        }
+        for host in [
+            Some(rebound.as_str()),
+            Some("localhost"),
+            Some("127.0.0.1:1"),
+            None,
+        ] {
+            for (method, path) in [
+                ("GET", "/"),
+                ("GET", "/api/session"),
+                ("GET", "/api/config"),
+                ("PUT", "/api/config"),
+                ("POST", "/api/login"),
+            ] {
+                let (status, body) = ui.raw(method, path, host, &[], "{}");
+                assert_eq!(status, 421, "{method} {path} {host:?}: {body}");
+            }
+        }
+    }
+
+    // Without login, the rebinding page could otherwise read the CSRF
+    // token and change the configuration.
+    let ui = start(false);
+    let rebound = format!("evil.example:{}", ui.addr.port());
+    let origin = format!("http://{rebound}");
+    let (status, _) = ui.raw(
+        "PUT",
+        "/api/config",
+        Some(&rebound),
+        &[("Origin", &origin), ("X-CSRF-Token", "x")],
+        r#"{"instance": {"schema_version": 3, "timezone": "UTC"}}"#,
+    );
+    assert_eq!(status, 421);
+    assert!(!ui.config.join("instance.json").exists());
+}
+
+#[test]
+fn a_reverse_proxy_needs_its_public_name_on_the_list() {
+    // The proxy passes the public name on as `Host` …
+    let ui = start_with(false, &["ui.example.org"]).unwrap();
+    assert_eq!(ui.raw("GET", "/", Some("ui.example.org"), &[], "").0, 200);
+    assert_eq!(
+        ui.raw(
+            "GET",
+            "/",
+            Some(&format!("127.0.0.1:{}", ui.addr.port())),
+            &[],
+            ""
+        )
+        .0,
+        421,
+        "the list replaces the default"
+    );
+
+    // … or rewrites it to the upstream address; then both are listed, and
+    // changes from the public origin still pass the origin check.
+    let ui = start_with(false, &["ui.example.org", "127.0.0.1"]).unwrap();
+    let upstream = format!("127.0.0.1:{}", ui.addr.port());
+    let (status, session) = ui.raw("GET", "/api/session", Some(&upstream), &[], "");
+    assert_eq!(status, 200);
+    let session: Value = serde_json::from_str(&session).unwrap();
+    let csrf = session["csrf"].as_str().unwrap();
+    let body = r#"{"instance": {"schema_version": 3, "timezone": "UTC"}}"#;
+    for (origin, expected) in [
+        ("https://evil.example", 403),
+        ("null", 403),
+        ("https://ui.example.org", 200),
+    ] {
+        let (status, answer) = ui.raw(
+            "PUT",
+            "/api/config",
+            Some(&upstream),
+            &[("Origin", origin), ("X-CSRF-Token", csrf)],
+            body,
+        );
+        assert_eq!(status, expected, "{origin}: {answer}");
+    }
+    assert!(ui.config.join("instance.json").is_file());
+}
+
+#[test]
+fn an_invalid_allowed_host_stops_the_start() {
+    let error = start_with(false, &["https://ui.example.org"])
+        .err()
+        .unwrap();
+    assert!(error.contains("--allowed-hosts"), "{error}");
 }

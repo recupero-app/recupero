@@ -225,12 +225,13 @@ next to the worker, in a container of its own; Recupero works without it.
   in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
   of `instance.json`. Texts of the scripts are in
   `ui/site/assets/i18n/en.json`, ready for translations.
-- **Behind a reverse proxy:** the proxy must pass the browser's `Host`
-  header on unchanged (nginx: `proxy_set_header Host $host;`; Caddy and
-  Traefik do so by default). The UI accepts a change only if the
-  `Origin` of the request names the same host and port as `Host`, and
-  refuses everything else with 403. Set `RECUPERO_UI_SECURE_COOKIE` when
-  the proxy serves HTTPS.
+- **Allowed hosts:** the UI answers only to the hosts on its list (by
+  default `localhost`, `127.0.0.1` and `[::1]` with its port), against DNS
+  rebinding; see [below](#allowed-hosts-of-the-configuration-ui).
+- **Behind a reverse proxy:** put the public name on the list of allowed
+  hosts (`RECUPERO_UI_ALLOWED_HOSTS`). The UI accepts a change only if the
+  `Origin` of the request is an allowed host, and refuses everything else
+  with 403. Set `RECUPERO_UI_SECURE_COOKIE` when the proxy serves HTTPS.
 - **Task titles** reach the UI only from the worker's memory, through its
   internal API; neither writes them to disk or to the log.
 
@@ -253,6 +254,33 @@ that only the UI joins, and is never published.
 | 8082 | Configuration UI | `RECUPERO_UI_ADDR` | `127.0.0.1:8082` (image: `0.0.0.0:8082`) | on the host's loopback in the example; behind a reverse proxy with HTTPS otherwise |
 
 Each port can be changed and mapped freely; these defaults keep them apart.
+
+### Allowed hosts of the configuration UI
+
+The configuration UI answers only requests whose `Host` header is on its
+list of allowed hosts. Any other host gets `421 Misdirected Request`; only
+`GET /healthz` answers to every host. This applies with every login mode
+and guards against DNS rebinding: a foreign web page whose name resolves
+to the UI's address must not drive the UI, for example to point an account
+at its own server so that the worker sends the credentials there. With
+`--auth none` this check is the only thing that stops such a page.
+
+- **Default:** `localhost`, `127.0.0.1` and `[::1]`, each with the port of
+  `--addr` (8082 by default). Open the UI as `http://localhost:8082`.
+- **Your own list:** `--allowed-hosts` or `RECUPERO_UI_ALLOWED_HOSTS`, a
+  comma-separated list that replaces the default. An entry is a name or IP
+  address, with or without a port: `ui.example.org` allows it on any port,
+  `192.168.1.20:8082` only on that port. List the names you type in the
+  browser's address bar. When a container maps the port to another one
+  (`9000:8082`), list the port the browser uses (`localhost:9000`).
+- **Changes** need the same: their `Origin` must be an allowed host too,
+  besides the session's CSRF token.
+- **Behind a reverse proxy**, list the public name the browser uses, for
+  example `RECUPERO_UI_ALLOWED_HOSTS=ui.example.org`. If the proxy passes
+  that name on as `Host` (nginx: `proxy_set_header Host $host;`, Caddy and
+  Traefik do so by default), that is all. If it rewrites `Host` to the
+  upstream address, list that address too, such as
+  `ui.example.org,recupero-ui:8082`.
 
 ## Development
 

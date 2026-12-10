@@ -3,7 +3,8 @@
 //!
 //! Every request that changes something must come from the UI's own
 //! origin (`Origin`, `Sec-Fetch-Site`) and carry the session's CSRF token
-//! in `X-CSRF-Token`; the session cookie is `SameSite=Strict`.
+//! in `X-CSRF-Token`; the session cookie is `SameSite=Strict`. Only
+//! requests to an allowed `Host` are answered (against DNS rebinding).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::{self, Auth, LoginError, Mode};
+use crate::hosts::AllowedHosts;
 use crate::site::Site;
 use crate::store::{SaveError, Store};
 use crate::worker::Worker;
@@ -39,6 +42,7 @@ pub struct App {
     pub store: Store,
     pub worker: Worker,
     pub site: Site,
+    pub hosts: AllowedHosts,
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -67,6 +71,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/logout", post(logout))
         .merge(protected)
         .fallback(site)
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&app),
+            allowed_host,
+        ))
         .layer(middleware::from_fn(security_headers))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
@@ -102,8 +110,11 @@ fn session_id(headers: &HeaderMap) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Whether the request comes from a page of the UI itself.
-fn same_origin(headers: &HeaderMap) -> bool {
+/// Whether the request comes from a page of the UI itself: its `Origin`,
+/// if any, is an allowed host. That is the same check as for `Host`
+/// ([`allowed_host`]), and it still holds behind a reverse proxy that
+/// rewrites `Host` as long as the public name is on the list.
+fn same_origin(headers: &HeaderMap, hosts: &AllowedHosts) -> bool {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     if let Some(site) = header("sec-fetch-site")
         && site != "same-origin"
@@ -111,12 +122,34 @@ fn same_origin(headers: &HeaderMap) -> bool {
     {
         return false;
     }
-    match (header("origin"), header("host")) {
-        (Some(origin), Some(host)) => origin
-            .split_once("://")
-            .is_some_and(|(scheme, rest)| matches!(scheme, "http" | "https") && rest == host),
-        (Some(_), None) => false,
-        (None, _) => true,
+    header("origin").is_none_or(|origin| {
+        origin.split_once("://").is_some_and(|(scheme, authority)| {
+            matches!(scheme, "http" | "https") && hosts.allows(authority)
+        })
+    })
+}
+
+/// Answers only requests to an allowed host (against DNS rebinding); the
+/// health check answers to any.
+async fn allowed_host(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    if request.uri().path() == "/healthz" {
+        return next.run(request).await;
+    }
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host = match (hosts.next(), hosts.next()) {
+        (Some(host), None) => host.to_str().ok(),
+        // HTTP/2 carries the host in the URI instead.
+        (None, None) => request.uri().authority().map(Authority::as_str),
+        _ => None,
+    };
+    if host.is_some_and(|h| app.hosts.allows(h)) {
+        next.run(request).await
+    } else {
+        eprintln!("warning: refused a request for a host that is not allowed");
+        fail(
+            StatusCode::MISDIRECTED_REQUEST,
+            "host not allowed; see --allowed-hosts",
+        )
     }
 }
 
@@ -130,7 +163,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     }
     if request.method() != Method::GET {
         let token = headers.get("x-csrf-token").and_then(|v| v.to_str().ok());
-        if !same_origin(headers) || !app.auth.csrf_ok(session, token) {
+        if !same_origin(headers, &app.hosts) || !app.auth.csrf_ok(session, token) {
             return fail(StatusCode::FORBIDDEN, "missing or wrong CSRF token");
         }
     }
@@ -194,7 +227,7 @@ async fn login(
     headers: HeaderMap,
     body: JsonBody<LoginRequest>,
 ) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&headers, &app.hosts) {
         return fail(StatusCode::FORBIDDEN, "cross-origin login refused");
     }
     let request = match body {
@@ -230,7 +263,7 @@ async fn login(
 }
 
 async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&headers, &app.hosts) {
         return fail(StatusCode::FORBIDDEN, "cross-origin logout refused");
     }
     app.auth.logout(session_id(&headers));
