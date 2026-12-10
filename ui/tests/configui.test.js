@@ -92,7 +92,7 @@ console.log('hours ok');
 	C.fillForm(form, s, {});
 	form.querySelectorAll('[name="id"]')[0].value = 'b';
 	form.querySelectorAll('[name="account"]')[0].value = 'x';
-	form.querySelectorAll('[name="collection"]')[0].value = '/b/';
+	form.querySelectorAll('[name="path"]')[0].value = '/b/';
 	form.querySelectorAll('[name="busy"]')[0].value = 'auto';
 	const item = {};
 	assert.ok(C.readForm(form, s, item, null));
@@ -130,4 +130,71 @@ console.log('hours ok');
 	assert.deepStrictEqual(request, { new_account: { url: 'https://elsewhere.example/', username: 'u', password: 'typed' } });
 	assert.ok(!JSON.stringify(request).includes('secret_file'));
 	console.log('connection test requests ok');
+}
+
+// Calendar paths: a whole URL on the account's server becomes its path;
+// anything else that is not a path is refused with a message that says why.
+{
+	const path = C.collectionPath;
+	assert.strictEqual(path('https://dav.example/dav.php/calendars/u/default/', 'https://dav.example/dav.php/'), '/dav.php/calendars/u/default/');
+	assert.strictEqual(path('HTTPS://DAV.example/x/', 'https://dav.example/'), '/x/');
+	assert.strictEqual(path('https://other.example/x/', 'https://dav.example/'), 'https://other.example/x/');
+	assert.strictEqual(path('https://dav.example:8443/x/', 'https://dav.example/'), 'https://dav.example:8443/x/');
+	assert.strictEqual(path('https://dav.example/x/', undefined), 'https://dav.example/x/');
+	assert.strictEqual(path('/x/', 'https://dav.example/'), '/x/');
+	assert.strictEqual(path('calendars/x', 'https://dav.example/'), 'calendars/x');
+
+	RC.config.instance = { schema_version: 3, timezone: 'UTC', accounts: [{ type: 'caldav', id: 'x', url: 'https://dav.example/dav.php/', username: 'u', password: { secret_file: 'p' } }] };
+	const s = C.specs.sources[1];
+	const form = fakeForm(s.fields);
+	C.fillForm(form, s, {});
+	const set = (name, value) => { form.querySelectorAll('[name="' + name + '"]')[0].value = value; };
+	set('id', 'main');
+	set('account', 'x');
+	set('path', 'https://dav.example/dav.php/calendars/u/default/');
+	const item = {};
+	assert.ok(C.readForm(form, s, item, null), 'URL on the account server');
+	assert.strictEqual(item.collection, '/dav.php/calendars/u/default/');
+	assert.strictEqual(form.querySelectorAll('[name="path"]')[0].value, '/dav.php/calendars/u/default/', 'the field shows the path');
+	set('path', 'https://other.example/cal/');
+	assert.throws(() => C.field.parse(s.fields[2], C.field.read(form, s.fields[2])), /must_be_path_not_url/);
+	set('path', 'default');
+	assert.throws(() => C.field.parse(s.fields[2], C.field.read(form, s.fields[2])), /^must_be_path$/);
+	console.log('calendar paths ok');
+}
+
+// The calendars a connection test found are kept per account.
+{
+	const store = {};
+	global.sessionStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+	let events = 0;
+	global.document.dispatchEvent = () => { events++; };
+	global.CustomEvent = function (name) { this.type = name; };
+	const found = [{ path: '/t/', name: 'Tasks', tasks: true, events: false }, { path: '/c/', tasks: true, events: true }];
+	assert.strictEqual(C.collections.of('x', 'tasks'), undefined, 'not tested yet');
+	C.collections.remember('x', found);
+	C.collections.remember('y', []);
+	assert.strictEqual(events, 2);
+	assert.deepStrictEqual(C.collections.of('x', 'tasks').map((c) => c.path), ['/t/', '/c/']);
+	assert.deepStrictEqual(C.collections.of('x', 'events').map((c) => c.path), ['/c/']);
+	assert.deepStrictEqual(C.collections.of('y', 'events'), []);
+	store['recupero-collections'] = '[{"path":"/old/"}]';
+	assert.strictEqual(C.collections.of('x', 'tasks'), undefined, 'the old list format is ignored');
+	console.log('found calendars ok');
+}
+
+// A form's button changes the draft only; it says so, and that the file
+// changes with the bar's button.
+{
+	assert.strictEqual(C.appliedText(true, true), 'applied_draft');
+	assert.strictEqual(C.appliedText(false, true), 'applied_draft', 'earlier changes are not saved either');
+	assert.strictEqual(C.appliedText(false, false), 'applied_same');
+	assert.strictEqual(C.appliedText(true, false), null);
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	assert.ok(texts.applied_draft.includes(texts.save_file), 'the note names the bar\'s button as it reads');
+	const pages = fs.readdirSync(path.join(ui, 'site', 'pages')).map((f) => fs.readFileSync(path.join(ui, 'site', 'pages', f), 'utf8'));
+	pages.forEach((text) => (text.match(/^\[\[.*\]\]$/gm) || []).forEach((button) => {
+		assert.ok(!/\bSave\b/.test(button), button + ': a form only applies; saving is the bar\'s');
+	}));
+	console.log('applied note ok');
 }

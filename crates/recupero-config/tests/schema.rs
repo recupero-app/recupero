@@ -34,6 +34,60 @@ fn status_schema_file_is_current() {
     check("status.schema.json", &status_schema());
 }
 
+/// A released schema version is frozen: `schema/released/` keeps a copy of
+/// each, and while the code still claims that version, its schema must not
+/// change. Both files reject unknown keys, so even an added optional key
+/// would make a document of the new shape invalid for a released worker or
+/// consumer: such a change needs the next version. A version without a
+/// copy there is unreleased and may still change; at its release, copy the
+/// schema there.
+fn check_frozen(kind: &str, version: u32, generated: &str) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schema/released")
+        .join(format!("{kind}-v{version}.schema.json"));
+    let Ok(released) = fs::read_to_string(&path) else {
+        return;
+    };
+    assert!(
+        released.replace("\r\n", "\n") == generated,
+        "the {kind} schema differs from released version {version} \
+         (schema/released/{kind}-v{version}.schema.json): a released version \
+         must not change; raise its version instead"
+    );
+}
+
+#[test]
+fn released_instance_schema_is_unchanged() {
+    check_frozen(
+        "instance",
+        recupero_config::SCHEMA_VERSION,
+        &instance_schema(),
+    );
+}
+
+#[test]
+fn released_status_schema_is_unchanged() {
+    check_frozen(
+        "status",
+        recupero_config::STATUS_SCHEMA_VERSION,
+        &status_schema(),
+    );
+}
+
+#[test]
+fn released_schemas_are_valid_json() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/released");
+    let mut count = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        count += 1;
+    }
+    assert!(count >= 2, "schema/released holds the released schemas");
+}
+
 #[test]
 fn example_matches_documented_shape() {
     // The example is also shipped in `deploy/`; keep the two identical.

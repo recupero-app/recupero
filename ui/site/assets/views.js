@@ -87,10 +87,6 @@
 
 	/* ---------- connection test (accounts) and collections (sources) ---------- */
 
-	function rememberCollections(collections) {
-		sessionStorage.setItem('recupero-collections', JSON.stringify(collections));
-	}
-
 	/* A saved, unchanged account is tested by id with its secret file;
 	   any other asks for its password once. The password field is
 	   write-only: it starts empty, is cleared as soon as the test is sent,
@@ -101,7 +97,7 @@
 		root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 		const saved = RC.configui.savedTest(account, RC.config.file && RC.config.file.instance);
 		if (saved) {
-			runTest(root, saved);
+			runTest(root, saved, account.id);
 			return;
 		}
 		const input = el('input', { type: 'password', id: 'rc-test-password', autocomplete: 'off', required: true });
@@ -109,7 +105,7 @@
 			event.preventDefault();
 			const password = input.value;
 			input.value = '';
-			if (password) runTest(root, RC.configui.newTest(account, password));
+			if (password) runTest(root, RC.configui.newTest(account, password), account.id);
 		};
 		root.replaceChildren(el('form', { class: 'rc-test-password', onsubmit: send }, [
 			el('p', { class: 'rc-muted', text: t('test_password_hint') }),
@@ -120,7 +116,9 @@
 		input.focus();
 	};
 
-	async function runTest(root, request) {
+	/* `account`: the id the found calendars are remembered under, for the
+	   pickers of the task lists and calendars page. */
+	async function runTest(root, request, account) {
 		RC.message(root, t('testing'));
 		const { status, data } = await RC.api('POST', '/api/caldav-test', request);
 		if (status === 429) {
@@ -135,7 +133,7 @@
 			RC.message(root, t('connection_failed', { message: t('caldav_error_' + data.error) }), 'error');
 			return;
 		}
-		rememberCollections(data.collections);
+		if (account) RC.configui.collections.remember(account, data.collections);
 		root.replaceChildren(
 			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok') }),
 			el('h3', { text: t('collections') }),

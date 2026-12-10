@@ -25,5 +25,5 @@ Work minutes* = ___:number
 Break minutes* = ___:number
 Long break minutes = ___:number
 Long break after = ___:number
-[[ Save rhythm ]]
+[[ Apply rhythm ]]
 :::

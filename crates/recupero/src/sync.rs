@@ -178,6 +178,21 @@ impl Syncer {
     }
 }
 
+/// The error of reading a configured collection, with a hint when the
+/// path names nothing on the server that could be a calendar: a path that
+/// is not the whole path on the server, such as "/default" for
+/// "/dav.php/calendars/alex/default/".
+pub(crate) fn collection_error(error: &recupero_caldav::Error) -> String {
+    match error {
+        recupero_caldav::Error::Status {
+            status: 404 | 405, ..
+        } => format!(
+            "{error}; no calendar at this path. The path is the whole path on the server, as the connection test lists it, such as /dav.php/calendars/<user>/<calendar>/"
+        ),
+        _ => error.to_string(),
+    }
+}
+
 /// Names a calendar object in the log without its path or UID, which may
 /// hold a user name or an e-mail address: the first 8 hex digits of the
 /// SHA-256 of its path, stable across reads, plus the first 4 characters
@@ -240,7 +255,7 @@ fn read(
     let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
 
     let collections = if let Some(path) = &config.collection {
-        let collection = client.collection(path).map_err(|e| e.to_string())?;
+        let collection = client.collection(path).map_err(|e| collection_error(&e))?;
         if !collection.supports_vtodo {
             return Err(format!("{path} cannot hold to-dos"));
         }
@@ -447,5 +462,27 @@ mod tests {
         // A second read with an unchanged change token keeps the to-dos.
         let status = syncer.run(&instance(&url, &user, "pw"), &heartbeat);
         assert_eq!((status.task_count, status.open_task_count), (7, 6));
+    }
+
+    #[test]
+    fn a_path_that_is_no_calendar_gets_a_hint() {
+        let status = |status| recupero_caldav::Error::Status {
+            method: "PROPFIND".to_owned(),
+            path: "/default".to_owned(),
+            status,
+        };
+        for code in [404, 405] {
+            let text = collection_error(&status(code));
+            assert!(
+                text.starts_with(&format!(
+                    "PROPFIND /default: HTTP {code}; no calendar at this path"
+                )),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            collection_error(&status(500)),
+            "PROPFIND /default: HTTP 500"
+        );
     }
 }

@@ -455,3 +455,89 @@ fn reads_all_day_holidays_and_absences() {
     // Outside the range: nothing.
     assert_eq!(events("absences", 20, 21).events, []);
 }
+
+/// Whether the sandbox runs the `baikal-admin-calendar` scenario: its
+/// calendar `default` has a time zone Baïkal cannot read, so it fails on
+/// every request with `<c:expand>`; `personal` is a normal calendar.
+fn admin_calendar() -> bool {
+    scenario() == "baikal-admin-calendar"
+}
+
+/// A weekly meeting in Berlin (a `TZID` without `VTIMEZONE`) across the
+/// change to winter time, with one occurrence moved and one taken out.
+const WEEKLY_WITH_EXCEPTIONS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Recupero//Tests//EN\r\n\
+    BEGIN:VEVENT\r\nUID:recupero-test-weekly\r\nDTSTAMP:20261001T000000Z\r\n\
+    DTSTART;TZID=Europe/Berlin:20261014T090000\r\nDTEND;TZID=Europe/Berlin:20261014T100000\r\n\
+    RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=6\r\nEXDATE;TZID=Europe/Berlin:20261028T090000\r\n\
+    SUMMARY:Weekly\r\nEND:VEVENT\r\n\
+    BEGIN:VEVENT\r\nUID:recupero-test-weekly\r\nDTSTAMP:20261001T000000Z\r\n\
+    RECURRENCE-ID;TZID=Europe/Berlin:20261021T090000\r\n\
+    DTSTART;TZID=Europe/Berlin:20261022T140000\r\nDTEND;TZID=Europe/Berlin:20261022T153000\r\n\
+    SUMMARY:Weekly (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// The busy spans of `events`, sorted.
+fn spans_of(events: &[&Event]) -> Vec<(Timestamp, Timestamp)> {
+    let mut spans: Vec<_> = events.iter().filter_map(|e| e.span(&berlin())).collect();
+    spans.sort();
+    spans
+}
+
+#[test]
+fn expands_recurring_events_itself_where_the_server_cannot() {
+    if !admin_calendar() {
+        return;
+    }
+    let agent = agent();
+    let client = client(&agent, &url());
+    let calendar = |name: &str| format!("/dav.php/calendars/{}/{name}/", user());
+    let from: Timestamp = "2026-10-12T00:00:00Z".parse().unwrap();
+    let to: Timestamp = "2026-11-30T00:00:00Z".parse().unwrap();
+
+    let mut read = BTreeMap::new();
+    for name in ["personal", "default"] {
+        let href = format!("{}recupero-test-weekly.ics", calendar(name));
+        let etag = client
+            .put(
+                &href,
+                WEEKLY_WITH_EXCEPTIONS,
+                recupero_caldav::Condition::Absent,
+            )
+            .unwrap()
+            .expect("Baïkal sends the ETag of a new object");
+        let events = client.events(&calendar(name), from, to);
+        client.delete(&href, &etag).unwrap();
+        read.insert(name, events.unwrap());
+    }
+
+    // `personal` expanded by the server, `default` by Recupero.
+    let server = &read["personal"];
+    let own = &read["default"];
+    assert!(server.fallbacks.is_empty(), "{:?}", server.fallbacks);
+    assert!(
+        own.fallbacks
+            .iter()
+            .any(recupero_caldav::Fallback::expansion_broken),
+        "{:?}",
+        own.fallbacks
+    );
+    let weekly = |events: &Events| -> Vec<(Timestamp, Timestamp)> {
+        let weekly: Vec<&Event> = events
+            .events
+            .iter()
+            .filter(|e| e.uid == "recupero-test-weekly")
+            .collect();
+        spans_of(&weekly)
+    };
+    let expected = weekly(server);
+    assert_eq!(expected.len(), 5, "6 weeks, one taken out: {expected:?}");
+    assert_eq!(weekly(own), expected);
+    assert!(own.events.iter().all(|e| !e.recurring));
+
+    // Not asking the server at all reads `default` without a fallback.
+    let again = client
+        .without_expansion()
+        .events(&calendar("default"), from, to)
+        .unwrap();
+    assert!(again.fallbacks.is_empty(), "{:?}", again.fallbacks);
+    assert_eq!(again.events.len(), own.events.len() - 5);
+}

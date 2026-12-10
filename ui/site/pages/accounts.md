@@ -14,7 +14,7 @@ ID* = ___
 CalDAV URL* = ___:url
 User name* = ___
 Password secret file* = ___
-[[ Save account ]]
+[[ Apply account ]]
 :::
 
 <div data-rc-view="caldav-test"></div>

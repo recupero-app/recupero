@@ -9,6 +9,7 @@
 mod client;
 mod event;
 mod ical;
+mod recur;
 mod task;
 #[cfg(any(test, feature = "test-server"))]
 pub mod test_server;
@@ -16,10 +17,12 @@ mod write;
 mod xml;
 
 pub use client::{
-    CalendarObject, Client, Collection, Condition, Content, Delta, Error, Events, Tasks, agent,
+    CalendarObject, Client, Collection, Condition, Content, Delta, Error, Events, Fallback, Tasks,
+    agent,
 };
 pub use event::{Event, EventStatus};
 pub use ical::{ParseError, parse_duration, parse_events, parse_task};
+pub use recur::parse_events_in;
 pub use task::{ChecklistItem, DateValue, Estimate, EstimateSource, Task, TaskStatus};
 pub use ureq::Agent;
 pub use write::{BLOCK_CATEGORY, BlockEvent, HashFields, block_ics, hash_input, normalize, utc};

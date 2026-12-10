@@ -36,6 +36,20 @@ updates:
         patterns:
           - "*"
 
+  # The release images in the example Compose file; the worker and the UI
+  # are released together, so one grouped update moves both.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      deploy:
+        patterns:
+          - "*"
+
   # markdown-pages.js for the configuration UI (ui/package.json), pinned
   # to a git tag; the Dockerfile installs it with `npm ci`.
   - package-ecosystem: npm
