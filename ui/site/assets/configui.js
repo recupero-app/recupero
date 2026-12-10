@@ -531,5 +531,24 @@
 		}
 	});
 
-	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText };
+	/* ---------- connection test ---------- */
+
+	/* The worker tests a saved account by id only, with the URL, user name
+	   and secret file as saved; any other account needs its password typed
+	   once. Returns the request for a saved, unchanged account, else null. */
+	function savedTest(account, saved) {
+		const same = (saved && saved.accounts || []).find((a) => a.id === account.id);
+		if (!same) return null;
+		const secret = (a) => (a.password && a.password.secret_file) || '';
+		const unchanged = same.url === account.url && same.username === account.username && secret(same) === secret(account);
+		return unchanged ? { account: account.id } : null;
+	}
+
+	/* The request for an account that is not saved like this: the password
+	   goes with this one request and is kept nowhere. */
+	function newTest(account, password) {
+		return { new_account: { url: account.url, username: account.username, password: password } };
+	}
+
+	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest };
 })();

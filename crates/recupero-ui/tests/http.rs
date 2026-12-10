@@ -291,6 +291,42 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
 }
 
 #[test]
+fn connection_tests_are_checked_before_they_reach_the_worker() {
+    let ui = start(true);
+    let (cookie, csrf) = ui.login();
+    // A connection test names a saved account or brings a new one with a
+    // password; a URL next to a secret file is refused here already, and
+    // nothing that was sent comes back in the error.
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+    ];
+    for request in [
+        json!({"account": {"type": "caldav", "id": "home", "url": "https://elsewhere.example/", "username": "u", "password": {"secret_file": "pw"}}}),
+        json!({"account": "home", "url": "https://elsewhere.example/"}),
+        json!({"new_account": {"url": "https://elsewhere.example/", "username": "u", "password": {"secret_file": "pw"}}}),
+        json!({"account": "home", "new_account": {"url": "https://x/", "username": "u", "password": "typed-secret"}}),
+        json!({}),
+    ] {
+        let (status, _, error) =
+            ui.send("POST", "/api/caldav-test", &headers, Some(request.clone()));
+        assert_eq!(status, 400, "{request}");
+        assert!(
+            !error.to_string().contains("elsewhere") && !error.to_string().contains("typed-secret")
+        );
+    }
+    for request in [
+        json!({"account": "home"}),
+        json!({"new_account": {"url": "https://x/", "username": "u", "password": "typed-secret"}}),
+    ] {
+        let (status, _, error) = ui.send("POST", "/api/caldav-test", &headers, Some(request));
+        assert_eq!(status, 502, "{error}");
+        assert!(!error.to_string().contains("typed-secret"));
+    }
+}
+
+#[test]
 fn saving_handles_invalid_input_conflicts_and_backups() {
     let ui = start(false);
     let (_, _, session) = ui.send("GET", "/api/session", &[], None);

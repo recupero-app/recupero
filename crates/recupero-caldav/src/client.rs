@@ -71,8 +71,14 @@ const MAX_BODY: u64 = 64 * 1024 * 1024;
 pub enum Error {
     /// The configured URL or a URL from the server is not usable.
     Url(String),
-    /// No connection, TLS failure, timeout and the like.
+    /// No connection, timeout and the like.
     Transport(String),
+    /// The TLS handshake failed, for example because the server's
+    /// certificate is not trusted.
+    Tls(String),
+    /// A redirect that is not followed: to another scheme, host or port,
+    /// or one too many.
+    Redirect(String),
     /// The server answered with an unexpected HTTP status.
     Status {
         method: String,
@@ -88,6 +94,8 @@ impl fmt::Display for Error {
         match self {
             Error::Url(m) => write!(f, "invalid URL: {m}"),
             Error::Transport(m) => write!(f, "connection failed: {m}"),
+            Error::Tls(m) => write!(f, "TLS failed: {m}"),
+            Error::Redirect(m) => write!(f, "redirect not followed: {m}"),
             Error::Status {
                 method,
                 path,
@@ -107,6 +115,22 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// A failed request, with TLS problems told apart from the rest.
+fn transport(error: &ureq::Error) -> Error {
+    let tls = match error {
+        ureq::Error::Tls(_) | ureq::Error::Pem(_) | ureq::Error::Rustls(_) => true,
+        ureq::Error::Io(e) => e
+            .get_ref()
+            .is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some()),
+        _ => false,
+    };
+    if tls {
+        Error::Tls(error.to_string())
+    } else {
+        Error::Transport(error.to_string())
+    }
+}
 
 /// The HTTP agent all clients share. It verifies TLS certificates against
 /// the Mozilla root certificates built into the binary, so it needs no
@@ -610,9 +634,7 @@ impl<'a> Client<'a> {
             request = request.header(*name, *value);
         }
         let request = request.body(body).map_err(|e| Error::Url(e.to_string()))?;
-        self.agent
-            .run(request)
-            .map_err(|e| Error::Transport(e.to_string()))
+        self.agent.run(request).map_err(|e| transport(&e))
     }
 
     /// Sends a `WebDAV` request and parses the `207 Multi-Status` answer.
@@ -647,10 +669,7 @@ impl<'a> Client<'a> {
                 .header("Content-Type", "application/xml; charset=utf-8")
                 .body(body)
                 .map_err(|e| Error::Url(e.to_string()))?;
-            let mut response = self
-                .agent
-                .run(request)
-                .map_err(|e| Error::Transport(e.to_string()))?;
+            let mut response = self.agent.run(request).map_err(|e| transport(&e))?;
             let status = response.status().as_u16();
             match status {
                 207 => {
@@ -659,7 +678,7 @@ impl<'a> Client<'a> {
                         .with_config()
                         .limit(MAX_BODY)
                         .read_to_string()
-                        .map_err(|e| Error::Transport(e.to_string()))?;
+                        .map_err(|e| transport(&e))?;
                     return parse_multistatus_with_token(&text)
                         .map_err(|e| Error::Protocol(format!("{method} {path}: {e}")));
                 }
@@ -671,7 +690,11 @@ impl<'a> Client<'a> {
                         .ok_or_else(|| {
                             Error::Protocol(format!("{method} {path}: redirect without Location"))
                         })?;
-                    path = self.resolve(location)?;
+                    // Only on the same origin, where the credentials
+                    // were meant to go.
+                    path = self
+                        .resolve(location)
+                        .map_err(|_| Error::Redirect(format!("{method}: to another host")))?;
                 }
                 _ => {
                     return Err(Error::Status {
@@ -682,7 +705,7 @@ impl<'a> Client<'a> {
                 }
             }
         }
-        Err(Error::Protocol(format!("{method}: too many redirects")))
+        Err(Error::Redirect(format!("{method}: too many redirects")))
     }
 
     fn resolve(&self, href: &str) -> Result<String, Error> {
@@ -773,7 +796,7 @@ fn sort_key(start: DateValue) -> jiff::civil::DateTime {
     }
 }
 
-fn base64(input: &[u8]) -> String {
+pub(crate) fn base64(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -868,5 +891,96 @@ mod tests {
         ] {
             assert!(resolve(other).is_err(), "{other}");
         }
+    }
+
+    use crate::test_server::{Reply, TestServer, basic, caldav_answer, password};
+
+    #[test]
+    fn a_redirect_to_another_host_is_not_followed() {
+        let secret = password();
+        let foreign = TestServer::start(|_| Reply::status(500));
+        let target = format!("{}/steal/", foreign.url());
+        let origin = TestServer::start(move |_| Reply::redirect(301, &target));
+        let agent = agent();
+        let client = Client::new(&agent, &origin.url(), "u", &secret).unwrap();
+        assert!(matches!(client.home(), Err(Error::Redirect(_))));
+        assert!(foreign.seen().is_empty(), "{:?}", foreign.seen());
+        // The base path and /.well-known/caldav, nothing else.
+        assert_eq!(origin.seen().len(), 2);
+    }
+
+    #[test]
+    fn a_redirect_to_another_name_or_scheme_of_the_same_server_is_not_followed() {
+        let secret = password();
+        for scheme_and_host in ["http://localhost", "https://127.0.0.1"] {
+            // The port is known once the server listens: the redirect
+            // points to the same port under another name or scheme.
+            let port = std::sync::Arc::new(std::sync::OnceLock::<u16>::new());
+            let known = std::sync::Arc::clone(&port);
+            let origin = TestServer::start(move |seen| {
+                if seen.path == "/dav/" {
+                    return Reply::status(500);
+                }
+                let port = known.get().copied().unwrap_or_default();
+                Reply::redirect(308, &format!("{scheme_and_host}:{port}/dav/"))
+            });
+            port.set(origin.addr.port()).unwrap();
+            let agent = agent();
+            let client = Client::new(&agent, &origin.url(), "u", &secret).unwrap();
+            assert!(matches!(client.home(), Err(Error::Redirect(_))));
+            assert!(origin.seen().iter().all(|s| s.path != "/dav/"));
+        }
+    }
+
+    #[test]
+    fn a_redirect_on_the_same_host_keeps_the_credentials() {
+        let secret = password();
+        let expected = basic("u", &secret);
+        let server = TestServer::start(move |seen| {
+            if seen.path == "/" {
+                Reply::redirect(301, "/dav/")
+            } else {
+                caldav_answer(seen, &expected)
+            }
+        });
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", &secret).unwrap();
+        assert_eq!(client.home().unwrap(), "/calendars/u/");
+        let seen = server.seen();
+        assert_eq!(seen[1].path, "/dav/");
+        assert!(
+            seen.iter()
+                .all(|s| s.authorization.as_deref() == Some(basic("u", &secret).as_str()))
+        );
+    }
+
+    #[test]
+    fn redirects_are_followed_a_few_times_only() {
+        let secret = password();
+        let server = TestServer::start(|seen| {
+            let n: u32 = seen.path.trim_matches('/').parse().unwrap_or(0);
+            Reply::redirect(302, &format!("/{}/", n + 1))
+        });
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", &secret).unwrap();
+        assert!(matches!(client.home(), Err(Error::Redirect(_))));
+        // The base path and /.well-known/caldav, each with its redirects.
+        assert_eq!(server.seen().len(), 2 * (MAX_REDIRECTS + 1));
+    }
+
+    #[test]
+    fn tells_tls_failures_from_other_transport_errors() {
+        assert!(matches!(
+            transport(&ureq::Error::Tls("bad certificate")),
+            Error::Tls(_)
+        ));
+        assert!(matches!(
+            transport(&ureq::Error::ConnectionFailed),
+            Error::Transport(_)
+        ));
+        let rustls = std::io::Error::other(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::UnknownIssuer,
+        ));
+        assert!(matches!(transport(&ureq::Error::Io(rustls)), Error::Tls(_)));
     }
 }

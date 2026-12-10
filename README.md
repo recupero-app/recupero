@@ -198,13 +198,15 @@ next to the worker, in a container of its own; Recupero works without it.
   and saves only on *Overwrite anyway*. Before every save it keeps the file
   as it was as `instance.json.<UTC time>.backup`; the history page lists,
   compares, restores and deletes them. There is no limit.
-- **Secrets:** the UI only names secret files; it never sees a password.
-  The worker reports secret files that are missing (`config.missing_secrets`
-  in `status.json`), and the connection test runs in the worker with the
-  password from its secrets directory.
+- **Secrets:** the UI only names secret files; it never shows or stores a
+  password. The worker reports secret files that are missing
+  (`config.missing_secrets` in `status.json`). See
+  [Connection test and preview](#connection-test-and-preview) for how the
+  worker uses them on the UI's behalf.
 - **Preview:** the worker plans with the edited configuration, saved or
-  not, and writes nothing; the UI draws the result as a calendar with the
-  blocks' titles. Optionally (off by default) the worker also writes the
+  not, and writes nothing; its accounts must be saved as they are. The UI
+  draws the result as a calendar with the blocks' titles. Optionally (off
+  by default) the worker also writes the
   blocks to a temporary calendar on the server (`MKCALENDAR`), deleted
   after 30 minutes or when discarded; servers that cannot create calendars
   are reported as such.
@@ -254,6 +256,49 @@ its temporary calendar. The documents are described in
 `127.0.0.1:8081` by default (`RECUPERO_API_ADDR`, `off` to turn it off);
 in Compose it listens on a network of its own (`internal`, no route out)
 that only the UI joins, and is never published.
+
+### Connection test and preview
+
+Only the worker reads the secrets directory, so it runs the connection
+test and the preview for the UI. The browser never talks to a CalDAV
+server. So that a session in the UI cannot send a secret to a server of
+its choosing:
+
+- **Secrets stay with their accounts.** A test names an account of the
+  saved `instance.json` by id; the worker then uses that account's secret
+  file only with the URL and user name saved with it. An account that is
+  not saved yet, or is changed, is tested with a password typed once in
+  the UI: it goes with that one request, is never stored or logged, and
+  the password field is write-only. A preview refuses accounts that differ
+  from the saved ones. A request cannot pair a URL with a secret file.
+- **Redirects** are followed only on the same scheme, host and port, at
+  most five times per request, and the credentials are sent only there.
+  Writes (`PUT`, `DELETE`, `MKCALENDAR`) follow no redirect at all.
+- **TLS** is always verified, against the Mozilla root certificates built
+  into the image; there is no switch to turn that off. Servers in the LAN
+  with a certificate of their own need a certificate from a public CA, a
+  reverse proxy that has one, or plain `http://` inside a trusted network.
+  An explicit per-account option for a custom CA may come later; a global
+  "insecure" switch will not.
+- **The answer is a summary:** whether the server answered, whether it
+  accepted the credentials, the calendars found with their paths, display
+  names and kinds, and an error category. No body or header of the
+  server's answers reaches the UI, and the log names only whether a saved
+  or a new account was tested and the outcome.
+- **Rate limit:** at most five connection tests a minute (then 429); one
+  preview at a time (409).
+
+What this does not cover: whoever can save the configuration can still
+point an account to another URL, and the worker then uses its secret
+there. Saving is limited to logged-in users and leaves a backup of every
+earlier version (see the history page).
+
+**Later, with more than one tenant:** the internal API has no login of
+its own and trusts everything on its network. Before one worker serves
+several users, the UI and the worker will authenticate each other (a
+shared secret per UI instance or mutual TLS), and each request will carry
+the tenant whose accounts and secrets it may use. This is planned, not
+built.
 
 ### Ports
 

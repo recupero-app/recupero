@@ -91,23 +91,53 @@
 		sessionStorage.setItem('recupero-collections', JSON.stringify(collections));
 	}
 
-	views.caldavTest = async function (account) {
+	/* A saved, unchanged account is tested by id with its secret file;
+	   any other asks for its password once. The password field is
+	   write-only: it starts empty, is cleared as soon as the test is sent,
+	   and its value goes nowhere but into that one request. */
+	views.caldavTest = function (account) {
 		const root = document.querySelector('[data-rc-view="caldav-test"], [data-rc-view="collections"]');
 		if (!root) return;
 		root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		const saved = RC.configui.savedTest(account, RC.config.file && RC.config.file.instance);
+		if (saved) {
+			runTest(root, saved);
+			return;
+		}
+		const input = el('input', { type: 'password', id: 'rc-test-password', autocomplete: 'off', required: true });
+		const send = (event) => {
+			event.preventDefault();
+			const password = input.value;
+			input.value = '';
+			if (password) runTest(root, RC.configui.newTest(account, password));
+		};
+		root.replaceChildren(el('form', { class: 'rc-test-password', onsubmit: send }, [
+			el('p', { class: 'rc-muted', text: t('test_password_hint') }),
+			el('label', { for: 'rc-test-password', text: t('test_password') }),
+			input,
+			el('button', { type: 'submit', text: t('test_connection') }),
+		]));
+		input.focus();
+	};
+
+	async function runTest(root, request) {
 		RC.message(root, t('testing'));
-		const { status, data } = await RC.api('POST', '/api/caldav-test', { account: account });
+		const { status, data } = await RC.api('POST', '/api/caldav-test', request);
+		if (status === 429) {
+			RC.message(root, t('too_many_tests'), 'error');
+			return;
+		}
 		if (status !== 200) {
 			RC.message(root, t('connection_failed', { message: (data && data.error) || status }), 'error');
 			return;
 		}
-		if (!data.ok) {
-			RC.message(root, t('connection_failed', { message: data.error }), 'error');
+		if (data.error) {
+			RC.message(root, t('connection_failed', { message: t('caldav_error_' + data.error) }), 'error');
 			return;
 		}
 		rememberCollections(data.collections);
 		root.replaceChildren(
-			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok', { home: data.home }) }),
+			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok') }),
 			el('h3', { text: t('collections') }),
 			el('table', { class: 'rc-list' }, [el('tbody', {}, data.collections.map((c) => el('tr', {}, [
 				el('td', {}, [el('code', { text: c.path })]),
@@ -115,9 +145,10 @@
 				el('td', { text: [c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', ') }),
 			])))]),
 		);
-	};
+	}
 
-	/* Testing the account currently in the form, before it is saved. */
+	/* Testing the account currently in the form: by id if it is saved like
+	   this, otherwise with its password typed once. */
 	views['caldav-test'] = function (root) {
 		const form = document.querySelector('main form[data-mdp-form]');
 		if (!form) return;
@@ -125,7 +156,7 @@
 			const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
 			views.caldavTest({
 				type: 'caldav',
-				id: value('id') || 'test',
+				id: value('id').trim(),
 				url: value('caldav_url').trim(),
 				username: value('user_name').trim(),
 				password: { secret_file: value('password_secret_file').trim() },

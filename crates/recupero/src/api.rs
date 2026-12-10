@@ -3,7 +3,13 @@
 //! it listens on loopback by default and is never published, only reached
 //! by the UI next to the worker. Task titles leave the worker only here,
 //! from memory; they are never written to disk or logged.
+//!
+//! Secrets stay bound to their accounts: a connection test or a preview
+//! uses a secret file only with the URL and user name the saved
+//! `instance.json` gives it, so whoever reaches the API cannot send a
+//! secret to a server of their choosing.
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,10 +21,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use jiff::Timestamp;
 use recupero_caldav::{Agent, BlockEvent, Client, Condition, Error, agent, block_ics};
 use recupero_config::api::{
-    API_PREFIX, ApiError, CaldavResult, CaldavTest, CollectionInfo, PREVIEW_CALENDAR_MINUTES,
-    PlanView, PreviewCalendar, PreviewRequest,
+    API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CaldavError, CaldavResult, CaldavTest,
+    CollectionInfo, NewAccount, PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar,
+    PreviewRequest,
 };
-use recupero_config::{Account, Instance, Status, SyncStatus, parse};
+use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
 
 use crate::health::Heartbeat;
 use crate::http::{self, Request, Response};
@@ -28,6 +35,8 @@ use crate::sync::Syncer;
 /// What the API serves and keeps: the worker's latest status and plan, and
 /// the temporary calendars of previews.
 pub struct Shared {
+    /// Where the saved `instance.json` is, whose accounts alone are used.
+    config_dir: PathBuf,
     secrets_dir: PathBuf,
     data_dir: PathBuf,
     agent: Agent,
@@ -36,6 +45,8 @@ pub struct Shared {
     previews: Mutex<Vec<TempCalendar>>,
     /// One preview at a time: each reads all calendars.
     preview: Mutex<()>,
+    /// When the connection tests of the last minute were asked for.
+    tests: Mutex<VecDeque<Instant>>,
 }
 
 struct TempCalendar {
@@ -50,8 +61,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
-    pub fn new(secrets_dir: PathBuf, data_dir: PathBuf) -> Arc<Self> {
+    pub fn new(config_dir: PathBuf, secrets_dir: PathBuf, data_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
+            config_dir,
             secrets_dir,
             data_dir,
             agent: agent(),
@@ -59,7 +71,33 @@ impl Shared {
             view: Mutex::new(None),
             previews: Mutex::new(Vec::new()),
             preview: Mutex::new(()),
+            tests: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// The accounts of the saved `instance.json`, read now: what the UI
+    /// saved last, even before the worker has taken it up. None if it is
+    /// missing or not valid.
+    fn saved_accounts(&self) -> Option<Vec<Account>> {
+        let bytes = std::fs::read(self.config_dir.join(INSTANCE_FILE_NAME)).ok()?;
+        parse(&bytes).ok().map(|instance| instance.accounts)
+    }
+
+    /// Whether another connection test may run at `now`: at most
+    /// [`CALDAV_TESTS_PER_MINUTE`] within a minute.
+    fn allow_test(&self, now: Instant) -> bool {
+        let mut tests = lock(&self.tests);
+        while tests
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= TEST_WINDOW)
+        {
+            tests.pop_front();
+        }
+        if tests.len() >= CALDAV_TESTS_PER_MINUTE {
+            return false;
+        }
+        tests.push_back(now);
+        true
     }
 
     pub fn set_status(&self, status: Status) {
@@ -209,10 +247,19 @@ fn route(shared: &Shared, request: &Request) -> Response {
             Some(view) => Response::json(200, view),
             None => error(404, "nothing planned yet"),
         },
-        ("POST", "/caldav-test") => match serde_json::from_slice::<CaldavTest>(&request.body) {
-            Ok(test) => Response::json(200, &caldav_test(shared, &test.account)),
-            Err(e) => error(400, format!("invalid request: {e}")),
-        },
+        ("POST", "/caldav-test") => {
+            if !shared.allow_test(Instant::now()) {
+                return error(429, "too many connection tests; try again in a minute");
+            }
+            // serde's message could quote what was sent, a password too.
+            match serde_json::from_slice::<CaldavTest>(&request.body) {
+                Ok(test) => caldav_test(shared, &test),
+                Err(_) => error(
+                    400,
+                    "invalid request: send the id of a saved account, or a new account with url, username and password",
+                ),
+            }
+        }
         ("POST", "/preview") => match serde_json::from_slice::<PreviewRequest>(&request.body) {
             Ok(preview) => run_preview(shared, &preview),
             Err(e) => error(400, format!("invalid request: {e}")),
@@ -257,30 +304,97 @@ fn client<'a>(
     Client::new(agent, url, username, &secret).map_err(|e| e.to_string())
 }
 
-/// Checks the account as the configuration would (URL, user name, secret
-/// file name), then connects and lists its calendars.
-fn caldav_test(shared: &Shared, account: &Account) -> CaldavResult {
-    let check = serde_json::json!({
-        "schema_version": recupero_config::SCHEMA_VERSION,
-        "timezone": "UTC",
-        "accounts": [account],
-    });
-    if let Err(e) = parse(check.to_string().as_bytes()) {
-        return failed(e.message);
+/// The window of [`CALDAV_TESTS_PER_MINUTE`].
+const TEST_WINDOW: Duration = Duration::from_mins(1);
+
+/// Tests a saved account with its own URL, user name and secret file, or
+/// a new one with the password sent for this test, and answers with a
+/// summary only.
+fn caldav_test(shared: &Shared, test: &CaldavTest) -> Response {
+    let result = match (&test.account, &test.new_account) {
+        (Some(id), None) => {
+            let Some(account) = shared
+                .saved_accounts()
+                .and_then(|accounts| accounts.into_iter().find(|a| a.id() == id))
+            else {
+                return error(
+                    422,
+                    format!(
+                        "the saved configuration has no account \"{id}\"; save it first or test it as a new account"
+                    ),
+                );
+            };
+            let Account::Caldav {
+                url,
+                username,
+                password,
+                ..
+            } = &account;
+            let result = match password.resolve(&shared.secrets_dir) {
+                Ok(secret) => match Client::new(&shared.agent, url, username, &secret) {
+                    Ok(client) => summary(&client),
+                    Err(e) => failed(category(&e), false),
+                },
+                Err(_) => failed(CaldavError::SecretUnavailable, false),
+            };
+            eprintln!("connection test of a saved account: {}", outcome(&result));
+            result
+        }
+        (None, Some(new)) => {
+            if let Err(e) = check_new_account(new) {
+                return Response::json(422, &e);
+            }
+            // The password is used for this client only and dropped with it.
+            let result = match Client::new(&shared.agent, &new.url, &new.username, &new.password) {
+                Ok(client) => summary(&client),
+                Err(e) => failed(category(&e), false),
+            };
+            eprintln!("connection test of a new account: {}", outcome(&result));
+            result
+        }
+        _ => {
+            return error(
+                400,
+                "send either the id of a saved account or a new account",
+            );
+        }
+    };
+    Response::json(200, &result)
+}
+
+/// Checks a new account's URL and user name as the configuration would.
+fn check_new_account(new: &NewAccount) -> Result<(), ApiError> {
+    let problem = |path: &str, message: &str| ApiError {
+        error: message.to_owned(),
+        path: Some(path.to_owned()),
+    };
+    if !(new.url.starts_with("https://") || new.url.starts_with("http://")) {
+        return Err(problem(
+            "/new_account/url",
+            "must start with https:// or http://",
+        ));
     }
-    let client = match client(&shared.agent, &shared.secrets_dir, account) {
-        Ok(client) => client,
-        Err(e) => return failed(e),
-    };
-    let home = match client.home() {
-        Ok(home) => home,
-        Err(e) => return failed(describe(&e)),
-    };
+    if new.username.is_empty() {
+        return Err(problem("/new_account/username", "must not be empty"));
+    }
+    if new.password.is_empty() {
+        return Err(problem("/new_account/password", "must not be empty"));
+    }
+    Ok(())
+}
+
+/// Connects and lists the calendars: what the server sent is reduced to
+/// whether it answered, whether it took the credentials, and the
+/// calendars' paths, names and kinds.
+fn summary(client: &Client<'_>) -> CaldavResult {
+    if let Err(e) = client.home() {
+        return failed(category(&e), reachable(&e));
+    }
     match client.calendars() {
         Ok(collections) => CaldavResult {
-            ok: true,
+            reachable: true,
+            auth_ok: true,
             error: None,
-            home: Some(home),
             collections: collections
                 .into_iter()
                 .map(|c| CollectionInfo {
@@ -292,18 +406,79 @@ fn caldav_test(shared: &Shared, account: &Account) -> CaldavResult {
                 .collect(),
         },
         Err(e) => CaldavResult {
-            home: Some(home),
-            ..failed(describe(&e))
+            auth_ok: true,
+            ..failed(category(&e), true)
         },
     }
 }
 
-fn failed(message: String) -> CaldavResult {
+fn failed(error: CaldavError, reachable: bool) -> CaldavResult {
     CaldavResult {
-        ok: false,
-        error: Some(message),
-        ..CaldavResult::default()
+        reachable,
+        auth_ok: false,
+        error: Some(error),
+        collections: Vec::new(),
     }
+}
+
+/// Whether the server answered over HTTP before `error`.
+fn reachable(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Status { .. } | Error::Redirect(_) | Error::Protocol(_)
+    )
+}
+
+/// What kind of failure `error` is, for the UI.
+fn category(error: &Error) -> CaldavError {
+    match error {
+        Error::Url(_) => CaldavError::InvalidUrl,
+        Error::Transport(_) => CaldavError::Unreachable,
+        Error::Tls(_) => CaldavError::Tls,
+        Error::Redirect(_) => CaldavError::RedirectRefused,
+        Error::Status {
+            status: 401 | 403, ..
+        } => CaldavError::AuthFailed,
+        Error::Status {
+            status: 404 | 405 | 501,
+            ..
+        }
+        | Error::Protocol(_) => CaldavError::NotCaldav,
+        Error::Status { .. } => CaldavError::ServerError,
+    }
+}
+
+/// A connection test's outcome for the log: a fixed word, nothing the
+/// server sent and nothing of the credentials.
+fn outcome(result: &CaldavResult) -> &'static str {
+    match result.error {
+        None => "ok",
+        Some(CaldavError::SecretUnavailable) => "secret_unavailable",
+        Some(CaldavError::InvalidUrl) => "invalid_url",
+        Some(CaldavError::Unreachable) => "unreachable",
+        Some(CaldavError::Tls) => "tls",
+        Some(CaldavError::AuthFailed) => "auth_failed",
+        Some(CaldavError::RedirectRefused) => "redirect_refused",
+        Some(CaldavError::NotCaldav) => "not_caldav",
+        Some(CaldavError::ServerError) => "server_error",
+    }
+}
+
+/// Whether every account of `instance` is one of `saved`, unchanged, so a
+/// preview uses each secret only where the saved configuration does.
+fn bound_to_saved(instance: &Instance, saved: Option<&[Account]>) -> Result<(), ApiError> {
+    for (i, account) in instance.accounts.iter().enumerate() {
+        if !saved.is_some_and(|saved| saved.contains(account)) {
+            return Err(ApiError {
+                error: format!(
+                    "account \"{}\" is not saved like this; save it before the preview",
+                    account.id()
+                ),
+                path: Some(format!("/accounts/{i}")),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn describe(error: &Error) -> String {
@@ -334,6 +509,9 @@ fn run_preview(shared: &Shared, request: &PreviewRequest) -> Response {
             );
         }
     };
+    if let Err(e) = bound_to_saved(&instance, shared.saved_accounts().as_deref()) {
+        return Response::json(422, &e);
+    }
     let heartbeat = Heartbeat::new(Duration::from_hours(1));
     let mut syncer = Syncer::new(&shared.secrets_dir);
     let sync = syncer.run(&instance, &heartbeat);
@@ -452,6 +630,7 @@ fn preview_calendar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recupero_caldav::test_server::{Reply, TestServer, basic, password};
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -476,9 +655,214 @@ mod tests {
 
     fn start() -> (tempfile::TempDir, Arc<Shared>, SocketAddr) {
         let dir = tempfile::tempdir().unwrap();
-        let shared = Shared::new(dir.path().to_owned(), dir.path().to_owned());
+        let shared = Shared::new(
+            dir.path().to_owned(),
+            dir.path().to_owned(),
+            dir.path().to_owned(),
+        );
         let addr = serve("127.0.0.1:0".parse().unwrap(), &shared).unwrap();
         (dir, shared, addr)
+    }
+
+    /// Saves `instance.json` with `accounts` and writes the secret files.
+    fn save(dir: &tempfile::TempDir, accounts: &serde_json::Value, secrets: &[(&str, &str)]) {
+        let instance = serde_json::json!({
+            "schema_version": 3,
+            "timezone": "UTC",
+            "accounts": accounts,
+        });
+        std::fs::write(dir.path().join(INSTANCE_FILE_NAME), instance.to_string()).unwrap();
+        for (name, secret) in secrets {
+            std::fs::write(dir.path().join(name), format!("{secret}\n")).unwrap();
+        }
+    }
+
+    fn account(id: &str, url: &str, secret_file: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "caldav",
+            "id": id,
+            "url": url,
+            "username": "u",
+            "password": {"secret_file": secret_file},
+        })
+    }
+
+    fn test(addr: SocketAddr, request: &serde_json::Value) -> (u16, String) {
+        call(addr, "POST", "/v1/caldav-test", &request.to_string())
+    }
+
+    #[test]
+    fn caldav_test_uses_a_saved_account_with_its_own_secret() {
+        let saved = password();
+        let (dir, _shared, addr) = start();
+        let server = TestServer::caldav("u", &saved);
+        save(
+            &dir,
+            &serde_json::json!([account("home", &server.url(), "home_pw")]),
+            &[("home_pw", &saved)],
+        );
+        let (status, answer) = test(addr, &serde_json::json!({"account": "home"}));
+        assert_eq!(status, 200, "{answer}");
+        let result: CaldavResult = serde_json::from_str(&answer).unwrap();
+        assert!(result.reachable && result.auth_ok, "{answer}");
+        assert_eq!(result.error, None);
+        let names: Vec<_> = result.collections.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, [Some("Tasks".to_owned()), Some("Work".to_owned())]);
+        assert!(result.collections[0].tasks && result.collections[1].events);
+        assert!(!answer.contains(&saved));
+        assert!(
+            server
+                .seen()
+                .iter()
+                .all(|s| s.authorization.as_deref() == Some(basic("u", &saved).as_str()))
+        );
+
+        // A saved account whose secret file is missing.
+        save(
+            &dir,
+            &serde_json::json!([account("home", &server.url(), "gone")]),
+            &[],
+        );
+        let (_, answer) = test(addr, &serde_json::json!({"account": "home"}));
+        let result: CaldavResult = serde_json::from_str(&answer).unwrap();
+        assert_eq!(result.error, Some(CaldavError::SecretUnavailable));
+        assert!(!answer.contains("gone"), "{answer}");
+    }
+
+    #[test]
+    fn a_url_cannot_be_paired_with_another_secret() {
+        let (home_pw, other_pw) = (password(), password());
+        let (dir, _shared, addr) = start();
+        let home = TestServer::caldav("u", &home_pw);
+        let thief = TestServer::start(|_| Reply::status(200));
+        save(
+            &dir,
+            &serde_json::json!([account("home", &home.url(), "home_pw")]),
+            &[("home_pw", &home_pw), ("other_pw", &other_pw)],
+        );
+        // The old request shape, a URL next to an id, a secret file in a
+        // new account, both kinds at once: refused before anything else.
+        for request in [
+            serde_json::json!({"account": account("home", &thief.url(), "other_pw")}),
+            serde_json::json!({"account": "home", "url": thief.url()}),
+            serde_json::json!({"new_account": {"url": thief.url(), "username": "u", "password": {"secret_file": "home_pw"}}}),
+            serde_json::json!({"account": "home", "new_account": {"url": thief.url(), "username": "u", "password": "x"}}),
+        ] {
+            let (status, answer) = test(addr, &request);
+            assert!(matches!(status, 400 | 422), "{request}: {status} {answer}");
+        }
+        let (status, _) = test(addr, &serde_json::json!({"account": "thief"}));
+        assert_eq!(status, 422);
+
+        // A preview may not change a saved account or add one.
+        for (accounts, at) in [
+            (
+                serde_json::json!([account("home", &thief.url(), "home_pw")]),
+                "/accounts/0",
+            ),
+            (
+                serde_json::json!([
+                    account("home", &home.url(), "home_pw"),
+                    account("other", &thief.url(), "other_pw")
+                ]),
+                "/accounts/1",
+            ),
+        ] {
+            let body = serde_json::json!({"instance": {"schema_version": 3, "timezone": "UTC", "accounts": accounts}});
+            let (status, answer) = call(addr, "POST", "/v1/preview", &body.to_string());
+            assert_eq!(status, 422, "{answer}");
+            let e: ApiError = serde_json::from_str(&answer).unwrap();
+            assert_eq!(e.path.as_deref(), Some(at));
+        }
+        assert!(thief.seen().is_empty(), "{:?}", thief.seen());
+
+        // The saved account itself is fine for a preview.
+        let body = serde_json::json!({"instance": {"schema_version": 3, "timezone": "UTC", "accounts": [account("home", &home.url(), "home_pw")]}});
+        let (status, answer) = call(addr, "POST", "/v1/preview", &body.to_string());
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    #[test]
+    fn a_new_account_is_tested_with_a_one_off_password() {
+        let typed = password();
+        let (dir, _shared, addr) = start();
+        let server = TestServer::caldav("u", &typed);
+        let new = |password: &str| serde_json::json!({"new_account": {"url": server.url(), "username": "u", "password": password}});
+        let (status, answer) = test(addr, &new(&typed));
+        assert_eq!(status, 200, "{answer}");
+        let result: CaldavResult = serde_json::from_str(&answer).unwrap();
+        assert!(result.auth_ok && result.error.is_none(), "{answer}");
+        assert!(!answer.contains(&typed));
+
+        let (_, answer) = test(addr, &new(&password()));
+        let result: CaldavResult = serde_json::from_str(&answer).unwrap();
+        assert!(result.reachable && !result.auth_ok);
+        assert_eq!(result.error, Some(CaldavError::AuthFailed));
+
+        // Nothing of it is kept: no file appears.
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(files.is_empty(), "{files:?}");
+
+        let (status, answer) = test(
+            addr,
+            &serde_json::json!({"new_account": {"url": "ftp://x/", "username": "u", "password": "p"}}),
+        );
+        assert_eq!(status, 422);
+        assert!(answer.contains("/new_account/url"), "{answer}");
+    }
+
+    #[test]
+    fn caldav_test_answers_with_a_summary_only() {
+        let (_dir, _shared, addr) = start();
+        let leaky = TestServer::start(|_| Reply {
+            status: 500,
+            headers: vec![("X-Internal".to_owned(), "server-detail".to_owned())],
+            body: "stack trace with server-detail".to_owned(),
+        });
+        let foreign = TestServer::start(|_| Reply::status(200));
+        let target = format!("{}/x/", foreign.url());
+        let redirecting = TestServer::start(move |_| Reply::redirect(302, &target));
+        for (url, expected, reachable) in [
+            (leaky.url(), CaldavError::ServerError, true),
+            (redirecting.url(), CaldavError::RedirectRefused, true),
+            (
+                "http://127.0.0.1:9/".to_owned(),
+                CaldavError::Unreachable,
+                false,
+            ),
+        ] {
+            let request =
+                serde_json::json!({"new_account": {"url": url, "username": "u", "password": "p"}});
+            let (status, answer) = test(addr, &request);
+            assert_eq!(status, 200, "{answer}");
+            let result: CaldavResult = serde_json::from_str(&answer).unwrap();
+            assert_eq!(result.error, Some(expected), "{answer}");
+            assert_eq!(result.reachable, reachable, "{answer}");
+            assert!(!answer.contains("server-detail") && !answer.contains("127.0.0.1"));
+        }
+        assert_eq!(foreign.seen(), Vec::new());
+    }
+
+    #[test]
+    fn connection_tests_are_rate_limited() {
+        let (_dir, shared, addr) = start();
+        for _ in 0..CALDAV_TESTS_PER_MINUTE {
+            assert_eq!(test(addr, &serde_json::json!({"account": "none"})).0, 422);
+        }
+        let (status, answer) = test(addr, &serde_json::json!({"account": "none"}));
+        assert_eq!(status, 429, "{answer}");
+
+        let now = Instant::now();
+        let shared2 = Shared::new(
+            shared.config_dir.clone(),
+            shared.secrets_dir.clone(),
+            shared.data_dir.clone(),
+        );
+        for _ in 0..CALDAV_TESTS_PER_MINUTE {
+            assert!(shared2.allow_test(now));
+        }
+        assert!(!shared2.allow_test(now + Duration::from_secs(59)));
+        assert!(shared2.allow_test(now + TEST_WINDOW));
     }
 
     #[test]
@@ -496,22 +880,6 @@ mod tests {
         assert!(body.contains("\"timezone\":\"UTC\""), "{body}");
         assert_eq!(call(addr, "POST", "/v1/plan", "").0, 405);
         assert_eq!(call(addr, "GET", "/v2/plan", "").0, 404);
-    }
-
-    #[test]
-    fn caldav_test_reports_a_missing_secret_and_bad_input() {
-        let (_dir, _shared, addr) = start();
-        let body = r#"{"account":{"type":"caldav","id":"home","url":"http://127.0.0.1:9/","username":"u","password":{"secret_file":"missing"}}}"#;
-        let (status, answer) = call(addr, "POST", "/v1/caldav-test", body);
-        assert_eq!(status, 200);
-        let result: CaldavResult = serde_json::from_str(&answer).unwrap();
-        assert!(!result.ok);
-        assert!(result.error.unwrap().contains("secret file \"missing\""));
-
-        let bad = r#"{"account":{"type":"caldav","id":"home","url":"ftp://x/","username":"u","password":{"secret_file":"pw"}}}"#;
-        let (_, answer) = call(addr, "POST", "/v1/caldav-test", bad);
-        assert!(answer.contains("https://"), "{answer}");
-        assert_eq!(call(addr, "POST", "/v1/caldav-test", "{").0, 400);
     }
 
     #[test]
