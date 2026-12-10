@@ -8,6 +8,6 @@
     "test": "node tests/configui.test.js && node --test tests/sbom.test.mjs"
   },
   "dependencies": {
-    "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.1.1"
+    "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.2.0"
   }
 }
