@@ -35,3 +35,17 @@ updates:
       docker:
         patterns:
           - "*"
+
+  # markdown-pages.js for the configuration UI (ui/package.json), pinned
+  # to a git tag; the Dockerfile installs it with `npm ci`.
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      ui:
+        patterns:
+          - "*"

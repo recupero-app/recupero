@@ -1,0 +1,12 @@
+{
+  // The pages of the configuration UI: rendered by markdown-pages.js, with
+  // HTML placeholders the UI's scripts fill and :::form blocks.
+  "config": {
+    "MD013": false,
+    "MD033": false,
+    // showdown-forms marks required fields as `Name* = ___`.
+    "MD037": false,
+    "MD041": false,
+    "MD060": false
+  }
+}

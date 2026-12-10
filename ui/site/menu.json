@@ -1,0 +1,16 @@
+{
+	"main": [
+		{ "title": "Status", "href": "." },
+		{ "title": "Accounts", "page": "accounts" },
+		{ "title": "Task lists & calendars", "page": "sources" },
+		{ "title": "Contexts & working hours", "page": "contexts" },
+		{ "title": "Planning", "page": "planning" },
+		{ "title": "Travel time", "page": "travel" },
+		{ "title": "Category rules", "page": "categories" },
+		{ "title": "Sync & writing", "page": "sync" },
+		{ "title": "Preview", "page": "preview" },
+		{ "title": "JSON", "page": "json" },
+		{ "title": "History", "page": "history" },
+		{ "title": "Login", "page": "login" }
+	]
+}
