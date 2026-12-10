@@ -101,6 +101,27 @@ jobs:
           cache-from: type=gha,scope=release
           cache-to: type=gha,scope=release,mode=max
 
+      # The front end of the UI image (markdown-pages.js and the libraries it
+      # vendors), from the image's own site stage; merged into the UI
+      # image's SBOM below. It writes no cache, so as not to replace the
+      # cache of the binaries.
+      - name: Generate front-end SBOM of the UI image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: ui-sbom
+          outputs: type=local,dest=${{ runner.temp }}/ui-sbom
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+
+      # Merges the SBOMs of the UI image, with the Node version of the
+      # image's site stage.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+
       - name: Install cargo-cyclonedx
         run: |
           archive=cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz
@@ -155,7 +176,12 @@ jobs:
 
           # The image holds the binaries of all four targets.
           sbom all dist/image.cdx.json
-          sbom all dist/image-ui.cdx.json recupero-ui
+          # The UI image: the recupero-ui crate and the front end of its site.
+          sbom all "$RUNNER_TEMP/ui-crate.cdx.json" recupero-ui
+          node ui/scripts/sbom.mjs merge "$RUNNER_TEMP/ui-crate.cdx.json" \
+            "$RUNNER_TEMP/ui-sbom/site.cdx.json" > dist/image-ui.cdx.json
+          jq -e '.components[] | select(.name == "markdown-pages")' dist/image-ui.cdx.json > /dev/null \
+            || { echo "::error::markdown-pages.js missing from the UI image SBOM."; exit 1; }
 
           (cd "$assets" && sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS)
           cat "$assets/SHA256SUMS"

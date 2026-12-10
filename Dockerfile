@@ -17,6 +17,16 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY ui/ ./
 RUN scripts/assemble.sh /out/site
 
+# The front-end part of the UI image's SBOM, from the same install as the
+# site; the release and edge workflows merge it with the SBOM of the
+# recupero-ui crate. `docker build --target ui-sbom --output <directory> .`
+# writes it as site.cdx.json.
+FROM site AS site-sbom
+RUN node scripts/sbom.mjs site /out/site > /out/site.cdx.json
+
+FROM scratch AS ui-sbom
+COPY --from=site-sbom /out/site.cdx.json /
+
 # The build stage runs on the build machine and cross-compiles for the target
 # platform, so no emulation is needed and every platform can be built from
 # the same Rust image.
