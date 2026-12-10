@@ -17,7 +17,11 @@
 #
 # Ports (see the README): the worker's health check (8080) and internal API
 # (8081) are not published; the UI (8082) only on the host's loopback. Put a
-# reverse proxy with HTTPS in front of it to reach it from elsewhere.
+# reverse proxy with HTTPS in front of it to reach it from elsewhere. The
+# proxy must pass the original Host header on (nginx:
+# `proxy_set_header Host $host;`; Caddy and Traefik do by default): the UI
+# accepts a change only if the browser's Origin matches the Host, and
+# answers 403 otherwise.
 
 services:
   worker:
@@ -32,8 +36,9 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      # The internal API for the UI, on the compose network only. It has
-      # no login of its own: never publish this port.
+      # The internal API for the UI, on the `worker-api` network only. It
+      # has no login of its own: never publish this port, and attach no
+      # other service to that network.
       RECUPERO_API_ADDR: 0.0.0.0:8081
     volumes:
       # The configuration: written by the UI (or you), only read by the
@@ -47,6 +52,10 @@ services:
       # directory rather than Compose secrets: a new secret needs no change
       # here, and a missing one does not keep the stack from starting.
       - ./secrets:/run/secrets:ro
+    networks:
+      # Outbound, to the CalDAV servers. No other service joins it.
+      - worker-out
+      - worker-api
 
   ui:
     # To build from source instead, replace `image` with
@@ -74,6 +83,18 @@ services:
       - ./config:/config
       # The generated login; only the UI reads it.
       - ui-state:/state
+    networks:
+      # The worker's internal API; the UI needs no other outbound access.
+      - worker-api
+      # For the published port.
+      - ui
+
+networks:
+  worker-out:
+  # Only the worker and the UI; no route out of it.
+  worker-api:
+    internal: true
+  ui:
 
 volumes:
   data:

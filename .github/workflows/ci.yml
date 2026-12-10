@@ -51,6 +51,19 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+      # The scripts of the configuration UI, with the Node version of the
+      # image's site stage.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Test UI scripts
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run --if-present test
+
       - name: Build container images
         run: |
           docker build --tag recupero:ci .

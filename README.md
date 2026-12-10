@@ -225,6 +225,12 @@ next to the worker, in a container of its own; Recupero works without it.
   in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
   of `instance.json`. Texts of the scripts are in
   `ui/site/assets/i18n/en.json`, ready for translations.
+- **Behind a reverse proxy:** the proxy must pass the browser's `Host`
+  header on unchanged (nginx: `proxy_set_header Host $host;`; Caddy and
+  Traefik do so by default). The UI accepts a change only if the
+  `Origin` of the request names the same host and port as `Host`, and
+  refuses everything else with 403. Set `RECUPERO_UI_SECURE_COOKIE` when
+  the proxy serves HTTPS.
 - **Task titles** reach the UI only from the worker's memory, through its
   internal API; neither writes them to disk or to the log.
 
@@ -235,8 +241,8 @@ status, the current plan with titles, the connection test, the preview and
 its temporary calendar. The documents are described in
 `crates/recupero-config/src/api.rs`. **It has no login**: it listens on
 `127.0.0.1:8081` by default (`RECUPERO_API_ADDR`, `off` to turn it off);
-in Compose it listens on the internal network for the UI and is never
-published.
+in Compose it listens on a network of its own (`internal`, no route out)
+that only the UI joins, and is never published.
 
 ### Ports
 
