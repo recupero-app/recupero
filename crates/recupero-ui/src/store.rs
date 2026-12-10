@@ -91,6 +91,30 @@ fn created(name: &str) -> String {
     )
 }
 
+/// What the UI shows of the file's bytes (`None`: there is no file).
+fn describe(bytes: Option<&[u8]>) -> Current {
+    let Some(bytes) = bytes else {
+        return Current {
+            exists: false,
+            hash: None,
+            text: None,
+            instance: None,
+            error: None,
+        };
+    };
+    let error = parse(bytes).err().map(|e| Problem {
+        message: e.message,
+        path: e.path,
+    });
+    Current {
+        exists: true,
+        hash: Some(content_hash(bytes)),
+        instance: serde_json::from_slice(bytes).ok(),
+        text: Some(String::from_utf8_lossy(bytes).into_owned()),
+        error,
+    }
+}
+
 impl Store {
     pub fn new(dir: &Path) -> Self {
         Self {
@@ -103,31 +127,17 @@ impl Store {
         self.dir.join(INSTANCE_FILE_NAME)
     }
 
+    /// The file's bytes as they are on disk; `None` if there is none.
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.path()) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn current(&self) -> io::Result<Current> {
-        let bytes = match fs::read(self.path()) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Current {
-                    exists: false,
-                    hash: None,
-                    text: None,
-                    instance: None,
-                    error: None,
-                });
-            }
-            Err(e) => return Err(e),
-        };
-        let error = parse(&bytes).err().map(|e| Problem {
-            message: e.message,
-            path: e.path,
-        });
-        Ok(Current {
-            exists: true,
-            hash: Some(content_hash(&bytes)),
-            instance: serde_json::from_slice(&bytes).ok(),
-            text: Some(String::from_utf8_lossy(&bytes).into_owned()),
-            error,
-        })
+        Ok(describe(self.read()?.as_deref()))
     }
 
     /// Saves `bytes` as `instance.json`, if they are a valid configuration
@@ -149,12 +159,14 @@ impl Store {
             .saving
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = self.current().map_err(|e| SaveError::Io(e.to_string()))?;
-        if !force && current.hash.as_deref() != base_hash {
-            return Err(SaveError::Changed(Box::new(current)));
+        let old = self.read().map_err(|e| SaveError::Io(e.to_string()))?;
+        if !force && old.as_deref().map(content_hash).as_deref() != base_hash {
+            return Err(SaveError::Changed(Box::new(describe(old.as_deref()))));
         }
-        if let Some(text) = &current.text {
-            self.backup(text.as_bytes())
+        // The backup keeps the bytes exactly as they were, even if they are
+        // not UTF-8, so that a restore brings back the very same file.
+        if let Some(old) = &old {
+            self.backup(old)
                 .map_err(|e| SaveError::Io(format!("cannot write the backup: {e}")))?;
         }
         write_atomic(&self.path(), bytes).map_err(|e| SaveError::Io(e.to_string()))?;
@@ -306,5 +318,19 @@ mod tests {
         assert!(!store.delete_backup(&backups[0].name).unwrap());
         assert!(!store.delete_backup(INSTANCE_FILE_NAME).unwrap());
         assert!(dir.path().join(INSTANCE_FILE_NAME).is_file());
+    }
+
+    #[test]
+    fn a_backup_keeps_the_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        // Not UTF-8: a backup made from the shown text would lose these.
+        let odd = b"{\"schema_version\": 3, \"timezone\": \"UTC\"} \xff\xfe\n";
+        fs::write(dir.path().join(INSTANCE_FILE_NAME), odd).unwrap();
+        let base = store.current().unwrap().hash.unwrap();
+        assert_eq!(base, content_hash(odd));
+        store.save(ONE.as_bytes(), Some(&base), false).unwrap();
+        let backups = store.backups().unwrap();
+        assert_eq!(fs::read(dir.path().join(&backups[0].name)).unwrap(), odd);
     }
 }

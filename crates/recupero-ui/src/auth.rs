@@ -170,6 +170,19 @@ fn read_secret(path: &Path) -> io::Result<String> {
     Ok(text.to_owned())
 }
 
+/// Lets only the owner read `path`: it holds the TOTP secret.
+#[cfg(unix)]
+fn owner_only(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn owner_only(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 impl Login {
     /// Takes the token and the TOTP secret from their files, if given, and
     /// otherwise from the state directory; makes what is missing, keeps it
@@ -236,6 +249,7 @@ impl Login {
             let mut json = serde_json::to_vec_pretty(&stored).expect("serialises");
             json.push(b'\n');
             recupero_config::write_atomic(&state_path, &json)
+                .and_then(|()| owner_only(&state_path))
                 .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
             eprintln!("A login for the configuration UI was generated. It is shown only now:");
             for line in &generated {
@@ -260,11 +274,11 @@ impl Login {
     /// the step before, at or after `now_step`.
     fn check(&self, token: &str, code: &str, now_step: u64) -> Option<u64> {
         let token_ok = same(&sha256(token), &self.token_hash);
-        let code: u32 = code
-            .trim()
-            .parse()
-            .ok()
-            .filter(|_| code.trim().len() == 6)?;
+        let code = code.trim();
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let code: u32 = code.parse().ok()?;
         let step =
             (now_step.saturating_sub(1)..=now_step + 1).find(|s| totp(&self.totp, *s) == code);
         step.filter(|_| token_ok)
@@ -464,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn a_code_is_exactly_six_digits() {
+        let secret = b"12345678901234567890";
+        let login = Login::new("tok", secret);
+        // Six characters that parse as the right number, but not six digits.
+        let step = (0..1000).find(|s| totp(secret, *s) < 100_000).unwrap();
+        let code = totp(secret, step);
+        assert_eq!(login.check("tok", &format!("{code:06}"), step), Some(step));
+        assert_eq!(login.check("tok", &format!("+{code:05}"), step), None);
+        assert_eq!(
+            login.check("tok", &format!(" {code:06} "), step),
+            Some(step)
+        );
+    }
+
+    #[test]
     fn too_many_failures_lock_the_login() {
         let secret = b"12345678901234567890";
         let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
@@ -480,6 +509,15 @@ mod tests {
         let first = Login::setup(None, None, dir.path()).unwrap();
         let stored = fs::read_to_string(dir.path().join(STATE_FILE)).unwrap();
         assert!(stored.contains("token_sha256") && stored.contains("totp_secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join(STATE_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only the owner reads the secret");
+        }
         let again = Login::setup(None, None, dir.path()).unwrap();
         assert_eq!(first.token_hash, again.token_hash);
         assert_eq!(first.totp, again.totp);

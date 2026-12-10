@@ -309,3 +309,57 @@ fn saving_handles_invalid_input_conflicts_and_backups() {
         204
     );
 }
+
+#[test]
+fn every_change_needs_csrf_and_bodies_are_limited() {
+    let ui = start(true);
+    let (cookie, csrf) = ui.login();
+    let c = [("Cookie", cookie.as_str())];
+    let name = "instance.json.20261210T101500Z.backup";
+    fs::write(
+        ui.config.join(name),
+        "{\"schema_version\": 3, \"timezone\": \"UTC\"}",
+    )
+    .unwrap();
+
+    // Without the CSRF token nothing changes, whatever the route.
+    for (method, path, body) in [
+        ("DELETE", format!("/api/backups/{name}"), None),
+        (
+            "POST",
+            format!("/api/backups/{name}/restore"),
+            Some(json!({})),
+        ),
+        (
+            "POST",
+            "/api/validate".to_owned(),
+            Some(json!({"instance": {}})),
+        ),
+        ("POST", "/api/caldav-test".to_owned(), Some(json!({}))),
+        ("POST", "/api/preview".to_owned(), Some(json!({}))),
+        ("DELETE", "/api/preview/abc".to_owned(), None),
+    ] {
+        assert_eq!(ui.send(method, &path, &c, body).0, 403, "{method} {path}");
+    }
+    assert!(ui.config.join(name).is_file());
+    assert!(!ui.config.join("instance.json").exists());
+
+    // A body above the limit is refused before it is looked at.
+    let big = json!({"text": "x".repeat(2 * 1024 * 1024)});
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+    ];
+    assert_eq!(ui.send("PUT", "/api/config", &headers, Some(big)).0, 413);
+    assert_eq!(
+        ui.send(
+            "POST",
+            "/api/login",
+            &[],
+            Some(json!({"token": "x".repeat(2 * 1024 * 1024), "code": "000000"}))
+        )
+        .0,
+        413
+    );
+}
