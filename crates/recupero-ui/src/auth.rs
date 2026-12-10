@@ -625,8 +625,8 @@ mod tests {
         let token = dir.path().join("token");
         fs::write(&token, "tok\n").unwrap();
         let totp_file = dir.path().join("totp");
-        fs::write(&totp_file, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\n").unwrap();
-        let secret = b"12345678901234567890";
+        let secret = &random(20);
+        fs::write(&totp_file, base32(secret)).unwrap();
         let start = || {
             Auth::new(
                 Mode::Totp(Login::setup(Some(&token), Some(&totp_file), dir.path()).unwrap()),
@@ -689,7 +689,7 @@ mod tests {
     #[test]
     fn a_step_that_cannot_be_saved_refuses_the_login() {
         let dir = tempfile::tempdir().unwrap();
-        let secret = b"12345678901234567890";
+        let secret = &random(20);
         let mut login = Login::new("tok", secret);
         // A directory in place of the file: the rename onto it fails.
         let step_path = dir.path().join(STEP_FILE);
