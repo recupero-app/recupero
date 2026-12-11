@@ -36,7 +36,7 @@
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
 		}
 		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
-		if (view) out.push(el('h2', { text: t('this_week') }), ...weekGrid(view, { days: 7 }));
+		if (view) out.push(el('h2', { text: t('this_week') }), ...weekGrid(view, { days: 7, instance: file.instance || RC.config.instance }));
 
 		const titles = {};
 		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
@@ -177,11 +177,52 @@
 
 	const HOUR_PX = 48;
 	const MIN_HOURS = 8;
+	const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+	/* The planning windows of the instance's contexts on the given days
+	   (YYYY-MM-DD) as [start, end] minutes of the day. Without contexts the
+	   worker plans Monday to Friday, 09:00 to 17:00. */
+	function contextWindows(instance, keys) {
+		const contexts = (instance && instance.planning && instance.planning.contexts) || [];
+		const minutes = (clock) => {
+			const [h, m] = String(clock).split(':').map(Number);
+			return h * 60 + m;
+		};
+		return keys.flatMap((key) => {
+			const day = (new Date(key + 'T12:00:00Z').getUTCDay() + 6) % 7;
+			if (!contexts.length) return day < 5 ? [[9 * 60, 17 * 60]] : [];
+			return contexts.flatMap((c) => {
+				const hours = c.hours && c.hours[DAY_NAMES[day]];
+				return ((hours && hours.windows) || []).map((w) => [minutes(w.start), minutes(w.end)]);
+			});
+		}).filter(([start, end]) => start < end);
+	}
+
+	/* The whole hours [from, to) that hold all spans, at least MIN_HOURS. */
+	function hourRange(spans) {
+		let first = 24 * 60;
+		let last = 0;
+		spans.forEach(([start, end]) => {
+			first = Math.min(first, start);
+			last = Math.max(last, end);
+		});
+		if (first >= last) [first, last] = [8 * 60, 18 * 60];
+		let from = Math.floor(first / 60);
+		let to = Math.ceil(last / 60);
+		while (to - from < MIN_HOURS) {
+			if (to < 24) to++;
+			if (to - from < MIN_HOURS && from > 0) from--;
+		}
+		return [from, to];
+	}
+	views.contextWindows = contextWindows;
+	views.hourRange = hourRange;
 
 	/* The planned blocks and busy times as calendar columns, plus a legend.
 	   With `days`, that many days from today, empty ones included (status);
-	   without, the days that have entries, at most 14 (preview). Only the
-	   hours with entries are drawn, at least eight. */
+	   without, the days that have entries, at most 14 (preview). The hours
+	   drawn hold the entries and the windows of `instance`'s contexts on
+	   those days, at least eight. */
 	function weekGrid(view, options) {
 		const tz = view.timezone;
 		const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
@@ -215,20 +256,9 @@
 			return [start, end];
 		};
 
-		let first = 24 * 60;
-		let last = 0;
-		keys.forEach((key) => (days[key] || []).forEach((e) => {
-			const [start, end] = span(e, key);
-			first = Math.min(first, start);
-			last = Math.max(last, end);
-		}));
-		if (first >= last) [first, last] = [8 * 60, 18 * 60];
-		let from = Math.floor(first / 60);
-		let to = Math.ceil(last / 60);
-		while (to - from < MIN_HOURS) {
-			if (to < 24) to++;
-			if (to - from < MIN_HOURS && from > 0) from--;
-		}
+		const spans = keys.flatMap((key) => (days[key] || []).map((e) => span(e, key)))
+			.concat(contextWindows(options && options.instance, keys));
+		const [from, to] = hourRange(spans);
 		const height = (to - from) * HOUR_PX + 'px';
 		const top = (minutes) => (minutes / 60 - from) * HOUR_PX;
 
@@ -300,7 +330,7 @@
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
-			out.push(...weekGrid(data));
+			out.push(...weekGrid(data, { instance: instance }));
 			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
 				el('td', { text: task.title }),
 				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
