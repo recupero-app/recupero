@@ -53,7 +53,7 @@ enum Message {
 pub fn run(options: &Options) -> Result<(), String> {
     eprintln!(
         "recupero worker {} starting (config: {}, data: {}, status: {})",
-        env!("CARGO_PKG_VERSION"),
+        recupero_config::VERSION,
         options.config_dir.display(),
         options.data_dir.display(),
         options.status_dir.display(),
@@ -358,7 +358,7 @@ impl Loader {
             schema_version: STATUS_SCHEMA_VERSION,
             updated_at: now(),
             worker: WorkerInfo {
-                version: env!("CARGO_PKG_VERSION").to_owned(),
+                version: recupero_config::VERSION.to_owned(),
                 started_at: self.started_at.clone(),
             },
             config: ConfigStatus {
@@ -486,6 +486,8 @@ mod tests {
         assert_eq!(status.config.state, ConfigState::Missing);
         assert_eq!(status.config.active_hash, None);
         assert!(status.config.last_error.is_some());
+        // The version of the build, for the UI below its menu.
+        assert_eq!(status.worker.version, recupero_config::VERSION);
     }
 
     #[test]

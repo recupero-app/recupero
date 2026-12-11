@@ -117,6 +117,46 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
+// The versions of the UI and the worker: inside the sidebar, below the last
+// menu item, left of the content on wide screens and above it on narrow
+// ones. The UI of these tests runs without a worker, so the worker's
+// version is unknown.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: versions below the menu`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+
+		for (const width of [2000, 1280, 800, 600, 375]) {
+			await page.setViewportSize({ width, height: 900 });
+			await page.goto(url);
+			const version = page.locator('#sidebar #rc-version');
+			await version.waitFor();
+			const m = await page.evaluate(() => {
+				const box = (el) => el.getBoundingClientRect().toJSON();
+				const items = document.querySelectorAll('nav.mdp-menu-main > ul > li');
+				return {
+					sidebar: box(document.getElementById('sidebar')),
+					content: box(document.querySelector('.rc-content')),
+					last: box(items[items.length - 1]),
+					version: box(document.getElementById('rc-version')),
+					text: document.getElementById('rc-version').innerText,
+					scrollWidth: document.documentElement.scrollWidth,
+					innerWidth: window.innerWidth,
+				};
+			});
+			const at = `${width}px`;
+			assert.match(m.text, /UI: \S/, `${at}: UI version`);
+			assert.match(m.text, /Worker: unknown/, `${at}: worker unknown`);
+			assert.ok(m.version.top >= m.last.bottom - 1, `${at}: below the menu`);
+			assert.ok(m.version.left >= m.sidebar.left - 1 && m.version.right <= m.sidebar.right + 1, `${at}: inside the sidebar`);
+			if (width > 768) assert.ok(m.version.right <= m.content.left + 1, `${at}: left of the content`);
+			else assert.ok(m.version.bottom <= m.content.top + 1, `${at}: above the content`);
+			assert.ok(m.scrollWidth <= m.innerWidth, `${at}: no horizontal scrolling`);
+		}
+	});
+}
+
 // Contexts: the working hours are a table with a head; a second time window
 // of a day gets a row of its own, so all from and to pickers line up; on a
 // narrow screen nothing is wider than the window.

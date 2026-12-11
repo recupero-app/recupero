@@ -22,6 +22,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use recupero_config::VERSION;
 use recupero_config::api::CaldavTest;
 
 use crate::auth::{self, Auth, LoginError, Mode};
@@ -64,6 +65,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/status", get(worker_status))
         .route("/api/plan", get(worker_plan))
         .route("/api/categories", get(worker_categories))
+        .route("/api/version", get(versions))
         .route(
             "/api/caldav-test",
             post(caldav_test).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
@@ -516,4 +518,19 @@ async fn discard_preview(State(app): State<Arc<App>>, Path(id): Path<String>) ->
         return fail(StatusCode::NOT_FOUND, "no such preview calendar");
     }
     forward(app, "DELETE", format!("/preview/{id}"), None).await
+}
+
+/// The versions of the UI and of the worker, the worker's asked for live with
+/// the time it last confirmed its status; both null when it
+/// cannot be reached or gives no version that can be shown.
+async fn versions(State(app): State<Arc<App>>) -> Response {
+    let worker = tokio::task::spawn_blocking(move || app.worker.version())
+        .await
+        .ok()
+        .flatten();
+    ok_json(&json!({
+        "ui": VERSION,
+        "worker": worker.as_ref().map(|w| &w.version),
+        "worker_reported_at": worker.as_ref().map(|w| &w.reported_at),
+    }))
 }

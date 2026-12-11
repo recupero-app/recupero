@@ -13,6 +13,7 @@ mod planning;
 mod schema;
 mod secret;
 mod status;
+mod version;
 
 pub use diff::{Changes, ConfigDiff, diff};
 pub use error::ConfigError;
@@ -33,3 +34,4 @@ pub use status::{
     NextBlock, PlanStatus, STATUS_FILE_NAME, STATUS_SCHEMA_VERSION, Status, SyncStatus,
     TaskSourceStatus, WorkerInfo, WriteStatus,
 };
+pub use version::{MAX_VERSION_LEN, VERSION, shown_version};
