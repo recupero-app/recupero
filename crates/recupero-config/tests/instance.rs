@@ -624,3 +624,40 @@ fn travel_errors_point_at_the_value() {
         assert_eq!(error.path.as_deref(), Some(path), "{error}");
     }
 }
+
+#[test]
+fn the_target_collection_is_found_under_any_id_and_account() {
+    // Arrange
+    let instance = parse(
+        br#"{
+        "schema_version": 1, "timezone": "UTC",
+        "accounts": [
+            {"id": "home", "type": "caldav", "url": "https://dav.example.org/dav.php/",
+             "username": "alex", "password": {"secret_file": "pw"}},
+            {"id": "again", "type": "caldav", "url": "https://Dav.Example.org",
+             "username": "alex", "password": {"secret_file": "pw"}},
+            {"id": "elsewhere", "type": "caldav", "url": "https://dav.example.net/",
+             "username": "alex", "password": {"secret_file": "pw"}}
+        ],
+        "calendars": [
+            {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
+            {"id": "same-account", "account": "home", "collection": "/c/main", "role": "busy"},
+            {"id": "same-server", "account": "again", "collection": "/c/main/", "role": "busy"},
+            {"id": "other-server", "account": "elsewhere", "collection": "/c/main/", "role": "busy"},
+            {"id": "other-path", "account": "home", "collection": "/c/main/sub/", "role": "busy"}
+        ]
+    }"#,
+    )
+    .unwrap();
+
+    // Act
+    let found: Vec<&str> = instance
+        .calendars
+        .iter()
+        .filter(|c| instance.is_target_collection(c))
+        .map(|c| c.id.as_str())
+        .collect();
+
+    // Assert
+    assert_eq!(found, ["main", "same-account", "same-server"]);
+}
