@@ -370,7 +370,7 @@ fn planning_settings_errors_point_at_the_value() {
 
 #[test]
 fn planning_hours_and_rules_errors_point_at_the_value() {
-    let cases: [(&str, Change); 21] = [
+    let cases: [(&str, Change); 22] = [
         ("/planning/contexts/0/hours/mon/windows/0/start", |v| {
             v["planning"]["contexts"][0]["hours"]["mon"]["windows"][0]["start"] = json!("8:00");
         }),
@@ -427,6 +427,10 @@ fn planning_hours_and_rules_errors_point_at_the_value() {
         }),
         ("/planning/categories/1/name", |v| {
             v["planning"]["categories"][1]["name"] = json!("call ");
+        }),
+        ("/planning/categories/1/name", |v| {
+            v["planning"]["categories"][0]["name"] = json!("Geschäft");
+            v["planning"]["categories"][1]["name"] = json!("GESCHÄFT");
         }),
         ("/planning/categories/0/duration_minutes", |v| {
             v["planning"]["categories"][0]["duration_minutes"] = json!(0);
