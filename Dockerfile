@@ -50,6 +50,11 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY schema/ schema/
 COPY deploy/instance.example.json deploy/
+# The version both binaries report, from the workflow that builds the image:
+# `0.1.0` for a release, `edge (<short commit>)` for an edge build. Unset,
+# they report the crate's version with `-dev`. It comes from the build's
+# inputs only, never from the time of the build.
+ARG RECUPERO_VERSION
 # Foreign targets link with the LLVM linker shipped with Rust against Rust's
 # bundled musl. Their few C parts (ring) are built with clang, which needs
 # no libc of the target. Parallel platform builds get a registry cache each,
