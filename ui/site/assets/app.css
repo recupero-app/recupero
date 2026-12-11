@@ -178,6 +178,17 @@ th { font-size: 0.82rem; font-weight: 500; color: var(--muted); background: var(
 #sidebar nav a { display: block; padding: 0.4rem 0.75rem; border-radius: var(--radius); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 #sidebar nav a:hover { background: color-mix(in srgb, var(--border) 70%, transparent); }
 #sidebar nav a[aria-current] { background: var(--surface); font-weight: 650; box-shadow: inset 3px 0 0 var(--primary), 0 1px 2px rgb(0 0 0 / 6%); }
+/* The versions of the UI and the worker: small, at the bottom of the
+   sidebar, and in view while the page scrolls if the window is tall enough
+   for the menu and them. */
+#sidebar { display: flex; flex-direction: column; }
+.rc-version { margin: auto 0 0; padding: 1rem 0.75rem 0; display: flex; flex-direction: column; gap: 0.1rem;
+	font-size: 0.75rem; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }
+.rc-version time { font-family: inherit; }
+.rc-version-differ { color: var(--warn-text); }
+@media (min-width: 48.01rem) and (min-height: 40rem) {
+	.rc-version { position: sticky; bottom: 0; padding-bottom: 0.25rem; background: var(--sunken); }
+}
 .rc-content { padding: 1.5rem 2rem 3rem; max-width: 70rem; min-width: 0; }
 .rc-content > footer { margin-top: 3rem; color: var(--muted); }
 @media (max-width: 48rem) {
@@ -187,6 +198,8 @@ th { font-size: 0.82rem; font-weight: 500; color: var(--muted); background: var(
 	/* Above the content, the menu wraps into rows instead of a long list. */
 	#sidebar nav ul { display: flex; flex-wrap: wrap; gap: 0.1rem 0.25rem; }
 	#sidebar nav a { padding: 0.3rem 0.6rem; }
+	/* Below the menu, on one line. */
+	.rc-version { margin-top: 0; padding: 0.5rem 0.6rem 0; flex-flow: row wrap; gap: 0.1rem 1rem; }
 	.rc-content { padding: 1rem; }
 }
 

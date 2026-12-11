@@ -381,6 +381,17 @@ cargo test --workspace --locked
 docker build --tag recupero .
 ```
 
+Both binaries carry the version of their build: `RECUPERO_VERSION` at
+compile time, which the image workflows pass as a build argument (`0.1.0` for
+a release, `edge (<short commit>)` for an edge build). Without it, a build
+reports the crate's version with `-dev`. The worker writes it to
+`worker.version` in `status.json`; the UI shows its own and the worker's
+below its menu, after login.
+
+```sh
+docker build --build-arg RECUPERO_VERSION=0.1.0 --tag recupero .
+```
+
 The schema files are generated from the types in `crates/recupero-config`. A
 test fails if they differ. After a deliberate change, regenerate them:
 
