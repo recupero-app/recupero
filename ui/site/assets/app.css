@@ -214,6 +214,19 @@ form[data-mdp-form] button { margin-right: 0.5rem; }
 .rc-field-error { color: var(--danger); display: block; margin-top: 0.3rem; font-weight: 500; }
 .rc-editing { font-weight: 600; }
 
+/* Help: a "?" circle next to the page heading opens a few hints. */
+.rc-title { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.6rem; }
+.rc-title h1 { margin: 0; }
+button.rc-help-toggle { flex: none; width: 1.75rem; height: 1.75rem; min-height: 0; margin: 0; padding: 0; border-radius: 50%;
+	background: var(--surface); color: var(--primary); border: 1.5px solid currentColor; font-size: 0.95rem; font-weight: 700; line-height: 1; }
+button.rc-help-toggle:hover { background: var(--sunken); color: var(--primary-hover); border-color: currentColor; }
+button.rc-help-toggle[aria-expanded=true] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.rc-help { max-width: 48rem; margin: 0 0 1.25rem; padding: 0.7rem 1rem 0.1rem; border: 1px solid var(--border); border-left: 4px solid var(--info); border-radius: var(--radius); background: var(--surface); font-size: 0.93rem; }
+.rc-help[hidden] { display: none; }
+.rc-help ul { margin-bottom: 0.6rem; }
+.rc-help li { margin: 0.3rem 0; }
+.rc-help-docs { margin-bottom: 0.6rem; }
+
 .rc-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1.25rem; }
 .rc-dl dt { color: var(--muted); }
 .rc-dl dd { margin: 0; }

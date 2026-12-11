@@ -979,7 +979,8 @@
 			}
 		});
 		if (!RC.config.file.exists && RC.page === 'accounts') {
-			main.querySelector('h1').after(RC.el('p', { class: 'rc-msg rc-info', text: t('no_config') }));
+			// Below the page's hints, if help.js has put them up already.
+			(main.querySelector('#rc-help') || main.querySelector('h1')).after(RC.el('p', { class: 'rc-msg rc-info', text: t('no_config') }));
 		}
 		if (spec.some((section) => section.fields.some((f) => f.categories))) {
 			// Asked for after the forms are bound, so a slow or absent worker
