@@ -603,6 +603,7 @@ fn preview_calendar(
             travel: block.travel.as_deref(),
             summary: &block.title,
             description: None,
+            color: None,
             start,
             end,
             sequence: 0,

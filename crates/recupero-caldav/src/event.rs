@@ -47,6 +47,8 @@ pub struct Event {
     pub location: Option<String>,
     /// `GEO` (`lat;lon`), trimmed, as written.
     pub geo: Option<String>,
+    /// `COLOR` (RFC 7986), trimmed, as written.
+    pub color: Option<String>,
     /// Whether the event has an `RRULE` or `RDATE`, which means the server
     /// did not expand it and only the first occurrence is described.
     pub recurring: bool,

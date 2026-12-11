@@ -9,12 +9,13 @@ use ureq::Agent;
 use ureq::http::{Method, Request};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::color::css_color;
 use crate::event::Event;
 use crate::ical::{ParseError, parse_task};
 use crate::recur::parse_events_in;
 use crate::task::{DateValue, Task};
 use crate::xml::{
-    CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_ETAG, PROPFIND_HOME_SET,
+    APPLE_ICAL, CALDAV, CALSERVER, DAV, PROPFIND_COLLECTION, PROPFIND_ETAG, PROPFIND_HOME_SET,
     PROPFIND_PRINCIPAL, REPORT_VTODO_ETAGS, REPORT_VTODOS, Response, calendar_multiget,
     parse_multistatus_with_token, report_vevent_etags, report_vevents, sync_collection,
 };
@@ -201,6 +202,9 @@ pub struct Collection {
     /// `DAV:sync-token`, for [`Client::delta`]; `None` if the server has
     /// no `sync-collection`.
     pub sync_token: Option<String>,
+    /// `calendar-color` (in Apple's iCal namespace, which most servers and
+    /// apps use) as a CSS3 color name, see [`css_color`](crate::css_color).
+    pub color: Option<String>,
 }
 
 /// One calendar object (`.ics` resource) as the server sent it.
@@ -603,6 +607,9 @@ impl<'a> Client<'a> {
                 .or_else(|| response.text(CALSERVER, "getctag"))
                 .map(str::to_owned),
             sync_token: response.text(DAV, "sync-token").map(str::to_owned),
+            color: response
+                .text(APPLE_ICAL, "calendar-color")
+                .and_then(css_color),
         })
     }
 
@@ -1298,6 +1305,32 @@ mod tests {
         assert!(
             seen.iter()
                 .all(|s| s.authorization.as_deref() == Some(basic("u", &secret).as_str()))
+        );
+    }
+
+    #[test]
+    fn reads_the_color_of_calendars() {
+        let secret = password();
+        let expected = basic("u", &secret);
+        let server = TestServer::start(move |seen| caldav_answer(seen, &expected));
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", &secret).unwrap();
+        let calendars = client.calendars().unwrap();
+        let colors: Vec<_> = calendars
+            .iter()
+            .map(|c| (c.href.as_str(), c.color.as_deref()))
+            .collect();
+        assert_eq!(
+            colors,
+            [
+                ("/calendars/u/tasks/", Some("steelblue")),
+                ("/calendars/u/work/", None)
+            ]
+        );
+        assert!(
+            server.seen()[2]
+                .body
+                .contains(r#"xmlns:ic="http://apple.com/ns/ical/""#)
         );
     }
 
