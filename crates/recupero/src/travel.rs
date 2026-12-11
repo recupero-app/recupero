@@ -67,7 +67,7 @@ pub fn event_trips(
         );
         content
             .entry(key.clone())
-            .or_insert_with(|| trip_content(trip.leg, event.summary.as_deref(), route));
+            .or_insert_with(|| trip_content(trip.leg, event.summary.as_deref(), route, None));
         wanted.push(Wanted {
             key,
             start: trip.start,
@@ -152,7 +152,7 @@ pub fn errand_trips(
             };
             content
                 .entry(key.clone())
-                .or_insert_with(|| trip_content(leg, title, route));
+                .or_insert_with(|| trip_content(leg, title, route, unit.color.as_deref()));
             wanted.push(Wanted {
                 key,
                 start,
@@ -173,15 +173,18 @@ pub fn errand_keys(units: &[Unit]) -> impl Iterator<Item = UnitKey> + '_ {
         .flat_map(|u| [u.key.trip(Leg::To), u.key.trip(Leg::Back)])
 }
 
-/// Title and description of a trip (see [`crate::text`]).
+/// Title and description of a trip (see [`crate::text`]), and its color:
+/// that of the errand it goes to or comes from.
 fn trip_content(
     leg: Leg,
     title: Option<&str>,
     (from, to): (Option<&str>, Option<&str>),
+    color: Option<&str>,
 ) -> Content {
     Content {
         title: trip_title(leg, title),
         description: trip_description(from, to),
+        color: color.map(str::to_owned),
     }
 }
 
@@ -265,6 +268,7 @@ mod tests {
             transparent: false,
             status: EventStatus::Confirmed,
             categories: Vec::new(),
+            color: None,
             recupero_task: None,
             recupero_hash: None,
             recupero_item: None,
@@ -363,24 +367,9 @@ mod tests {
     fn errands_get_trips_around_their_blocks_and_overlaps_are_reported() {
         let instance = parse(CONFIG.as_bytes()).unwrap();
         let tz = TimeZone::get("Europe/Berlin").unwrap();
-        let mut todo = recupero_caldav::Task {
-            uid: "post".into(),
-            href: "/t/post.ics".into(),
-            etag: None,
-            summary: Some("Post office".into()),
-            description: None,
-            location: Some("Station Road 2".into()),
-            geo: None,
-            parent: None,
-            due: None,
-            start: None,
-            priority: None,
-            status: recupero_caldav::TaskStatus::NeedsAction,
-            completed: None,
-            percent_complete: None,
-            estimate: None,
-            categories: Vec::new(),
-        };
+        let mut todo = todo("post", Some("Station Road 2"), None, 0);
+        todo.summary = Some("Post office".into());
+        todo.list_color = Some("olive".into());
         let units = crate::units::units(
             &instance,
             &tz,
@@ -430,6 +419,10 @@ mod tests {
             content[&unit.key.trip(Leg::To)].description.as_deref(),
             Some("To: Station Road 2")
         );
+        // Both trips in the errand's color.
+        for leg in [Leg::To, Leg::Back] {
+            assert_eq!(content[&unit.key.trip(leg)].color.as_deref(), Some("olive"));
+        }
         let keys = BTreeMap::from([
             ("post".to_owned(), UnitKey::task("post")),
             ("other".to_owned(), UnitKey::task("other")),
@@ -539,6 +532,8 @@ mod tests {
                 source: recupero_caldav::EstimateSource::EstimatedDuration,
             }),
             categories: Vec::new(),
+            color: None,
+            list_color: None,
         }
     }
 

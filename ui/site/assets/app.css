@@ -214,6 +214,19 @@ form[data-mdp-form] button { margin-right: 0.5rem; }
 .rc-field-error { color: var(--danger); display: block; margin-top: 0.3rem; font-weight: 500; }
 .rc-editing { font-weight: 600; }
 
+/* Help: a "?" circle next to the page heading opens a few hints. */
+.rc-title { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.6rem; }
+.rc-title h1 { margin: 0; }
+button.rc-help-toggle { flex: none; width: 1.75rem; height: 1.75rem; min-height: 0; margin: 0; padding: 0; border-radius: 50%;
+	background: var(--surface); color: var(--primary); border: 1.5px solid currentColor; font-size: 0.95rem; font-weight: 700; line-height: 1; }
+button.rc-help-toggle:hover { background: var(--sunken); color: var(--primary-hover); border-color: currentColor; }
+button.rc-help-toggle[aria-expanded=true] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.rc-help { max-width: 48rem; margin: 0 0 1.25rem; padding: 0.7rem 1rem 0.1rem; border: 1px solid var(--border); border-left: 4px solid var(--info); border-radius: var(--radius); background: var(--surface); font-size: 0.93rem; }
+.rc-help[hidden] { display: none; }
+.rc-help ul { margin-bottom: 0.6rem; }
+.rc-help li { margin: 0.3rem 0; }
+.rc-help-docs { margin-bottom: 0.6rem; }
+
 .rc-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1.25rem; }
 .rc-dl dt { color: var(--muted); }
 .rc-dl dd { margin: 0; }
@@ -226,6 +239,10 @@ form[data-mdp-form] button { margin-right: 0.5rem; }
 .rc-picker { margin: 0.4rem 0 1rem; }
 .rc-picker label { font-size: 0.85rem; }
 .rc-picker .rc-actions button { margin: 0; }
+.rc-category-list { max-height: 12rem; overflow-y: auto; margin: 0.2rem 0 0.3rem; padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.rc-category-list legend { font-size: 0.85rem; font-weight: 400; padding: 0 0.25rem; }
+.rc-category-list label:has(> input) { display: flex; margin: 0.1rem 0; font-size: 0.92rem; }
+.rc-categories small { display: block; }
 .rc-applied .rc-msg button { margin-left: 0.5rem; }
 time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
 
@@ -245,13 +262,14 @@ time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
 
 /* ---------- week view (status and preview) ---------- */
 
-.rc-week-scroll { overflow-x: auto; margin: 0 0 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+/* The box scrolls both ways, so the time column and the day heads stick to its edges. */
+.rc-week-scroll { overflow: auto; max-height: 75vh; margin: 0 0 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .rc-week { display: flex; min-width: max-content; }
-.rc-hours { flex: 0 0 2.75rem; }
+.rc-hours { flex: 0 0 2.75rem; position: sticky; left: 0; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
 .rc-hours-body { position: relative; }
 .rc-hours-body span { position: absolute; right: 0.4rem; margin-top: 2px; font-family: var(--mono); font-size: 0.7rem; color: var(--muted); }
 .rc-day { flex: 1 0 7rem; position: relative; border-left: 1px solid var(--border); }
-.rc-day-head { height: 3.1rem; text-align: center; padding: 0.3rem 0.25rem; font-size: 0.78rem; color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
+.rc-day-head { position: sticky; top: 0; z-index: 1; height: 3.1rem; text-align: center; padding: 0.3rem 0.25rem; font-size: 0.78rem; color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
 .rc-day-head b { display: block; margin: 0.05rem auto 0; font-size: 1.05rem; line-height: 1.6rem; width: 1.7rem; color: var(--text); }
 .rc-today .rc-day-head b { background: var(--primary); color: var(--on-primary); border-radius: 50%; }
 .rc-day-body { position: relative; background: repeating-linear-gradient(to bottom, var(--border) 0 1px, transparent 1px 48px); }

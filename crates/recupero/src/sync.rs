@@ -62,12 +62,13 @@ impl Syncer {
         }
     }
 
-    /// Changes whenever a to-do changes, appears or disappears.
+    /// Changes whenever a to-do changes, appears or disappears, or the
+    /// color of its list changes.
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for (id, source) in &self.sources {
             for task in source.tasks() {
-                (id, &task.href, &task.uid, &task.etag).hash(&mut hasher);
+                (id, &task.href, &task.uid, &task.etag, &task.list_color).hash(&mut hasher);
                 if task.etag.is_none() {
                     format!("{task:?}").hash(&mut hasher);
                 }
@@ -236,6 +237,10 @@ fn log_change(config: &TaskSource, source: &Source, before: &(usize, Option<Stri
 
 /// Reads one task source. Lists whose change token is unchanged are taken
 /// from `known` without fetching their to-dos again.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the lists, each read in full, by delta or not at all"
+)]
 fn read(
     agent: &Agent,
     secrets_dir: &Path,
@@ -279,7 +284,10 @@ fn read(
     for collection in collections {
         if let Some(list) = known.get(&collection.href) {
             if list.token.is_some() && list.token == collection.change_token {
-                lists.insert(collection.href, list.clone());
+                lists.insert(
+                    collection.href,
+                    colored(list.clone(), collection.color.as_ref()),
+                );
                 continue;
             }
             // Only what changed.
@@ -320,7 +328,7 @@ fn read(
             list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
             list.token = collection.change_token;
             list.sync_token = delta.sync_token.or(collection.sync_token);
-            lists.insert(collection.href, list);
+            lists.insert(collection.href, colored(list, collection.color.as_ref()));
             continue;
         }
         let objects = client
@@ -343,9 +351,18 @@ fn read(
             }
         }
         list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
-        lists.insert(collection.href, list);
+        lists.insert(collection.href, colored(list, collection.color.as_ref()));
     }
     Ok(lists)
+}
+
+/// The list with its color in each of its to-dos. Also for a list whose
+/// change token is the same: a new color does not change it.
+fn colored(mut list: List, color: Option<&String>) -> List {
+    for task in &mut list.tasks {
+        task.list_color = color.cloned();
+    }
+    list
 }
 
 #[cfg(test)]

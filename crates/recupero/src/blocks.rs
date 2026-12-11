@@ -281,11 +281,13 @@ fn changed_by_hand(event: &Event) -> bool {
     })
 }
 
-/// What a block's title and description should be.
+/// What a block's title, description and color should be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Content {
     pub title: String,
     pub description: Option<String>,
+    /// A CSS3 color name.
+    pub color: Option<String>,
 }
 
 /// The block as Recupero writes it.
@@ -304,6 +306,7 @@ fn block_event<'a>(
         travel: key.travel.map(leg_name),
         summary: content.map_or(UNTITLED, |c| c.title.as_str()),
         description: content.and_then(|c| c.description.as_deref()),
+        color: content.and_then(|c| c.color.as_deref()),
         start,
         end,
         sequence,
@@ -955,6 +958,7 @@ mod tests {
         Content {
             title: title.into(),
             description: Some("Notes; with\nlines".into()),
+            color: Some("teal".into()),
         }
     }
 
@@ -993,6 +997,7 @@ mod tests {
             transparent: false,
             status: EventStatus::Confirmed,
             categories: vec![],
+            color: c.color,
             recupero_task: Some(b.task.clone()),
             recupero_hash: Some(b.hash.clone()),
             recupero_item: b.item.clone(),
@@ -1045,6 +1050,45 @@ mod tests {
         assert!(!found.any());
         assert!(!l.blocks[0].fixed);
         assert_eq!(l.blocks[0].etag.as_deref(), Some("\"alarm\""));
+        // Nor is a color name in other case.
+        e.color = Some("Teal".into());
+        e.etag = Some("\"case\"".into());
+        let found = reconcile(&mut l, &[&e], &keys(&["a"]), &none(), ts(8, 0));
+        assert!(!found.any());
+        assert!(!l.blocks[0].fixed);
+    }
+
+    #[test]
+    fn a_new_color_of_the_task_rewrites_its_blocks() {
+        let l = ledger(vec![block("a", 1, ts(9, 0), ts(10, 0))]);
+        let (_, existing) = l.existing(ts(8, 0), |k| k.task.clone());
+        let plan = plan_of(vec![planned("a", ts(9, 0), ts(10, 0), Some(0))]);
+        let diff_with = |color: Option<&str>| {
+            let content = BTreeMap::from([(
+                UnitKey::task("a"),
+                Content {
+                    color: color.map(str::to_owned),
+                    ..content("Title")
+                },
+            )]);
+            diff(
+                &l,
+                &existing,
+                &plan,
+                &key_map(&["a"]),
+                &content,
+                &none(),
+                ts(8, 0),
+            )
+        };
+        assert_eq!(diff_with(Some("teal")), []);
+        let update = [Op::Update {
+            index: 0,
+            start: ts(9, 0),
+            end: ts(10, 0),
+        }];
+        assert_eq!(diff_with(Some("navy")), update);
+        assert_eq!(diff_with(None), update);
     }
 
     #[test]
@@ -1070,11 +1114,14 @@ mod tests {
 
     #[test]
     fn a_note_location_or_status_makes_a_block_fixed() {
-        let edits: [fn(&mut Event); 5] = [
+        let edits: [fn(&mut Event); 7] = [
             |e| e.summary = Some("Title, mine".into()),
             |e| e.description = Some("My note".into()),
             |e| e.location = Some("Office".into()),
             |e| e.status = EventStatus::Tentative,
+            // Colored by hand: the color stays, and so does the block.
+            |e| e.color = Some("red".into()),
+            |e| e.color = None,
             // A client that dropped the hash but kept the marker.
             |e| e.recupero_hash = None,
         ];

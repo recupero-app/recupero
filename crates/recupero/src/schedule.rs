@@ -82,6 +82,17 @@ impl Scheduler {
         }
     }
 
+    /// The `CATEGORIES` of the events as last read, one list per event;
+    /// Recupero's blocks are left out.
+    pub fn event_categories(&self) -> Vec<&[String]> {
+        self.calendars
+            .events()
+            .into_iter()
+            .filter(|(_, e)| e.recupero_task.is_none())
+            .map(|(_, e)| e.categories.as_slice())
+            .collect()
+    }
+
     /// Reads the calendars and tells whether something changed since the
     /// last read that Recupero did not do itself: an event, or one of its
     /// blocks changed, moved, deleted or cancelled by hand. Recupero's own
@@ -463,7 +474,8 @@ fn plan_conflicts(
     conflicts
 }
 
-/// The title and description of each unit, as its blocks carry them.
+/// The title, description and color of each unit, as its blocks carry
+/// them.
 fn content(units: &[Unit]) -> BTreeMap<UnitKey, Content> {
     units
         .iter()
@@ -473,6 +485,7 @@ fn content(units: &[Unit]) -> BTreeMap<UnitKey, Content> {
                 Content {
                     title: u.title.clone(),
                     description: u.description.clone(),
+                    color: u.color.clone(),
                 },
             )
         })
@@ -924,6 +937,8 @@ mod tests {
             percent_complete: None,
             estimate: None,
             categories: Vec::new(),
+            color: None,
+            list_color: None,
         }
     }
 
@@ -937,6 +952,7 @@ mod tests {
             transparent: false,
             status: EventStatus::Confirmed,
             categories: Vec::new(),
+            color: None,
             recupero_task: None,
             recupero_hash: None,
             recupero_item: None,

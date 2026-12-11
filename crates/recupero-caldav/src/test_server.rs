@@ -161,8 +161,8 @@ pub fn caldav_answer(seen: &Seen, expected: &str) -> Reply {
                 "/calendars/u/",
                 "<d:resourcetype><d:collection/></d:resourcetype>"
             ),
-            calendar("/calendars/u/tasks/", "Tasks", "VTODO"),
-            calendar("/calendars/u/work/", "Work", "VEVENT"),
+            calendar("/calendars/u/tasks/", "Tasks", "VTODO", Some("#3A87ADFF")),
+            calendar("/calendars/u/work/", "Work", "VEVENT", None),
         )),
         path => Reply::multistatus(&response(
             path,
@@ -177,11 +177,16 @@ fn response(href: &str, props: &str) -> String {
     )
 }
 
-fn calendar(href: &str, name: &str, component: &str) -> String {
+fn calendar(href: &str, name: &str, component: &str, color: Option<&str>) -> String {
+    let color = color.map_or_else(String::new, |c| {
+        format!(
+            r#"<ic:calendar-color xmlns:ic="http://apple.com/ns/ical/">{c}</ic:calendar-color>"#
+        )
+    });
     response(
         href,
         &format!(
-            r#"<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname><c:supported-calendar-component-set><c:comp name="{component}"/></c:supported-calendar-component-set>"#
+            r#"<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname><c:supported-calendar-component-set><c:comp name="{component}"/></c:supported-calendar-component-set>{color}"#
         ),
     )
 }
