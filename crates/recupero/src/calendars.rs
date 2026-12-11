@@ -62,6 +62,15 @@ impl Known {
     fn events(&self) -> impl Iterator<Item = &Event> {
         self.objects.values().flat_map(|(_, events)| events)
     }
+
+    /// Whether events may be missing: the last read failed, the server
+    /// failed on objects that were given up on, or recurring events count
+    /// with their first occurrence only.
+    fn incomplete(&self) -> bool {
+        self.error.is_some()
+            || self.fallbacks.iter().any(Fallback::skipped)
+            || self.events().any(|e| e.recurring)
+    }
 }
 
 pub struct Calendars {
@@ -193,12 +202,15 @@ impl Calendars {
             .collect()
     }
 
-    /// Why the busy times may be incomplete, if they may be.
+    /// Why the busy times may be incomplete, if they may be. A calendar the
+    /// server failed on in a way Recupero worked around, such as one it
+    /// cannot expand recurring events in, has all its events and does not
+    /// count; [`Calendars::status`] still tells of it.
     pub fn error(&self) -> Option<String> {
         let failed: Vec<CalendarStatus> = self
             .status()
             .into_iter()
-            .filter(|c| c.error.is_some())
+            .filter(|c| c.error.is_some() && self.known.get(&c.id).is_some_and(Known::incomplete))
             .collect();
         match failed.as_slice() {
             [] => None,
@@ -207,7 +219,14 @@ impl Calendars {
                 one.id,
                 one.error.as_deref().unwrap_or_default()
             )),
-            many => Some(format!("{} calendars failed", many.len())),
+            many => Some(format!(
+                "{} calendars failed: {}",
+                many.len(),
+                many.iter()
+                    .map(|c| format!("\"{}\"", c.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
         }
     }
 }
