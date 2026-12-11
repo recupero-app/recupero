@@ -154,3 +154,26 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		}
 	});
 }
+
+// Contexts: a preset fills all days by keyboard, and "+1 h" at the end
+// makes every day an hour longer.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: working-hours presets`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=contexts`);
+		const preset = page.getByLabel('Preset', { exact: true });
+		await preset.waitFor();
+
+		await preset.selectOption({ index: 0 });
+		await preset.focus();
+		await page.keyboard.press('Tab');
+		await page.keyboard.press('Enter');
+		await page.getByRole('button', { name: 'End all days 1 hour later' }).click();
+
+		const values = await page.locator('tbody.rc-day input[type=hidden]').evaluateAll((els) => els.map((el) => el.value));
+		assert.deepEqual(values, ['09:00-18:00', '09:00-18:00', '09:00-18:00', '09:00-18:00', '09:00-18:00', '', ''], 'Mon–Fri 09:00–17:00, then an hour longer');
+		assert.match(await page.locator('.rc-hours-said').textContent(), /\S/, 'the change is announced');
+	});
+}

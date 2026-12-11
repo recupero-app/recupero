@@ -284,3 +284,51 @@ console.log('hours ok');
 		.forEach((key) => assert.ok(texts[key], key + ' has a text'));
 	console.log('context columns ok');
 }
+
+// Presets of working hours are valid weeks; moving the start, the end or the
+// daily maximum of a day by an hour keeps it valid, or leaves it as it was.
+{
+	// Arrange
+	const s = C.specs.contexts[0];
+	const day = (windows, max) => Object.assign({ windows: windows.map(([start, end]) => ({ start: start, end: end })) }, max ? { max_minutes: max } : {});
+	const split = day([['08:00', '12:00'], ['13:00', '17:00']]);
+
+	// Act and assert: every preset fills a valid context with a name of its own.
+	RC.config.instance = { schema_version: 3, timezone: 'UTC', planning: { contexts: [] } };
+	const names = C.hoursPresets.map((hours) => {
+		const form = fakeForm(s.fields);
+		const item = { id: 'x', hours: hours };
+		C.fillForm(form, s, item);
+		const read = { hours: {} };
+		assert.ok(C.readForm(form, s, read, null), C.weekSummary(hours) + ' is valid');
+		assert.deepStrictEqual(read.hours, hours, C.weekSummary(hours) + ' fills the days');
+		return C.weekSummary(hours);
+	});
+	assert.strictEqual(new Set(names).size, names.length, 'presets differ');
+	assert.strictEqual(names[0], 'day_short_mon–day_short_fri 09:00–17:00', 'the most common week first');
+	assert.deepStrictEqual(C.budgetPresets.slice(0, 1), [null], 'a preset takes the maximum away');
+
+	assert.deepStrictEqual(C.moveHours(split, 'start', -60), day([['07:00', '12:00'], ['13:00', '17:00']]), 'earlier start');
+	assert.deepStrictEqual(C.moveHours(split, 'end', 60), day([['08:00', '12:00'], ['13:00', '18:00']]), 'later end');
+	assert.deepStrictEqual(C.moveHours(day([['20:00', '23:00']]), 'end', 60), day([['20:00', '24:00']]), 'up to midnight');
+	const late = day([['20:00', '24:00']]);
+	assert.strictEqual(C.moveHours(late, 'end', 60), late, 'not past midnight');
+	const early = day([['00:30', '06:00']]);
+	assert.strictEqual(C.moveHours(early, 'start', -60), early, 'not before midnight');
+	const short = day([['09:00', '09:30']]);
+	assert.strictEqual(C.moveHours(short, 'start', 60), short, 'no empty window');
+	assert.strictEqual(C.moveHours(short, 'end', -60), short, 'no window ending before it starts');
+	const off = { windows: [] };
+	assert.strictEqual(C.moveHours(off, 'end', 60), off, 'a day without hours stays without');
+
+	assert.deepStrictEqual(C.moveBudget(split, -60), day([['08:00', '12:00'], ['13:00', '17:00']], 420), 'from the sum of the windows');
+	assert.deepStrictEqual(C.moveBudget(day([['08:00', '17:00']], 300), 60), day([['08:00', '17:00']], 360), 'higher');
+	assert.deepStrictEqual(C.moveBudget(day([['08:00', '17:00']], 500), 60), day([['08:00', '17:00']]), 'reaching the windows is no maximum');
+	assert.deepStrictEqual(C.moveBudget(day([['08:00', '17:00']], 60), -60), day([['08:00', '17:00']], 60), 'never below an hour');
+	assert.strictEqual(C.moveBudget(off, -60), off);
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['preset_hours', 'preset_budget', 'preset_use', 'budget_use', 'budget_none', 'preset_replace', 'preset_used', 'budget_used', 'all_days']
+		.concat(['move_start', 'move_end', 'move_budget'].flatMap((k) => [k, k + '_less', k + '_more']))
+		.forEach((key) => assert.ok(texts[key], key + ' has a text'));
+	console.log('hours presets ok');
+}
