@@ -15,7 +15,7 @@
 
 use jiff::civil::{self, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp, ToSpan};
+use jiff::{SignedDuration, Span, Timestamp, ToSpan};
 
 use crate::event::Event;
 use crate::ical::{ParseError, Property, components, event, parse_date, parse_time, time_zone};
@@ -354,6 +354,30 @@ struct Rule {
     wkst: Weekday,
 }
 
+/// Reads a signed ordinal such as `2`, `+2` or `-1`: one optional sign
+/// and ASCII digits, within `1..=max` either way.
+fn ordinal(s: &str, max: u32) -> Option<i32> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: i32 = s.parse().ok()?;
+    (1..=max).contains(&n.unsigned_abs()).then_some(n)
+}
+
+/// One `BYDAY` value: a weekday with an optional ordinal (`MO`, `-1FR`,
+/// `+2TU`). The text may hold anything, so it is split only on a
+/// character boundary.
+fn by_day(s: &str) -> Option<(Option<i32>, Weekday)> {
+    let split = s.len().checked_sub(2)?;
+    let day = weekday(s.get(split..)?)?;
+    let n = s.get(..split)?;
+    if n.is_empty() {
+        return Some((None, day));
+    }
+    Some((Some(ordinal(n, 53)?), day))
+}
+
 fn weekday(s: &str) -> Option<Weekday> {
     Some(match s {
         "MO" => Weekday::Monday,
@@ -407,19 +431,7 @@ impl Rule {
                 }
                 "BYDAY" => {
                     for d in list() {
-                        let split = d.len().checked_sub(2)?;
-                        let (n, day) = d.split_at(split);
-                        let n = if n.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                n.trim_start_matches('+')
-                                    .parse::<i32>()
-                                    .ok()
-                                    .filter(|n| *n != 0)?,
-                            )
-                        };
-                        rule.by_day.push((n, weekday(day)?));
+                        rule.by_day.push(by_day(d)?);
                     }
                 }
                 "BYMONTHDAY" => {
@@ -442,8 +454,7 @@ impl Rule {
                 }
                 "BYSETPOS" => {
                     for p in list() {
-                        rule.by_set_pos
-                            .push(p.parse().ok().filter(|p: &i32| *p != 0)?);
+                        rule.by_set_pos.push(ordinal(p, 366)?);
                     }
                 }
                 "WKST" => rule.wkst = weekday(&value)?,
@@ -492,13 +503,17 @@ impl Rule {
         };
         for k in 0_i64.. {
             let step = k.saturating_mul(i64::from(self.interval));
-            let period = match self.freq {
-                Freq::Daily => base.checked_add(step.days()),
-                Freq::Weekly => base.checked_add(step.weeks()),
-                Freq::Monthly => base.checked_add(step.months()),
-                Freq::Yearly => base.checked_add(step.years()),
+            // `try_*`, as `days()` and the like panic on a step beyond what
+            // a span holds, which a large INTERVAL soon reaches.
+            let span = match self.freq {
+                Freq::Daily => Span::new().try_days(step),
+                Freq::Weekly => Span::new().try_weeks(step),
+                Freq::Monthly => Span::new().try_months(step),
+                Freq::Yearly => Span::new().try_years(step),
             };
-            let Ok(period) = period else { break };
+            let Ok(period) = span.and_then(|span| base.checked_add(span)) else {
+                break;
+            };
             if period.to_datetime(civil::Time::midnight()) > limit {
                 break;
             }
@@ -871,5 +886,316 @@ mod tests {
             parse_events_in("/c/p.ics", &plain, from, to).unwrap(),
             parse_events("/c/p.ics", &plain).unwrap()
         );
+    }
+
+    fn start() -> Local {
+        Local {
+            at: civil::date(2027, 1, 4).at(8, 0, 0, 0),
+            zone: Zone::Tz(TimeZone::UTC),
+        }
+    }
+
+    fn with_rule(rule: &str) -> String {
+        wrap(&format!(
+            "BEGIN:VEVENT\r\nUID:m\r\nDTSTART:20270104T080000Z\r\nDURATION:PT1H\r\n\
+             RRULE:{rule}\r\nEND:VEVENT\r\n"
+        ))
+    }
+
+    #[test]
+    fn a_non_ascii_byday_keeps_the_first_occurrence() {
+        // Arrange: the case from the review, which panicked on a byte
+        // index inside `é`.
+        let ics = with_rule("FREQ=WEEKLY;BYDAY=éA");
+
+        // Act
+        let events = parse_events_in(
+            "/c/m.ics",
+            &ics,
+            at("2027-01-01T00:00:00Z"),
+            at("2027-02-01T00:00:00Z"),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(events.len(), 1);
+        assert!(events[0].recurring, "still marked as not expanded");
+    }
+
+    #[test]
+    fn malformed_rules_are_refused() {
+        let malformed = [
+            // Empty parts and values.
+            "",
+            ";;",
+            "FREQ",
+            "=DAILY",
+            "FREQ=",
+            "FREQ=WEEKLY;BYDAY=",
+            "FREQ=WEEKLY;BYDAY=MO,,TU",
+            "FREQ=WEEKLY;BYDAY=,",
+            "FREQ=MONTHLY;BYSETPOS=;BYDAY=MO",
+            "FREQ=DAILY;INTERVAL=",
+            "FREQ=DAILY;COUNT=",
+            "FREQ=DAILY;UNTIL=",
+            // Huge numbers.
+            "FREQ=DAILY;INTERVAL=2147483648",
+            "FREQ=DAILY;COUNT=99999999999999999999999",
+            "FREQ=MONTHLY;BYDAY=99999999999MO",
+            "FREQ=MONTHLY;BYDAY=54MO",
+            "FREQ=MONTHLY;BYMONTHDAY=128",
+            "FREQ=MONTHLY;BYMONTHDAY=32",
+            "FREQ=YEARLY;BYMONTH=13",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=367",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=-2147483648",
+            // Signs.
+            "FREQ=DAILY;INTERVAL=0",
+            "FREQ=DAILY;INTERVAL=-1",
+            "FREQ=DAILY;COUNT=-1",
+            "FREQ=MONTHLY;BYDAY=0MO",
+            "FREQ=MONTHLY;BYDAY=-0MO",
+            "FREQ=MONTHLY;BYDAY=++1MO",
+            "FREQ=MONTHLY;BYDAY=+-1MO",
+            "FREQ=MONTHLY;BYDAY=-+1MO",
+            "FREQ=MONTHLY;BYDAY=+MO",
+            "FREQ=MONTHLY;BYDAY=-MO",
+            "FREQ=MONTHLY;BYDAY=1 MO",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=++1",
+            "FREQ=WEEKLY;BYDAY=1MO", // ordinals only in monthly and yearly rules
+            // Non-ASCII in every part.
+            "FRÉQ=DAILY",
+            "FREQ=DAILÝ",
+            "FREQ=WEEKLY;BYDAY=éA",
+            "FREQ=WEEKLY;BYDAY=é",
+            "FREQ=WEEKLY;BYDAY=日",
+            "FREQ=WEEKLY;BYDAY=MOé",
+            "FREQ=WEEKLY;BYDAY=Mé",
+            "FREQ=MONTHLY;BYDAY=éMO",
+            "FREQ=MONTHLY;BYDAY=１MO",
+            "FREQ=MONTHLY;BYDAY=-١MO",
+            "FREQ=WEEKLY;BYDAÝ=MO",
+            "FREQ=DAILY;INTERVAL=２",
+            "FREQ=DAILY;COUNT=3é",
+            "FREQ=DAILY;UNTIL=20270201T000000Zé",
+            "FREQ=DAILY;UNTIL=2027０201",
+            "FREQ=MONTHLY;BYMONTHDAY=1é",
+            "FREQ=YEARLY;BYMONTH=ü",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1🗓",
+            "FREQ=WEEKLY;WKST=MÖ",
+            "FREQ=WEEKLY;WKST=",
+        ];
+        for text in malformed {
+            assert!(Rule::parse(text, &start()).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rules_in_any_case_and_with_signed_ordinals_are_read() {
+        let fine = [
+            "freq=Weekly;byday=Mo,tU",
+            "FREQ=DAILY;;",
+            " FREQ = DAILY ; COUNT = 3 ",
+            "FREQ=MONTHLY;BYDAY=+1MO,-1FR,53SU",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=+1,-366",
+            "FREQ=DAILY;INTERVAL=2147483647",
+        ];
+        for text in fine {
+            assert!(Rule::parse(text, &start()).is_some(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_huge_interval_ends_the_series_after_its_first_occurrence() {
+        for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+            // Arrange: a step far beyond what a jiff span holds.
+            let ics = with_rule(&format!("FREQ={freq};INTERVAL=2147483647"));
+
+            // Act
+            let events = parse_events_in(
+                "/c/m.ics",
+                &ics,
+                at("2027-01-01T00:00:00Z"),
+                at("2100-01-01T00:00:00Z"),
+            )
+            .unwrap();
+
+            // Assert
+            assert_eq!(events.len(), 1, "{freq}");
+            assert!(!events[0].recurring, "{freq}");
+        }
+    }
+
+    /// A small xorshift generator, so the test needs no crate and always
+    /// reads the same texts.
+    struct Noise(u64);
+
+    impl Noise {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+        }
+
+        /// A text of rule-like pieces and arbitrary characters.
+        fn text(&mut self) -> String {
+            const PIECES: &[&str] = &[
+                "FREQ",
+                "=",
+                "DAILY",
+                "WEEKLY",
+                "MONTHLY",
+                "YEARLY",
+                "HOURLY",
+                ";",
+                ",",
+                ":",
+                "BYDAY",
+                "MO",
+                "fr",
+                "SU",
+                "-1",
+                "+2",
+                "53",
+                "0",
+                "-",
+                "+",
+                "INTERVAL",
+                "COUNT",
+                "UNTIL",
+                "BYMONTHDAY",
+                "BYMONTH",
+                "BYSETPOS",
+                "WKST",
+                "BYHOUR",
+                "2147483647",
+                "-2147483648",
+                "99999999999999999999",
+                "20270104",
+                "T",
+                "080000",
+                "Z",
+                "/",
+                "PT1H",
+                "VALUE=DATE",
+                "TZID",
+                "Europe/Berlin",
+                "é",
+                "ß",
+                "日",
+                "🗓",
+                "\u{0}",
+                " ",
+                "\t",
+                "1",
+                "31",
+                "-31",
+                "366",
+                "A",
+                "\"",
+            ];
+            let mut out = String::new();
+            for _ in 0..self.below(12) {
+                if self.below(4) == 0 {
+                    let code = u32::try_from(self.next() % 0x11_0000).unwrap();
+                    out.extend(char::from_u32(code).filter(|c| !matches!(c, '\r' | '\n')));
+                } else {
+                    out.push_str(PIECES[self.below(PIECES.len())]);
+                }
+            }
+            out
+        }
+
+        /// A rule of `KEY=value` parts, the values near valid ones, so
+        /// that the texts get past the first checks of the parser.
+        fn rule(&mut self) -> String {
+            const FREQS: &[&str] = &["DAILY", "WEEKLY", "MONTHLY", "YEARLY", "hourly"];
+            const KEYS: &[&str] = &[
+                "BYDAY",
+                "BYMONTHDAY",
+                "BYMONTH",
+                "BYSETPOS",
+                "INTERVAL",
+                "COUNT",
+                "UNTIL",
+                "WKST",
+                "byday",
+            ];
+            const VALUES: &[&str] = &[
+                "MO",
+                "-1FR",
+                "+2TU",
+                "53SU",
+                "1",
+                "-3",
+                "12",
+                "366",
+                "2147483647",
+                "20270201T000000Z",
+                "20270201",
+            ];
+            let mut out = format!("FREQ={}", FREQS[self.below(FREQS.len())]);
+            for _ in 0..self.below(5) {
+                out.push(';');
+                out.push_str(KEYS[self.below(KEYS.len())]);
+                out.push('=');
+                for i in 0..=self.below(3) {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    match self.below(4) {
+                        0 => out.push_str(&self.text()),
+                        1 => {
+                            let junk = self.text();
+                            out.push_str(&junk);
+                            out.push_str(VALUES[self.below(VALUES.len())]);
+                        }
+                        2 => {
+                            out.push_str(VALUES[self.below(VALUES.len())]);
+                            let junk = self.text();
+                            out.push_str(&junk);
+                        }
+                        _ => out.push_str(VALUES[self.below(VALUES.len())]),
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn no_text_in_a_recurring_event_panics() {
+        let mut noise = Noise(0x5eed_cafe_f00d_1234);
+        let from = at("2027-01-01T00:00:00Z");
+        let to = at("2027-03-01T00:00:00Z");
+        for _ in 0..10_000 {
+            let dtstart = if noise.below(4) == 0 {
+                noise.text()
+            } else {
+                "20270104T080000Z".to_owned()
+            };
+            let ics = wrap(&format!(
+                "BEGIN:VEVENT\r\nUID:f\r\nDTSTART:{dtstart}\r\nDTEND:20270104T090000Z\r\n\
+                 RRULE:{}\r\nRDATE;{}:{}\r\nEXDATE;TZID={}:{}\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:f\r\nRECURRENCE-ID:{}\r\nDTSTART:20270111T100000Z\r\n\
+                 END:VEVENT\r\n",
+                if noise.below(4) == 0 {
+                    noise.text()
+                } else {
+                    noise.rule()
+                },
+                noise.text(),
+                noise.text(),
+                noise.text(),
+                noise.text(),
+                noise.text(),
+            ));
+            let _ = parse_events_in("/c/f.ics", &ics, from, to);
+        }
     }
 }
