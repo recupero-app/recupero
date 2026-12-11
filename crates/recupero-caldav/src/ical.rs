@@ -5,6 +5,7 @@ use std::fmt;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, civil};
 
+use crate::color::css_color;
 use crate::event::{Event, EventStatus};
 use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 
@@ -138,6 +139,8 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
             .filter(|p| *p <= 100),
         estimate,
         categories: categories(&props),
+        color: first("COLOR").and_then(|p| css_color(&p.value)),
+        list_color: None,
     }))
 }
 
@@ -204,6 +207,9 @@ pub(crate) fn event(href: &str, props: &[Property]) -> Result<Event, ParseError>
         description: first("DESCRIPTION").map(|p| p.value.clone()),
         location: first("LOCATION").map(|p| p.value.clone()),
         geo: geo(first("GEO")),
+        color: first("COLOR")
+            .map(|p| p.value.trim().to_owned())
+            .filter(|v| !v.is_empty()),
         recurring: props.iter().any(|p| p.name == "RRULE" || p.name == "RDATE"),
         etag: None,
         uid,
@@ -554,6 +560,21 @@ mod tests {
         format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\n{body}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
         )
+    }
+
+    #[test]
+    fn reads_colors_as_css_names() {
+        assert_eq!(
+            task(&wrap("UID:a\r\nCOLOR:Turquoise")).color.as_deref(),
+            Some("turquoise")
+        );
+        assert_eq!(
+            task(&wrap("UID:a\r\nCOLOR:#ff0000")).color.as_deref(),
+            Some("red")
+        );
+        assert_eq!(task(&wrap("UID:a\r\nCOLOR:not a color")).color, None);
+        let plain = task(&wrap("UID:a"));
+        assert_eq!((plain.color, plain.list_color), (None, None));
     }
 
     #[test]

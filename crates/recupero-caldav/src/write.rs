@@ -23,6 +23,8 @@ pub struct BlockEvent<'a> {
     pub summary: &'a str,
     /// `DESCRIPTION`: the task's description.
     pub description: Option<&'a str>,
+    /// `COLOR`: a CSS3 color name, the task's or its list's.
+    pub color: Option<&'a str>,
     pub start: Timestamp,
     pub end: Timestamp,
     /// `SEQUENCE`: raised with every change of the event.
@@ -46,6 +48,7 @@ impl BlockEvent<'_> {
             description: self.description.unwrap_or_default(),
             location: "",
             status: EventStatus::Confirmed,
+            color: self.color.unwrap_or_default(),
         })
     }
 }
@@ -62,13 +65,17 @@ pub struct HashFields<'a> {
     pub description: &'a str,
     pub location: &'a str,
     pub status: EventStatus,
+    /// `COLOR`, empty without one.
+    pub color: &'a str,
 }
 
 /// The fields in a fixed order, one per line, normalised so that a server
 /// or client that only reformats the event changes nothing: times in UTC,
 /// text unescaped and unfolded (as read), line ends as `\n`, without
 /// control characters and surrounding white space, then escaped again so
-/// that no field holds a line break.
+/// that no field holds a line break. The color, in lower case, only comes
+/// last if there is one, so that blocks written before Recupero wrote
+/// colors keep their hash.
 #[must_use]
 pub fn hash_input(fields: &HashFields<'_>) -> String {
     let status = match fields.status {
@@ -76,7 +83,7 @@ pub fn hash_input(fields: &HashFields<'_>) -> String {
         EventStatus::Tentative => "TENTATIVE",
         EventStatus::Cancelled => "CANCELLED",
     };
-    [
+    let mut lines = vec![
         escape(&normalize(fields.uid)),
         escape(&normalize(fields.task_uid)),
         utc(fields.start),
@@ -85,8 +92,12 @@ pub fn hash_input(fields: &HashFields<'_>) -> String {
         escape(&normalize(fields.description)),
         escape(&normalize(fields.location)),
         status.to_owned(),
-    ]
-    .join("\n")
+    ];
+    let color = normalize(fields.color).to_ascii_lowercase();
+    if !color.is_empty() {
+        lines.push(escape(&color));
+    }
+    lines.join("\n")
 }
 
 impl Event {
@@ -106,6 +117,7 @@ impl Event {
             description: self.description.as_deref().unwrap_or_default(),
             location: self.location.as_deref().unwrap_or_default(),
             status: self.status,
+            color: self.color.as_deref().unwrap_or_default(),
         }))
     }
 }
@@ -151,6 +163,9 @@ pub fn block_ics(block: &BlockEvent<'_>) -> String {
     ];
     if let Some(description) = block.description.map(normalize).filter(|d| !d.is_empty()) {
         lines.push(format!("DESCRIPTION:{}", escape(&description)));
+    }
+    if let Some(color) = block.color.map(normalize).filter(|c| !c.is_empty()) {
+        lines.push(format!("COLOR:{}", escape(&color)));
     }
     lines.extend([
         "TRANSP:OPAQUE".to_owned(),
@@ -236,6 +251,7 @@ mod tests {
             travel: Some("to"),
             summary,
             description,
+            color: Some("steelblue"),
             start: ts("2027-01-05T09:00:00Z"),
             end: ts("2027-01-05T10:30:00Z"),
             sequence: 2,
@@ -255,6 +271,7 @@ mod tests {
         }
         assert!(ics.contains("SEQUENCE:2\r\n"));
         assert!(ics.contains("X-RECUPERO-HASH:abc123\r\n"));
+        assert!(ics.contains("COLOR:steelblue\r\n"));
         let events = parse_events("/c/x.ics", &ics).unwrap();
         assert_eq!(events.len(), 1);
         let e = &events[0];
@@ -269,6 +286,7 @@ mod tests {
             Some("Bring:\n- [ ] Receipts, 2026\n- [x] Form; signed")
         );
         assert_eq!(e.categories, [BLOCK_CATEGORY]);
+        assert_eq!(e.color.as_deref(), Some("steelblue"));
         assert!(!e.transparent);
         assert_eq!(e.span(&TimeZone::UTC), Some((block.start, block.end)));
         // What is read hashes like what was written.
@@ -289,6 +307,7 @@ mod tests {
                    DTSTART;TZID=Europe/Berlin:20270105T100000\r\n\
                    DTEND;TZID=Europe/Berlin:20270105T113000\r\n\
                    STATUS:CONFIRMED\r\nTRANSP:TRANSPARENT\r\nSEQUENCE:9\r\n\
+                   COLOR:SteelBlue \r\n\
                    X-RECUPERO-RELATED-TO:task\\,1\\;x\r\n\
                    BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
                    END:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -307,6 +326,7 @@ mod tests {
             description: "",
             location: "",
             status: EventStatus::Confirmed,
+            color: "",
         };
         let input = hash_input(&base);
         let later = ts("2027-01-05T10:30:00Z");
@@ -343,6 +363,10 @@ mod tests {
                 status: EventStatus::Tentative,
                 ..base.clone()
             },
+            HashFields {
+                color: "red",
+                ..base.clone()
+            },
             // A line break cannot fake the next field.
             HashFields {
                 summary: "Title\n",
@@ -352,6 +376,23 @@ mod tests {
         ] {
             assert_ne!(hash_input(&changed), input, "{changed:?}");
         }
+    }
+
+    #[test]
+    fn a_block_without_color_hashes_as_before_colors() {
+        let mut block = block("Tax return", None);
+        block.color = None;
+        assert_eq!(
+            block.hash_input(),
+            "recupero-0123456789abcdef-7\ntask\\,1\\;x\n20270105T090000Z\n\
+             20270105T103000Z\nTax return\n\n\nCONFIRMED"
+        );
+        assert!(!block_ics(&block).contains("COLOR"));
+        let red = BlockEvent {
+            color: Some("red"),
+            ..block.clone()
+        };
+        assert_eq!(red.hash_input(), block.hash_input() + "\nred");
     }
 
     #[test]

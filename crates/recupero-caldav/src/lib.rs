@@ -7,6 +7,7 @@
 //! OpenSSL, no async runtime.
 
 mod client;
+mod color;
 mod event;
 mod ical;
 mod recur;
@@ -20,6 +21,7 @@ pub use client::{
     CalendarObject, Client, Collection, Condition, Content, Delta, Error, Events, Fallback, Tasks,
     agent,
 };
+pub use color::css_color;
 pub use event::{Event, EventStatus};
 pub use ical::{ParseError, parse_duration, parse_events, parse_task};
 pub use recur::parse_events_in;

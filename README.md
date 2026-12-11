@@ -170,13 +170,22 @@ events into your calendar. It replans when something changes. What works:
   block. Recupero only ever changes or deletes its own blocks, and only
   conditionally (`If-None-Match`/`If-Match`): a block changed on the server
   meanwhile is read again, never overwritten.
+  - A block gets a `COLOR` (RFC 7986): the to-do's own `COLOR`, else its
+    task list's `calendar-color` (Apple's iCal namespace), else none.
+    `COLOR` takes a CSS3 color name, so a hex value becomes the nearest of
+    the 138 colors they name. A travel block to or from an errand takes the
+    errand's color. Not every app shows the color of a single event:
+    Nextcloud Calendar and DAVx⁵ do, Thunderbird and Apple Calendar
+    largely don't.
   - `X-RECUPERO-HASH` is a hash over the block's UID, the to-do's UID,
-    start, end, title, description, `LOCATION` and `STATUS`, normalised
-    (times in UTC, text unescaped and unfolded, fixed order), so that a
-    server or app that only reformats the event changes nothing. Alarms,
-    colours and `TRANSP` are not part of it.
-  - A block you **move or edit** (time, title, a note, location, status)
-    stays as you left it, for good. Only deleting it lets Recupero plan
+    start, end, title, description, `LOCATION`, `STATUS` and, if it has
+    one, `COLOR`, normalised (times in UTC, text unescaped and unfolded,
+    color in lower case, fixed order), so that a server or app that only
+    reformats the event changes nothing. Alarms and `TRANSP` are not part
+    of it. When the color of a to-do or its list changes, Recupero writes
+    its blocks anew.
+  - A block you **move or edit** (time, title, a note, location, status,
+    color) stays as you left it, for good. Only deleting it lets Recupero plan
     that time anew. A block that has the marker but no hash counts as
     edited.
   - A block you **lengthen** gives the task that much more time: its other
