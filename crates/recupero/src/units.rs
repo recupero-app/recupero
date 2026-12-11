@@ -85,6 +85,8 @@ pub struct Unit {
     pub title: String,
     /// Description of its blocks: the to-do's.
     pub description: Option<String>,
+    /// Color of its blocks: the to-do's, else its list's.
+    pub color: Option<String>,
     /// Where the to-do is, as people read it ([`Located::label`]), if it is
     /// a place to travel to and travel time is on; then
     /// [`planner::Task::travel`] is set.
@@ -210,6 +212,7 @@ pub fn units(
                 },
                 title,
                 description: task.description.clone(),
+                color: task.block_color().map(str::to_owned),
                 location: location.clone(),
                 place: place.clone(),
                 key,
@@ -233,6 +236,7 @@ pub fn units(
                 },
                 title: item_title(&title, &item.text),
                 description: task.description.clone(),
+                color: task.block_color().map(str::to_owned),
                 location: location.clone(),
                 place: place.clone(),
                 key,
@@ -562,6 +566,8 @@ mod tests {
                 source: EstimateSource::EstimatedDuration,
             }),
             categories: Vec::new(),
+            color: None,
+            list_color: None,
         }
     }
 
@@ -609,6 +615,38 @@ mod tests {
                 .collect();
             assert_eq!(got, want);
         }
+    }
+
+    #[test]
+    fn blocks_take_the_color_of_the_task_else_of_its_list() {
+        let mut own = with_list("own", 60, "- [ ] One\n- [ ] Two");
+        own.color = Some("red".into());
+        own.list_color = Some("navy".into());
+        let mut listed = task("listed", Some(60));
+        listed.list_color = Some("navy".into());
+        let plain = task("plain", Some(60));
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let refs = [("todos", &own), ("todos", &listed), ("todos", &plain)];
+        let got: Vec<(String, Option<String>)> = units(
+            &instance,
+            &TimeZone::UTC,
+            &refs,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .into_iter()
+        .map(|u| (u.title, u.color))
+        .collect();
+        let color = |c: &str| Some(c.to_owned());
+        assert_eq!(
+            got,
+            [
+                ("Task own: One".to_owned(), color("red")),
+                ("Task own: Two".to_owned(), color("red")),
+                ("Task listed".to_owned(), color("navy")),
+                ("Task plain".to_owned(), None),
+            ]
+        );
     }
 
     #[test]

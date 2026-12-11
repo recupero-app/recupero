@@ -39,6 +39,15 @@ pub struct Task {
     /// and without repeats that differ only in case (the first spelling
     /// wins), in order.
     pub categories: Vec<String>,
+    /// `COLOR` (RFC 7986) as a CSS3 color name, lower case; a hex value,
+    /// which some apps write, as the nearest name (see
+    /// [`css_color`](crate::css_color)).
+    pub color: Option<String>,
+    /// The color of the task list the to-do is in (its `calendar-color`,
+    /// see [`Collection::color`](crate::Collection::color)). Not part of
+    /// the to-do: [`parse_task`](crate::parse_task) leaves it `None` for
+    /// whoever reads the list to fill in.
+    pub list_color: Option<String>,
 }
 
 impl Task {
@@ -47,6 +56,12 @@ impl Task {
     pub fn is_open(&self) -> bool {
         matches!(self.status, TaskStatus::NeedsAction | TaskStatus::InProcess)
             && self.completed.is_none()
+    }
+
+    /// The color of the task's blocks: its own, else its list's.
+    #[must_use]
+    pub fn block_color(&self) -> Option<&str> {
+        self.color.as_deref().or(self.list_color.as_deref())
     }
 }
 
@@ -156,6 +171,8 @@ mod tests {
             percent_complete: None,
             estimate: None,
             categories: Vec::new(),
+            color: None,
+            list_color: None,
         };
         task.checklist()
             .into_iter()
