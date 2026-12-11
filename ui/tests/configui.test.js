@@ -362,3 +362,53 @@ console.log('hours ok');
 	assert.ok(texts.move_active.startsWith('Default is active in {name}'), 'says where the default is');
 	console.log('default context ok');
 }
+
+// Advanced context options: calendars and task lists are ticked from those
+// set up, with the name a connection test found, A–Z by ID; a rhythm made
+// from a template is one already set up with the same minutes, or a new one
+// added with the context.
+{
+	// Arrange
+	const store = { 'recupero-collections': JSON.stringify({ dav: [{ path: '/c/work/', name: 'Work', events: true }, { path: '/t/inbox/', name: 'Inbox', tasks: true }] }) };
+	global.sessionStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+	RC.config.instance = {
+		schema_version: 3, timezone: 'UTC',
+		calendars: [{ id: 'work', account: 'dav', collection: '/c/work/', role: 'busy' }, { id: 'b', account: 'dav', collection: '/c/b/', role: 'target' }],
+		task_sources: [{ id: 'inbox', account: 'dav', collection: '/t/inbox/' }, { id: 'all', account: 'dav' }],
+		planning: { rhythms: [{ id: 'pomo', work_minutes: 25, break_minutes: 5, long_break_minutes: 15, long_break_after: 4 }] },
+	};
+	const s = C.specs.contexts[0];
+	const byName = (name) => s.fields.find((f) => f.name === name);
+	const form = {};
+
+	// Act
+	const calendars = C.calendarChoices();
+	const lists = C.taskListChoices();
+	const pomodoro = C.rhythmFor({ name: '25/5 Pomodoro', work_minutes: 25, break_minutes: 5, long_break_minutes: 15, long_break_after: 4 });
+	const fresh = C.rhythmFor({ name: '50/10', work_minutes: 50, break_minutes: 10 });
+	C.pendingRhythms.set(form, fresh.rhythm);
+	const other = C.addPendingRhythm(form, { rhythm: 'pomo' });
+	C.pendingRhythms.set(form, fresh.rhythm);
+	const added = C.addPendingRhythm(form, { rhythm: '50-10' });
+
+	// Assert
+	assert.deepStrictEqual(calendars, [{ value: 'work', text: 'work – Work' }, { value: 'b', text: 'b – /c/b/' }]);
+	assert.deepStrictEqual(lists, [{ value: 'inbox', text: 'inbox – Inbox' }, { value: 'all', text: 'all – picker_all_lists' }]);
+	assert.deepStrictEqual(C.sortAZ(calendars, (c) => c.value).map((c) => c.value), ['b', 'work'], 'A–Z by ID');
+	assert.ok(byName('calendars').choices && byName('task_lists').choices && byName('rhythm').rhythms, 'the fields offer them');
+	assert.ok(!byName('calendars').options && !byName('task_lists').options, 'no second list to pick from');
+	assert.deepStrictEqual([pomodoro.exists, pomodoro.rhythm.id], [true, 'pomo'], 'the same minutes reuse a rhythm');
+	assert.deepStrictEqual([fresh.exists, fresh.rhythm], [false, { id: '50-10', work_minutes: 50, break_minutes: 10 }]);
+	assert.strictEqual(other, false, 'not added if the context names another rhythm');
+	assert.strictEqual(added, true);
+	assert.deepStrictEqual(RC.config.instance.planning.rhythms.map((r) => r.id), ['pomo', '50-10']);
+	assert.strictEqual(C.addPendingRhythm(form, { rhythm: '50-10' }), false, 'added once');
+	RC.config.instance = { schema_version: 3, timezone: 'UTC' };
+	C.pendingRhythms.set(form, fresh.rhythm);
+	assert.strictEqual(C.addPendingRhythm(form, { rhythm: '50-10' }), true, 'also without planning settings yet');
+	assert.deepStrictEqual(RC.config.instance.planning, { rhythms: [fresh.rhythm] });
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['choices_calendars', 'choices_no_calendars', 'choices_task_lists', 'choices_no_task_lists', 'choice_unknown', 'rhythm_label', 'rhythm_choose', 'rhythm_none', 'rhythm_from_template', 'rhythm_create', 'rhythm_pending']
+		.forEach((key) => assert.ok(texts[key], key + ' has a text'));
+	console.log('advanced context options ok');
+}

@@ -129,7 +129,9 @@
 	   (asked in the form); first: the first entry gets it by itself.
 	   options: the values to suggest, A–Z; picker: the kind of calendar
 	   to pick the path from; categories: 'one' or 'many' of the categories
-	   found on the server to choose from. */
+	   found on the server to choose from. choices: the IDs to tick, A–Z, as
+	   [{ value, text }], with choicesLabel and choicesNone (text keys);
+	   rhythms: the rhythms to pick from, or templates to make one from. */
 	const FIELD = {
 		read(form, f) {
 			const els = Array.from(form.querySelectorAll('[name="' + CSS.escape(f.name) + '"]'));
@@ -292,11 +294,11 @@
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true, move: true, first: true },
 			].concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' }))).concat([
-				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars'), advanced: true },
+				{ name: 'calendars', key: 'calendars', type: 'list', choices: () => calendarChoices(), choicesLabel: 'choices_calendars', choicesNone: 'choices_no_calendars', advanced: true },
 				{ name: 'event_categories', key: 'event_categories', type: 'list', categories: 'many', advanced: true },
-				{ name: 'task_lists', key: 'task_sources', type: 'list', options: () => ids('task_sources'), advanced: true },
+				{ name: 'task_lists', key: 'task_sources', type: 'list', choices: () => taskListChoices(), choicesLabel: 'choices_task_lists', choicesNone: 'choices_no_task_lists', advanced: true },
 				{ name: 'task_categories', key: 'task_categories', type: 'list', categories: 'many', advanced: true },
-				{ name: 'rhythm', key: 'rhythm', check: checkId, options: () => ids('planning.rhythms'), advanced: true },
+				{ name: 'rhythm', key: 'rhythm', check: checkId, rhythms: true, advanced: true },
 			]),
 		}],
 		planning: [{
@@ -555,6 +557,143 @@
 	function categoryValue(select, value) {
 		const option = Array.from(select.options).find((o) => o.value && fold(o.value) === fold(value));
 		return option ? option.value : '';
+	}
+
+	/* ---------- calendars and task lists: chosen from those set up ---------- */
+
+	/* The name a connection test found for a collection, if any. */
+	function collectionName(account, path, kind) {
+		const found = collections.of(account, kind) || [];
+		const hit = found.find((c) => c.path === path);
+		return hit && hit.name ? hit.name : '';
+	}
+
+	/* What a context can name: the calendars and the task lists set up on
+	   the Task lists & calendars page, by ID, each with its name on the
+	   server (once a connection test found it) or its path. */
+	function calendarChoices() {
+		return (getPath(RC.config.instance, 'calendars') || []).filter((c) => c.id).map((c) => ({
+			value: c.id, text: c.id + ' – ' + (collectionName(c.account, c.collection, 'events') || c.collection || ''),
+		}));
+	}
+
+	function taskListChoices() {
+		return (getPath(RC.config.instance, 'task_sources') || []).filter((s) => s.id).map((s) => ({
+			value: s.id, text: s.id + ' – ' + (s.collection ? collectionName(s.account, s.collection, 'tasks') || s.collection : t('picker_all_lists')),
+		}));
+	}
+
+	/* Under a list field of IDs: a box of checkboxes, A–Z, of what
+	   `f.choices` offers, plus any ID the field names that is not set up.
+	   The text field stays the value the form reads. If nothing is set up,
+	   a hint says where to do it, and typing stays possible. */
+	function attachChoices(form, f) {
+		if (!f.choices) return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input || input.tagName !== 'INPUT') return;
+		let box = form.querySelector('[data-rc-choices="' + CSS.escape(f.name) + '"]');
+		if (!box) {
+			box = RC.el('div', { 'data-rc-choices': f.name, class: 'rc-picker rc-categories' });
+			input.after(box);
+			input.addEventListener('change', () => attachChoices(form, f));
+		}
+		const offered = f.choices();
+		const current = list(input.value);
+		const choices = sortAZ(offered.concat(current.filter((v) => !offered.some((c) => c.value === v)).map((v) => ({ value: v, text: t('choice_unknown', { id: v }) }))), (c) => c.value);
+		const id = input.id + '-choices';
+		const checks = choices.map((c) => RC.el('label', {}, [
+			RC.el('input', {
+				type: 'checkbox',
+				value: c.value,
+				checked: current.indexOf(c.value) >= 0,
+				onchange: (e) => {
+					const values = list(input.value).filter((v) => v !== c.value);
+					if (e.target.checked) values.push(c.value);
+					input.value = values.join(', ');
+					input.dispatchEvent(new Event('change', { bubbles: true }));
+				},
+			}),
+			c.text,
+		]));
+		box.replaceChildren(...[
+			choices.length ? RC.el('fieldset', { id: id, class: 'rc-category-list' }, [RC.el('legend', { text: t(f.choicesLabel) })].concat(checks)) : null,
+			offered.length ? null : RC.el('small', { class: 'rc-muted', text: t(f.choicesNone) }),
+		].filter(Boolean));
+	}
+
+	/* ---------- rhythm: chosen, or made from a template ---------- */
+
+	/* A rhythm made from a template in a context form, waiting to be added
+	   to planning.rhythms when that context is applied: form → rhythm. */
+	const pendingRhythms = new WeakMap();
+	const sameRhythm = (a, b) => ['work_minutes', 'break_minutes', 'long_break_minutes', 'long_break_after'].every((k) => (a[k] == null ? null : a[k]) === (b[k] == null ? null : b[k]));
+
+	/* The rhythm for a template: one already set up with the same minutes,
+	   or a new one with an ID of its own. */
+	function rhythmFor(template) {
+		const rhythms = getPath(RC.config.instance, 'planning.rhythms') || [];
+		const known = rhythms.find((r) => sameRhythm(r, template));
+		return known ? { rhythm: known, exists: true } : { rhythm: fromTemplate(template, rhythms.map((r) => r.id)), exists: false };
+	}
+
+	/* Under the rhythm field: the rhythms set up, A–Z, to pick from; if the
+	   field is empty, the templates to make one from and a link to the
+	   Planning page. A rhythm from a template is added with the context. */
+	function attachRhythm(form, f) {
+		if (!f.rhythms) return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input || input.tagName !== 'INPUT') return;
+		let box = form.querySelector('[data-rc-rhythm="' + CSS.escape(f.name) + '"]');
+		if (!box) {
+			box = RC.el('div', { 'data-rc-rhythm': f.name, class: 'rc-picker rc-rhythm' });
+			input.after(box);
+			input.addEventListener('change', () => attachRhythm(form, f));
+		}
+		const value = input.value.trim();
+		const pending = pendingRhythms.get(form);
+		if (pending && pending.id !== value) pendingRhythms.delete(form);
+		const set = (id) => {
+			input.value = id;
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		};
+		const parts = [];
+		const rhythms = sortAZ(getPath(RC.config.instance, 'planning.rhythms') || [], (r) => r.id);
+		if (rhythms.length) {
+			const id = input.id + '-rhythms';
+			const select = RC.el('select', { id: id, onchange: () => { if (select.value) set(select.value); } },
+				[RC.el('option', { value: '', text: t('rhythm_choose') })].concat(rhythms.map((r) => RC.el('option', { value: r.id, text: r.id + ' – ' + r.work_minutes + '/' + r.break_minutes + ' min' }))));
+			select.value = rhythms.some((r) => r.id === value) ? value : '';
+			parts.push(RC.el('label', { for: id, text: t('rhythm_label') }), select);
+		}
+		if (pendingRhythms.has(form)) {
+			parts.push(RC.el('small', { class: 'rc-muted', text: t('rhythm_pending', { id: value }) }));
+		} else if (!value) {
+			parts.push(RC.el('small', { class: 'rc-muted', text: t('rhythm_none') }));
+			parts.push(RC.el('div', { class: 'rc-actions', role: 'group', 'aria-label': t('rhythm_from_template') }, [
+				RC.el('span', { class: 'rc-muted', text: t('rhythm_from_template') }),
+			].concat(RHYTHM_TEMPLATES.map((template) => RC.button(template.name, () => {
+				const made = rhythmFor(template);
+				if (!made.exists) pendingRhythms.set(form, made.rhythm);
+				set(made.rhythm.id);
+				input.focus();
+			})))));
+			parts.push(RC.el('p', { class: 'rc-rhythm-create' }, [RC.el('a', { href: '?page=planning#rhythms', text: t('rhythm_create') })]));
+		}
+		box.replaceChildren(...parts);
+	}
+
+	/* When a context is applied: the rhythm a template made for it, if the
+	   context still names it. */
+	function addPendingRhythm(form, item) {
+		const pending = pendingRhythms.get(form);
+		pendingRhythms.delete(form);
+		if (!pending || item.rhythm !== pending.id) return false;
+		const planning = getPath(RC.config.instance, 'planning') || {};
+		if (!getPath(RC.config.instance, 'planning')) setPath(RC.config.instance, 'planning', planning);
+		if (!Array.isArray(planning.rhythms)) planning.rhythms = [];
+		if (planning.rhythms.some((r) => r.id === pending.id)) return false;
+		planning.rhythms.push(pending);
+		return true;
 	}
 
 	/* ---------- working hours: a table, one row per time window ---------- */
@@ -960,6 +1099,8 @@
 			attachPicker(form, f);
 			attachHours(form, f);
 			attachCategories(form, f);
+			attachChoices(form, f);
+			attachRhythm(form, f);
 		});
 		foldAdvanced(form, section, obj);
 	}
@@ -1032,7 +1173,10 @@
 				document.removeEventListener('rc:collections', refreshPickers);
 				return;
 			}
-			section.fields.forEach((f) => attachPicker(form, f));
+			section.fields.forEach((f) => {
+				attachPicker(form, f);
+				attachChoices(form, f);
+			});
 		};
 		document.addEventListener('rc:collections', refreshPickers);
 
@@ -1087,6 +1231,7 @@
 			if (!items().length && !editing) section.fields.filter((f) => f.first).forEach((f) => FIELD.write(form, f, true));
 		};
 		const fill = (obj) => {
+			pendingRhythms.delete(form);
 			fillForm(form, section, obj);
 			moveConfirmed.delete(form);
 			updateMove();
@@ -1186,6 +1331,8 @@
 			let changed = true;
 			// readForm let it through, so the user agreed to move it here.
 			let moved = false;
+			// A rhythm made from a template comes along with its context.
+			const rhythmAdded = addPendingRhythm(form, item);
 			if (movable && item[movable.key] === true) {
 				arr.filter((other) => other !== editing && other[movable.key] === true).forEach((other) => {
 					delete other[movable.key];
@@ -1193,7 +1340,7 @@
 				});
 			}
 			if (at >= 0) {
-				if (same(arr[at], item)) changed = moved;
+				if (same(arr[at], item)) changed = moved || rhythmAdded;
 				else arr[at] = item;
 			} else {
 				arr.push(item);
@@ -1276,5 +1423,5 @@
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
 
-	RC.configui = { specs: SPECS, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
+	RC.configui = { specs: SPECS, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();
