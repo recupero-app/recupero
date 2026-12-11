@@ -36,7 +36,7 @@
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
 		}
 		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
-		if (view) out.push(el('h2', { text: t('this_week') }), ...weekGrid(view, { days: 7, instance: file.instance || RC.config.instance }));
+		if (view) out.push(el('h2', { text: t('planned_days') }), ...planView(view, file.instance || RC.config.instance));
 
 		const titles = {};
 		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
@@ -221,20 +221,12 @@
 	views.contextWindows = contextWindows;
 	views.hourRange = hourRange;
 
-	/* The planned blocks and busy times as calendar columns, plus a legend.
-	   With `days`, that many days from today, empty ones included (status);
-	   without, the days that have entries, at most 14 (preview). The hours
-	   drawn hold the entries and the windows of `instance`'s contexts on
-	   those days with an hour before and after, at least eight. */
-	function weekGrid(view, options) {
-		const tz = view.timezone;
-		const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
-		const minutesOfDay = (iso) => {
-			const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
-			const get = (type) => Number(parts.find((p) => p.type === type).value);
-			return get('hour') * 60 + get('minute');
-		};
-		// Each context keeps its colour: its place in the configuration.
+	const dayKeyIn = (tz, iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
+
+	/* The blocks and busy times of a plan as entries for the week grid and
+	   the list, and a legend of the given entries. Each context keeps its
+	   colour: its place in the configuration. */
+	function planEntries(view) {
 		const contexts = ((RC.config.instance && RC.config.instance.contexts) || []).map((c) => c.id);
 		const colour = (id) => {
 			if (!contexts.includes(id)) contexts.push(id);
@@ -242,17 +234,38 @@
 		};
 		const entries = view.blocks.map((b) => ({ start: b.start, end: b.end, title: blockTitle(b), cls: b.travel ? 'rc-travel' : colour(b.context), context: b.travel ? null : b.context }))
 			.concat(view.busy.map((b) => ({ start: b.start, end: b.end, title: b.title || t('busy'), cls: 'rc-busy' })));
+		const legend = (list) => {
+			const shown = new Set(list.map((e) => (e.context === undefined ? 'busy' : e.context === null ? 'travel' : 'ctx:' + e.context)));
+			return el('ul', { class: 'rc-legend' }, contexts.filter((id) => shown.has('ctx:' + id)).map((id) => el('li', { class: colour(id), text: id })).concat([
+				shown.has('travel') ? el('li', { class: 'rc-travel', text: t('travel') }) : null,
+				shown.has('busy') ? el('li', { class: 'rc-busy', text: t('busy_other') }) : null,
+			]));
+		};
+		return { entries, legend };
+	}
+
+	/* The planned blocks and busy times as calendar columns, plus a legend.
+	   One column for each of `keys` (YYYY-MM-DD), the ones outside `range`
+	   ([first, last]) greyed out.
+	   The hours drawn hold the entries and the windows of `instance`'s
+	   contexts on those days with an hour before and after, at least
+	   eight. */
+	function weekGrid(view, options) {
+		const tz = view.timezone;
+		const dayKey = (iso) => dayKeyIn(tz, iso);
+		const minutesOfDay = (iso) => {
+			const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
+			const get = (type) => Number(parts.find((p) => p.type === type).value);
+			return get('hour') * 60 + get('minute');
+		};
+		const { entries, legend } = planEntries(view);
 		const days = {};
 		entries.forEach((e) => {
 			const key = dayKey(e.start);
 			(days[key] = days[key] || []).push(e);
 		});
 		const today = dayKey(new Date().toISOString());
-		let keys = Object.keys(days).sort().slice(0, 14);
-		if (options && options.days) {
-			const [y, m, d] = today.split('-').map(Number);
-			keys = Array.from({ length: options.days }, (_, i) => new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10));
-		}
+		const keys = options.keys;
 		const span = (e, key) => {
 			const start = minutesOfDay(e.start);
 			const end = dayKey(e.end) === key ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
@@ -261,7 +274,7 @@
 
 		const [from, to] = hourRange(
 			keys.flatMap((key) => (days[key] || []).map((e) => span(e, key))),
-			contextWindows(options && options.instance, keys),
+			contextWindows(options.instance, keys),
 		);
 		const height = (to - from) * HOUR_PX + 'px';
 		const top = (minutes) => (minutes / 60 - from) * HOUR_PX;
@@ -276,7 +289,7 @@
 		}
 		const grid = el('div', { class: 'rc-week' }, [el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody])]);
 		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
-		const shown = new Set();
+		const range = options.range;
 		keys.forEach((key) => {
 			const date = new Date(key + 'T12:00:00Z');
 			const format = (opts) => date.toLocaleDateString(undefined, Object.assign({ timeZone: 'UTC' }, opts));
@@ -295,16 +308,115 @@
 				node.style.top = top(start) + 'px';
 				node.style.height = Math.max(14, (end - start) / 60 * HOUR_PX) + 'px';
 				body.appendChild(node);
-				shown.add(e.context === undefined ? 'busy' : e.context === null ? 'travel' : 'ctx:' + e.context);
 			});
-			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') }, [head, body]));
+			const outside = range && (key < range[0] || key > range[1]);
+			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') + (outside ? ' rc-outside' : '') }, [head, body]));
 		});
 
-		const legend = el('ul', { class: 'rc-legend' }, contexts.filter((id) => shown.has('ctx:' + id)).map((id) => el('li', { class: colour(id), text: id })).concat([
-			shown.has('travel') ? el('li', { class: 'rc-travel', text: t('travel') }) : null,
-			shown.has('busy') ? el('li', { class: 'rc-busy', text: t('busy_other') }) : null,
-		]));
-		return [el('div', { class: 'rc-week-scroll' }, [grid]), legend];
+		return [el('div', { class: 'rc-week-scroll' }, [grid]), legend(keys.flatMap((key) => days[key] || []))];
+	}
+
+	const addDays = (key, n) => {
+		const [y, m, d] = key.split('-').map(Number);
+		return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+	};
+
+	/* The first day of the week, 0 for Sunday to 6: the browser language's,
+	   Monday where the browser does not tell. A setting of the user's will
+	   take precedence here. */
+	function firstWeekday() {
+		const locale = typeof Intl.Locale === 'function' ? new Intl.Locale(navigator.language || 'en') : null;
+		const info = locale && (typeof locale.getWeekInfo === 'function' ? locale.getWeekInfo() : locale.weekInfo);
+		return info && info.firstDay ? info.firstDay % 7 : 1;
+	}
+
+	/* The weeks, seven days (YYYY-MM-DD) each starting on weekday
+	   `weekStart` (0 for Sunday), that hold the days from `first` to `last`. */
+	function weeksOf(first, last, weekStart) {
+		const weekday = new Date(first + 'T12:00:00Z').getUTCDay();
+		const weeks = [];
+		for (let start = addDays(first, -((weekday - weekStart + 7) % 7)); start <= last; start = addDays(start, 7)) {
+			weeks.push(Array.from({ length: 7 }, (_, i) => addDays(start, i)));
+		}
+		return weeks;
+	}
+	views.weeksOf = weeksOf;
+
+	/* The planned days, from today to the end of the horizon: one week at a
+	   time, or as a list of the days with entries. More than a week starts
+	   as the list; a switch to the other is kept while the page is open. */
+	let planMode = null;
+	function planView(view, instance) {
+		const tz = view.timezone;
+		const { entries, legend } = planEntries(view);
+		const first = dayKeyIn(tz, new Date().toISOString());
+		const last = [dayKeyIn(tz, new Date(Date.parse(view.horizon_end) - 1).toISOString())]
+			.concat(entries.map((e) => dayKeyIn(tz, e.start)))
+			.reduce((a, b) => (a > b ? a : b), first);
+		const weeks = weeksOf(first, last, firstWeekday());
+		const total = Math.round((Date.parse(last) - Date.parse(first)) / 864e5) + 1;
+		let mode = planMode || (total > 7 ? 'list' : 'week');
+		let page = 0;
+
+		const noon = (key) => new Date(key + 'T12:00:00Z');
+		const dateFormat = (opts) => new Intl.DateTimeFormat(undefined, Object.assign({ timeZone: 'UTC' }, opts));
+		const period = (a, b) => dateFormat({ day: 'numeric', month: 'short' }).formatRange(noon(a), noon(b));
+		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+
+		const body = el('div');
+		const label = el('b', { class: 'rc-plan-range' });
+		const count = el('span', { class: 'rc-muted' });
+		const prev = RC.button('‹', () => { page--; render(); }, 'secondary');
+		const next = RC.button('›', () => { page++; render(); }, 'secondary');
+		prev.setAttribute('aria-label', t('week_previous'));
+		next.setAttribute('aria-label', t('week_next'));
+		const pager = el('span', { class: 'rc-pager' }, [prev, label, next, count]);
+		const show = (to) => () => { mode = planMode = to; render(); };
+		const weekButton = RC.button(t('preview_week'), show('week'), 'secondary');
+		const listButton = RC.button(t('preview_list'), show('list'), 'secondary');
+		const switcher = el('span', { class: 'rc-switch', role: 'group', 'aria-label': t('preview_view') }, [weekButton, listButton]);
+		const summary = el('span', { class: 'rc-muted', text: period(first, last) + ' · ' + t('preview_days', { count: total }) });
+
+		const list = () => {
+			const days = {};
+			entries.map((e) => [dayKeyIn(tz, e.start), e])
+				.filter(([key]) => key >= first && key <= last)
+				.sort((a, b) => Date.parse(a[1].start) - Date.parse(b[1].start))
+				.forEach(([key, e]) => { (days[key] = days[key] || []).push(e); });
+			const keys = Object.keys(days).sort();
+			if (!keys.length) return [el('p', { class: 'rc-muted', text: t('preview_nothing') })];
+			return [el('ol', { class: 'rc-agenda' }, keys.map((key) => el('li', { class: key === first ? 'rc-today' : '' }, [
+				el('time', { datetime: key, text: dateFormat({ weekday: 'short', day: 'numeric', month: 'short' }).format(noon(key)) }),
+				el('ul', {}, days[key].map((e) => {
+					// The chip shows the start; the time span is read out and in the tooltip.
+					const when = clock(e.start) + '–' + clock(e.end);
+					return el('li', { class: 'rc-chip ' + e.cls, title: when + ': ' + e.title }, [
+						el('span', { class: 'rc-sr', text: when + ': ' }),
+						el('time', { datetime: e.start, 'aria-hidden': 'true', text: clock(e.start) }),
+						' ' + e.title,
+					]);
+				})),
+			]))), legend(keys.flatMap((key) => days[key]))];
+		};
+
+		const render = () => {
+			weekButton.setAttribute('aria-pressed', String(mode === 'week'));
+			listButton.setAttribute('aria-pressed', String(mode === 'list'));
+			pager.hidden = mode !== 'week';
+			summary.hidden = mode === 'week';
+			if (mode === 'week') {
+				const keys = weeks[page];
+				label.textContent = period(keys[0], keys[6]);
+				count.textContent = t('week_of', { n: page + 1, count: weeks.length });
+				prev.disabled = page === 0;
+				next.disabled = page === weeks.length - 1;
+				body.replaceChildren(...weekGrid(view, { keys: keys, range: [first, last], instance: instance }));
+			} else {
+				body.replaceChildren(...list());
+			}
+		};
+		render();
+		return [el('div', { class: 'rc-plan-bar' }, [pager, summary, switcher]), body];
 	}
 
 	views.preview = function (root) {
@@ -334,7 +446,7 @@
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
-			out.push(...weekGrid(data, { instance: instance }));
+			out.push(...planView(data, instance));
 			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
 				el('td', { text: task.title }),
 				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
