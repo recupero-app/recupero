@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # Builds the end-to-end test that drives a running UI and worker against
-# the sandbox (github.com/recupero-app/sandbox).
+# the sandbox (github.com/schreibtischhelden/caldav-sandbox-baikal).
 sandbox-tests = []
 
 [dependencies]

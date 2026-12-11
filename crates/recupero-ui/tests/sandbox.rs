@@ -1,7 +1,8 @@
 //! Drives a running UI and worker over HTTP against the sandbox
-//! (github.com/recupero-app/sandbox): login with token and TOTP, a
-//! connection test, a preview, saving a configuration, the worker taking it
-//! up and planning, a conflicting save and the backups.
+//! (github.com/schreibtischhelden/caldav-sandbox-baikal):
+//! login with token and TOTP, a connection test, a preview, saving a
+//! configuration, the worker taking it up and planning, a conflicting save
+//! and the backups.
 //!
 //! Needs `RECUPERO_UI_URL`, `RECUPERO_UI_TOKEN`, `RECUPERO_UI_TOTP` (base32),
 //! `RECUPERO_SANDBOX_URL`, `RECUPERO_SANDBOX_USER`, the sandbox password as

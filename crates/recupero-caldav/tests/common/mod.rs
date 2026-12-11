@@ -1,5 +1,6 @@
 //! Helpers shared by the tests that use `fixtures/`: copies of the to-dos of
-//! the sandbox's default scenario (github.com/recupero-app/sandbox,
+//! the sandbox's default scenario
+//! (github.com/schreibtischhelden/caldav-sandbox-baikal,
 //! `scenarios/default/tasks/`). The `sandbox` test checks that the copies
 //! still match the sandbox.
 

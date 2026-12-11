@@ -1,7 +1,8 @@
 //! Parses the to-dos of the sandbox's default scenario
-//! (github.com/recupero-app/sandbox, `scenarios/default/tasks/`). The files
-//! in `fixtures/` are copies of the seed; like the seed script, the test
-//! fills in the `{{DAY±n}}` placeholders relative to a seed date.
+//! (github.com/schreibtischhelden/caldav-sandbox-baikal,
+//! `scenarios/default/tasks/`). The files in `fixtures/` are copies of the
+//! seed; like the seed script, the test fills in the `{{DAY±n}}`
+//! placeholders relative to a seed date.
 
 mod common;
 
