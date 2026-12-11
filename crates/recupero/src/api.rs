@@ -935,4 +935,133 @@ mod tests {
         assert!(calendar.error.unwrap().contains("no target calendar"));
         assert_eq!(call(addr, "DELETE", "/v1/preview/nope", "").0, 404);
     }
+
+    /// As Baïkal: the calendars `/cal/admin-*/` were created on its
+    /// administration page, so every request with `<c:expand>` on them
+    /// fails; `/cal/gone-*/` do not exist. Each calendar holds one event,
+    /// tomorrow at 09:00 UTC, whose `SUMMARY` is the calendar's name.
+    fn baikal_with_admin_calendars(expected: String) -> TestServer {
+        let tomorrow = Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_hours(24))
+            .unwrap()
+            .strftime("%Y%m%d")
+            .to_string();
+        TestServer::start(move |seen| {
+            if seen.authorization.as_deref() != Some(expected.as_str()) {
+                return Reply::status(401);
+            }
+            let path = seen.path.as_str();
+            let Some(name) = path.strip_prefix("/cal/").and_then(|p| p.strip_suffix('/')) else {
+                return Reply::status(404);
+            };
+            if name.starts_with("gone-") {
+                return Reply::status(404);
+            }
+            if seen.method == "PROPFIND" {
+                return Reply::multistatus(&format!(
+                    r#"<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+                ));
+            }
+            if name.starts_with("admin-") && seen.body.contains("<c:expand") {
+                return Reply::status(500);
+            }
+            let href = format!("{path}event.ics");
+            if seen.body.contains("calendar-multiget") && !seen.body.contains(&href) {
+                return Reply::multistatus("");
+            }
+            Reply::multistatus(&format!(
+                "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"1\"</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:{tomorrow}T090000Z\r\nDTEND:{tomorrow}T100000Z\r\nSUMMARY:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            ))
+        })
+    }
+
+    fn preview_of_calendars(addr: SocketAddr, url: &str, names: &[&str]) -> PlanView {
+        let calendars: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                serde_json::json!({
+                    "id": name,
+                    "account": "home",
+                    "collection": format!("/cal/{name}/"),
+                    "role": "busy",
+                })
+            })
+            .collect();
+        let body = serde_json::json!({"instance": {
+            "schema_version": 3,
+            "timezone": "UTC",
+            "accounts": [account("home", url, "home_pw")],
+            "calendars": calendars,
+        }});
+        let (status, answer) = call(addr, "POST", "/v1/preview", &body.to_string());
+        assert_eq!(status, 200, "{answer}");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    #[test]
+    fn preview_shows_calendars_the_server_cannot_expand_without_failing_them() {
+        // Arrange
+        let secret = password();
+        let (dir, _shared, addr) = start();
+        let server = baikal_with_admin_calendars(basic("u", &secret));
+        save(
+            &dir,
+            &serde_json::json!([account("home", &server.url(), "home_pw")]),
+            &[("home_pw", &secret)],
+        );
+
+        // Act
+        let view = preview_of_calendars(addr, &server.url(), &["admin-a", "admin-b", "plain"]);
+
+        // Assert
+        assert_eq!(view.errors, Vec::<String>::new());
+        let mut busy: Vec<(&str, Option<&str>)> = view
+            .busy
+            .iter()
+            .map(|b| (b.calendar.as_str(), b.title.as_deref()))
+            .collect();
+        busy.sort_unstable();
+        assert_eq!(
+            busy,
+            [
+                ("admin-a", Some("admin-a")),
+                ("admin-b", Some("admin-b")),
+                ("plain", Some("plain")),
+            ]
+        );
+        assert!(
+            server
+                .seen()
+                .iter()
+                .any(|s| s.path == "/cal/admin-a/" && s.body.contains("calendar-multiget")),
+            "read without expansion"
+        );
+    }
+
+    #[test]
+    fn preview_names_the_calendars_that_failed() {
+        // Arrange
+        let secret = password();
+        let (dir, _shared, addr) = start();
+        let server = baikal_with_admin_calendars(basic("u", &secret));
+        save(
+            &dir,
+            &serde_json::json!([account("home", &server.url(), "home_pw")]),
+            &[("home_pw", &secret)],
+        );
+
+        // Act
+        let one = preview_of_calendars(addr, &server.url(), &["admin-a", "gone-a"]);
+        let two = preview_of_calendars(addr, &server.url(), &["admin-a", "gone-a", "gone-b"]);
+
+        // Assert
+        assert_eq!(one.errors.len(), 1, "{:?}", one.errors);
+        assert!(
+            one.errors[0].starts_with("calendar \"gone-a\": "),
+            "{:?}",
+            one.errors
+        );
+        assert_eq!(two.errors, ["2 calendars failed: \"gone-a\", \"gone-b\""]);
+        assert_eq!(two.busy.len(), 1, "{:?}", two.busy);
+    }
 }

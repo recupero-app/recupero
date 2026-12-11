@@ -36,7 +36,7 @@
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
 		}
 		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
-		if (view) out.push(el('h2', { text: t('this_week') }), ...weekGrid(view, { days: 7 }));
+		if (view) out.push(el('h2', { text: t('planned_days') }), ...planView(view, file.instance || RC.config.instance));
 
 		const titles = {};
 		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
@@ -177,6 +177,49 @@
 
 	const HOUR_PX = 48;
 	const MIN_HOURS = 8;
+	const WINDOW_MARGIN = 60;
+	const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+	/* The planning windows of the instance's contexts on the given days
+	   (YYYY-MM-DD) as [start, end] minutes of the day. Without contexts the
+	   worker plans Monday to Friday, 09:00 to 17:00. */
+	function contextWindows(instance, keys) {
+		const contexts = (instance && instance.planning && instance.planning.contexts) || [];
+		const minutes = (clock) => {
+			const [h, m] = String(clock).split(':').map(Number);
+			return h * 60 + m;
+		};
+		return keys.flatMap((key) => {
+			const day = (new Date(key + 'T12:00:00Z').getUTCDay() + 6) % 7;
+			if (!contexts.length) return day < 5 ? [[9 * 60, 17 * 60]] : [];
+			return contexts.flatMap((c) => {
+				const hours = c.hours && c.hours[DAY_NAMES[day]];
+				return ((hours && hours.windows) || []).map((w) => [minutes(w.start), minutes(w.end)]);
+			});
+		}).filter(([start, end]) => start < end);
+	}
+
+	/* The whole hours [from, to) that hold the entries and the windows with
+	   WINDOW_MARGIN before and after, at least MIN_HOURS. */
+	function hourRange(entries, windows) {
+		let first = 24 * 60;
+		let last = 0;
+		const padded = (windows || []).map(([start, end]) => [Math.max(0, start - WINDOW_MARGIN), Math.min(24 * 60, end + WINDOW_MARGIN)]);
+		entries.concat(padded).forEach(([start, end]) => {
+			first = Math.min(first, start);
+			last = Math.max(last, end);
+		});
+		if (first >= last) [first, last] = [8 * 60, 18 * 60];
+		let from = Math.floor(first / 60);
+		let to = Math.ceil(last / 60);
+		while (to - from < MIN_HOURS) {
+			if (to < 24) to++;
+			if (to - from < MIN_HOURS && from > 0) from--;
+		}
+		return [from, to];
+	}
+	views.contextWindows = contextWindows;
+	views.hourRange = hourRange;
 
 	const dayKeyIn = (tz, iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
 
@@ -202,10 +245,11 @@
 	}
 
 	/* The planned blocks and busy times as calendar columns, plus a legend.
-	   With `days`, that many days from today, empty ones included (status);
-	   with `keys`, those days (YYYY-MM-DD), the ones outside `range`
-	   ([first, last]) greyed out (preview). Only the hours with entries are
-	   drawn, at least eight. */
+	   One column for each of `keys` (YYYY-MM-DD), the ones outside `range`
+	   ([first, last]) greyed out.
+	   The hours drawn hold the entries and the windows of `instance`'s
+	   contexts on those days with an hour before and after, at least
+	   eight. */
 	function weekGrid(view, options) {
 		const tz = view.timezone;
 		const dayKey = (iso) => dayKeyIn(tz, iso);
@@ -221,31 +265,17 @@
 			(days[key] = days[key] || []).push(e);
 		});
 		const today = dayKey(new Date().toISOString());
-		let keys = (options && options.keys) || [];
-		if (options && options.days) {
-			const [y, m, d] = today.split('-').map(Number);
-			keys = Array.from({ length: options.days }, (_, i) => new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10));
-		}
+		const keys = options.keys;
 		const span = (e, key) => {
 			const start = minutesOfDay(e.start);
 			const end = dayKey(e.end) === key ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
 			return [start, end];
 		};
 
-		let first = 24 * 60;
-		let last = 0;
-		keys.forEach((key) => (days[key] || []).forEach((e) => {
-			const [start, end] = span(e, key);
-			first = Math.min(first, start);
-			last = Math.max(last, end);
-		}));
-		if (first >= last) [first, last] = [8 * 60, 18 * 60];
-		let from = Math.floor(first / 60);
-		let to = Math.ceil(last / 60);
-		while (to - from < MIN_HOURS) {
-			if (to < 24) to++;
-			if (to - from < MIN_HOURS && from > 0) from--;
-		}
+		const [from, to] = hourRange(
+			keys.flatMap((key) => (days[key] || []).map((e) => span(e, key))),
+			contextWindows(options.instance, keys),
+		);
 		const height = (to - from) * HOUR_PX + 'px';
 		const top = (minutes) => (minutes / 60 - from) * HOUR_PX;
 
@@ -259,7 +289,7 @@
 		}
 		const grid = el('div', { class: 'rc-week' }, [el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody])]);
 		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
-		const range = options && options.range;
+		const range = options.range;
 		keys.forEach((key) => {
 			const date = new Date(key + 'T12:00:00Z');
 			const format = (opts) => date.toLocaleDateString(undefined, Object.assign({ timeZone: 'UTC' }, opts));
@@ -316,7 +346,7 @@
 	   time, or as a list of the days with entries. More than a week starts
 	   as the list; a switch to the other is kept while the page is open. */
 	let planMode = null;
-	function planView(view) {
+	function planView(view, instance) {
 		const tz = view.timezone;
 		const { entries, legend } = planEntries(view);
 		const first = dayKeyIn(tz, new Date().toISOString());
@@ -380,7 +410,7 @@
 				count.textContent = t('week_of', { n: page + 1, count: weeks.length });
 				prev.disabled = page === 0;
 				next.disabled = page === weeks.length - 1;
-				body.replaceChildren(...weekGrid(view, { keys: keys, range: [first, last] }));
+				body.replaceChildren(...weekGrid(view, { keys: keys, range: [first, last], instance: instance }));
 			} else {
 				body.replaceChildren(...list());
 			}
@@ -416,7 +446,7 @@
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
-			out.push(...planView(data));
+			out.push(...planView(data, instance));
 			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
 				el('td', { text: task.title }),
 				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
