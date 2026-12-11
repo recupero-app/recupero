@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { lockPackages, mergeSboms, vendoredComponents } from '../scripts/sbom.mjs';
+import { fontComponents, lockPackages, mergeSboms, vendoredComponents } from '../scripts/sbom.mjs';
 
 const lock = {
   lockfileVersion: 3,
@@ -72,4 +72,14 @@ test('the front end becomes a dependency of the crate', () => {
     { ref: 'mp', dependsOn: [] },
   ]);
   assert.throws(() => mergeSboms(crate, { ...site, components: [{ 'bom-ref': 'serde' }] }), /duplicate/);
+});
+
+test('fonts become one component per package', () => {
+  const components = fontComponents(['ibm-plex-mono-latin-400-normal.woff2', 'inter-latin-wght-normal.woff2']);
+  assert.deepEqual(components.map((c) => c.purl), [
+    'pkg:npm/%40fontsource/ibm-plex-mono@5.3.0',
+    'pkg:npm/%40fontsource-variable/inter@5.3.0',
+  ]);
+  assert.deepEqual(components[0].licenses, [{ license: { id: 'OFL-1.1' } }]);
+  assert.throws(() => fontComponents(['other.woff2']), /font unknown/);
 });

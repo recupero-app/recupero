@@ -82,6 +82,14 @@
 		return day;
 	}
 
+	/* Minutes as hours and minutes: 390 → "6h 30m". */
+	function formatDuration(total) {
+		const h = Math.floor(total / 60);
+		const m = total % 60;
+		if (!h) return m + 'm';
+		return m ? h + 'h ' + m + 'm' : h + 'h';
+	}
+
 	/* A field descriptor maps one form field to a key:
 	     { name, key, type, required, min, max, check, fallback, unique,
 	       onlyOne, always }
@@ -224,11 +232,11 @@
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true },
 			].concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' }))).concat([
-				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars') },
-				{ name: 'event_categories', key: 'event_categories', type: 'list' },
-				{ name: 'task_lists', key: 'task_sources', type: 'list', options: () => ids('task_sources') },
-				{ name: 'task_categories', key: 'task_categories', type: 'list' },
-				{ name: 'rhythm', key: 'rhythm', check: checkId, options: () => ids('planning.rhythms') },
+				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars'), advanced: true },
+				{ name: 'event_categories', key: 'event_categories', type: 'list', advanced: true },
+				{ name: 'task_lists', key: 'task_sources', type: 'list', options: () => ids('task_sources'), advanced: true },
+				{ name: 'task_categories', key: 'task_categories', type: 'list', advanced: true },
+				{ name: 'rhythm', key: 'rhythm', check: checkId, options: () => ids('planning.rhythms'), advanced: true },
 			]),
 		}],
 		planning: [{
@@ -401,6 +409,166 @@
 		datalist.replaceChildren(...f.options().map((v) => RC.el('option', { value: v })));
 	}
 
+	/* ---------- working hours: one row per weekday ---------- */
+
+	const clockMinutes = (s) => {
+		const [h, m] = s.split(':').map(Number);
+		return h * 60 + m;
+	};
+	const clockText = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+
+	/* The text field of a weekday ("08:00-12:00 / 480") stays the value the
+	   form reads; it is hidden, and a row edits it: the time windows as
+	   from–to pickers, the daily budget in hours and minutes, and the sum of
+	   the windows. A time picker cannot show 24:00, so an end of 00:00
+	   means midnight at the end of the day. */
+	function attachHours(form, f) {
+		if (f.type !== 'hours') return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input || input.tagName !== 'INPUT') return;
+		let row = input.closest('.rc-day-row');
+		if (!row) {
+			const label = form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
+			let set = label && label.previousElementSibling;
+			if (!set || !set.classList.contains('rc-hours-set')) {
+				set = RC.el('fieldset', { class: 'rc-hours-set' }, [RC.el('legend', { text: t('working_hours') })]);
+				(label || input).before(set);
+			}
+			row = RC.el('div', { class: 'rc-day-row' });
+			set.appendChild(row);
+			if (label) {
+				label.removeAttribute('for');
+				label.id = input.id + '-label';
+				row.appendChild(label);
+			}
+			input.type = 'hidden';
+			row.appendChild(input);
+			row.appendChild(RC.el('div', { class: 'rc-day-edit', role: 'group', 'aria-labelledby': input.id + '-label' }));
+		}
+		let day;
+		try {
+			day = textToHours(input.value) || { windows: [] };
+		} catch (e) {
+			day = { windows: [] };
+		}
+		renderHours(row, input, day);
+	}
+
+	function renderHours(row, input, day) {
+		const edit = row.querySelector('.rc-day-edit');
+		const windows = day.windows.map((w) => ({ start: w.start, end: w.end === '24:00' ? '00:00' : w.end }));
+		const ranges = RC.el('div', { class: 'rc-day-windows' });
+		const total = RC.el('span', { class: 'rc-day-total' });
+		const hoursIn = RC.el('input', { type: 'number', min: 0, max: 24, inputmode: 'numeric', 'aria-label': t('budget_hours') });
+		const minutesIn = RC.el('input', { type: 'number', min: 0, max: 59, step: 5, inputmode: 'numeric', 'aria-label': t('budget_minutes') });
+		if (day.max_minutes != null) {
+			hoursIn.value = Math.floor(day.max_minutes / 60);
+			minutesIn.value = day.max_minutes % 60;
+		}
+		const endOf = (w) => (w.end === '00:00' ? 1440 : clockMinutes(w.end));
+		const showTotal = () => {
+			const sum = windows.reduce((s, w) => (w.start && w.end ? s + Math.max(0, endOf(w) - clockMinutes(w.start)) : s), 0);
+			total.textContent = windows.length ? formatDuration(sum) : '';
+		};
+
+		// Writes the row back into the hidden field, which checks it.
+		const sync = () => {
+			const text = windows.map((w) => w.start + '-' + (w.end === '00:00' ? '24:00' : w.end)).join(', ');
+			const h = hoursIn.value.trim();
+			const m = minutesIn.value.trim();
+			let budget = '';
+			if (h || m) budget = ' / ' + ((Number(h) || 0) * 60 + (Number(m) || 0) || 'none');
+			input.value = windows.length ? text + budget : '';
+			showTotal();
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		};
+		const redraw = () => {
+			sync();
+			renderHours(row, input, textToHoursLoose(input.value));
+			const last = row.querySelectorAll('.rc-range input');
+			if (last.length) last[last.length - 2].focus();
+			else row.querySelector('.rc-day-add').focus();
+		};
+
+		windows.forEach((w, i) => {
+			const from = RC.el('input', { type: 'time', value: w.start, 'aria-label': t('window_from'), onchange: () => { w.start = from.value; sync(); } });
+			const to = RC.el('input', { type: 'time', value: w.end, 'aria-label': t('window_to'), onchange: () => { w.end = to.value; sync(); } });
+			const drop = RC.button('×', () => {
+				windows.splice(i, 1);
+				redraw();
+			}, 'rc-range-remove');
+			drop.setAttribute('aria-label', t('remove_window'));
+			ranges.appendChild(RC.el('span', { class: 'rc-range' }, [from, RC.el('span', { class: 'rc-range-dash', 'aria-hidden': 'true', text: '–' }), to, drop]));
+		});
+		if (!windows.length) ranges.appendChild(RC.el('span', { class: 'rc-muted rc-day-off', text: t('day_off') }));
+		const lastEnd = windows.length ? endOf(windows[windows.length - 1]) : 0;
+		const add = RC.button(windows.length ? '+' : t('add_hours'), () => {
+			const start = windows.length && Number.isFinite(lastEnd) ? lastEnd : 9 * 60;
+			const end = windows.length ? Math.min(start + 60, 1440) : 17 * 60;
+			windows.push({ start: clockText(start), end: end === 1440 ? '00:00' : clockText(end) });
+			redraw();
+		}, 'secondary rc-day-add');
+		if (windows.length) add.setAttribute('aria-label', t('add_window'));
+		add.disabled = windows.length > 0 && lastEnd >= 1440;
+		ranges.appendChild(add);
+
+		const budget = RC.el('span', { class: 'rc-day-budget', hidden: !windows.length }, [
+			RC.el('span', { class: 'rc-muted', text: t('budget_max') }),
+			hoursIn, RC.el('span', { text: 'h' }),
+			minutesIn, RC.el('span', { text: 'm' }),
+		]);
+		hoursIn.addEventListener('change', sync);
+		minutesIn.addEventListener('change', sync);
+		edit.replaceChildren(ranges, total, budget);
+		showTotal();
+	}
+
+	/* The windows of a row as typed so far, even if not valid yet. */
+	function textToHoursLoose(text) {
+		const [windowsText, maxText] = String(text || '').split('/');
+		const windows = list(windowsText).map((w) => {
+			const [start, end] = w.split('-');
+			return { start: start || '', end: end || '' };
+		});
+		const max = parseInt(maxText, 10);
+		return { windows: windows, max_minutes: Number.isNaN(max) ? undefined : max };
+	}
+
+	/* ---------- advanced options: folded away ---------- */
+
+	/* Fields marked `advanced` go into a closed <details>; its summary says
+	   which of them are set, so that nothing set is hidden unnoticed. */
+	function foldAdvanced(form, section, obj) {
+		const fields = section.fields.filter((f) => f.advanced);
+		if (!fields.length || !form.querySelector('[name="' + CSS.escape(fields[0].name) + '"]')) return;
+		let box = form.querySelector('details.rc-advanced');
+		if (!box) {
+			box = RC.el('details', { class: 'rc-advanced' }, [RC.el('summary', {}, [t('advanced_options'), RC.el('span', { class: 'rc-advanced-set' })])]);
+			let placed = false;
+			fields.forEach((f) => {
+				const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+				if (!input) return;
+				const label = form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
+				if (!placed) {
+					(label || input).before(box);
+					placed = true;
+				}
+				const extras = [];
+				for (let n = input.nextElementSibling; n && (n.tagName === 'DATALIST' || n.classList.contains('rc-picker')); n = n.nextElementSibling) extras.push(n);
+				box.append(...[label, input].concat(extras).filter(Boolean));
+			});
+		}
+		const set = fields.filter((f) => {
+			const v = getPath(obj || {}, f.key);
+			return v != null && !(Array.isArray(v) && !v.length) && v !== '';
+		}).map((f) => {
+			const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+			const label = input && form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
+			return label ? label.textContent.trim() : f.name;
+		});
+		box.querySelector('.rc-advanced-set').textContent = set.length ? ' · ' + set.join(', ') : '';
+	}
+
 	/* ---------- field errors ---------- */
 
 	let errorCount = 0;
@@ -408,7 +576,9 @@
 	function showError(form, f, message) {
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
 		if (!input) return;
-		const holder = input.closest('fieldset') || input;
+		const holder = input.closest('.rc-day-row, fieldset') || input;
+		const box = input.closest('details');
+		if (message && box) box.open = true;
 		let note = holder.parentNode.querySelector('[data-rc-error="' + CSS.escape(f.name) + '"]');
 		if (message) {
 			input.setAttribute('aria-invalid', 'true');
@@ -461,7 +631,11 @@
 			FIELD.write(form, f, FIELD.show(f, obj || {}));
 			showError(form, f, null);
 		});
-		section.fields.forEach((f) => attachPicker(form, f));
+		section.fields.forEach((f) => {
+			attachPicker(form, f);
+			attachHours(form, f);
+		});
+		foldAdvanced(form, section, obj);
 	}
 
 	/* ---------- object sections: applied as typed ---------- */
@@ -607,7 +781,9 @@
 			const item = Object.assign({}, section.defaults || {}, RC.clone(editing) || {});
 			if (!readForm(form, section, item, editing)) {
 				RC.message(outcome, t('not_applied'), 'error');
-				const first = form.querySelector('[aria-invalid="true"]');
+				const invalid = form.querySelector('[aria-invalid="true"]');
+				// A weekday's field is hidden; its row has the pickers.
+				const first = invalid && invalid.type === 'hidden' ? invalid.parentNode.querySelector('input:not([type=hidden]), button') : invalid;
 				if (first) first.focus();
 				return;
 			}

@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#3b6ea5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M8 14h4v4H8z"/></svg>
+<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="recuperoIconGradient" x1="94.64" y1="80" x2="25.36" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#2AB484"/><stop offset="100%" stop-color="#D64545"/></linearGradient></defs>
+<path d="M 60 20 A 40 40 0 0 1 94.64 80" fill="none" stroke="#2AB484" stroke-width="7.5" stroke-linecap="round"/>
+<path d="M 94.64 80 A 40 40 0 0 1 25.36 40" fill="none" stroke="url(#recuperoIconGradient)" stroke-width="7.5" stroke-linecap="round"/>
+<line x1="60" y1="60" x2="60" y2="38" stroke="#0E9F7C" stroke-width="5.5" stroke-linecap="round"/>
+<line x1="60" y1="60" x2="78" y2="48" stroke="#0E9F7C" stroke-width="5.5" stroke-linecap="round"/>
+</svg>

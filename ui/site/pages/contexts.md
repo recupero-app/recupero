@@ -1,10 +1,10 @@
 # Contexts & working hours
 
 Areas of life with their own planning hours, for example work and private
-time. Hours per weekday are windows such as `08:00-12:00, 13:00-17:30`,
-optionally followed by a daily budget in minutes: `08:00-17:00 / 480`.
-An empty day plans nothing. Without any context, Monday to Friday 09:00 to
-17:00 is used.
+time. Each weekday has one or more time windows, from and to, and
+optionally a daily maximum in hours and minutes, such as 6h 30m. A day
+without a window plans nothing. An end of 00:00 means midnight at the end
+of the day. Without any context, Monday to Friday 09:00 to 17:00 is used.
 
 <div data-rc-list="0"></div>
 

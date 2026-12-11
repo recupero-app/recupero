@@ -1,1 +1,1 @@
-<small>Recupero configuration UI · <a href="LICENSE-markdown-pages.txt">markdown-pages.js licence</a></small>
+<small>Recupero configuration UI · <a href="LICENSE-markdown-pages.txt">markdown-pages.js licence</a> · fonts Inter and IBM Plex Mono under the SIL Open Font License (<a href="assets/fonts/Inter-OFL.txt">Inter</a>, <a href="assets/fonts/IBMPlexMono-OFL.txt">IBM Plex Mono</a>)</small>

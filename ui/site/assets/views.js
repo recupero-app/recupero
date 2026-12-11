@@ -23,10 +23,10 @@
 		const out = [];
 		const config = data.config;
 		const file = RC.config.file || {};
-		out.push(el('h2', { text: t('config_state') }), dl([
-			[t('config_state'), t('state_' + config.state)],
-			[t('planned_at'), RC.time(config.loaded_at)],
-		]));
+		const view = plan.status === 200 ? plan.data : null;
+		const writes = data.plan && data.plan.writes;
+
+		// What needs attention first, then the week as the worker planned it.
 		if (file.hash && config.active_hash !== file.hash) out.push(el('p', { class: 'rc-msg rc-warn', text: t('file_differs') }));
 		if (config.missing_secrets && config.missing_secrets.length) {
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('missing_secrets', { names: config.missing_secrets.join(', ') }) }));
@@ -35,6 +35,40 @@
 			const e = config.last_error;
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
 		}
+		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
+		if (view) out.push(el('h2', { text: t('this_week') }), ...weekGrid(view, { days: 7 }));
+
+		const titles = {};
+		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
+		if (data.plan) {
+			const p = data.plan;
+			const stat = (count, label, kind) => el('div', { class: 'rc-stat' + (count ? (kind ? ' rc-stat-' + kind : '') : ' rc-stat-none') }, [el('b', { text: String(count) }), el('span', { text: label })]);
+			out.push(el('h2', { text: t('plan') }), el('div', { class: 'rc-stats' }, [
+				stat(p.scheduled_task_count, t('scheduled')),
+				stat(p.conflict_count, t('conflicts'), 'warn'),
+				stat(p.deferred_task_count, t('deferred'), 'warn'),
+				stat(p.overdue_task_count, t('overdue'), 'error'),
+			]), dl([[t('planned_at'), RC.time(p.planned_at)]]));
+			if (p.conflicts.length) {
+				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
+			}
+			if (writes) {
+				out.push(el('h3', { text: t('writes') + ': ' + writes.calendar }));
+				out.push(el('p', { text: t('writes_counts', { created: writes.created, updated: writes.updated, deleted: writes.deleted, blocks: writes.block_count, fixed: writes.fixed_count }) }));
+				if (writes.error) out.push(el('p', { class: 'rc-msg rc-error', text: writes.error }));
+			}
+			out.push(el('h3', { text: t('calendars') }));
+			p.calendars.forEach((c) => out.push(el('p', { class: c.error ? 'rc-msg rc-error' : 'rc-muted', text: c.id + ': ' + (c.error || c.event_count + ' ' + t('events')) })));
+		}
+		if (view && view.blocks.length) {
+			const now = new Date().toISOString();
+			out.push(el('h2', { text: t('next_blocks') }), el('ul', { class: 'rc-blocks' }, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', {}, [el('time', { datetime: b.start, text: RC.time(b.start) }), el('span', { text: blockTitle(b) })]))));
+		}
+
+		out.push(el('h2', { text: t('config_state') }), dl([
+			[t('config_state'), t('state_' + config.state)],
+			[t('planned_at'), RC.time(config.loaded_at)],
+		]));
 
 		if (data.sync) {
 			const s = data.sync;
@@ -46,36 +80,6 @@
 			s.sources.forEach((src) => {
 				out.push(el('p', { class: src.error ? 'rc-msg rc-error' : 'rc-muted', text: src.id + ': ' + (src.error || t('open_tasks', { open: src.open_task_count, all: src.task_count })) }));
 			});
-		}
-
-		const titles = {};
-		const view = plan.status === 200 ? plan.data : null;
-		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
-		if (data.plan) {
-			const p = data.plan;
-			out.push(el('h2', { text: t('plan') }), dl([
-				[t('planned_at'), RC.time(p.planned_at)],
-				[t('scheduled'), String(p.scheduled_task_count)],
-				[t('conflicts'), String(p.conflict_count)],
-				[t('deferred'), String(p.deferred_task_count)],
-				[t('overdue'), String(p.overdue_task_count)],
-			]));
-			if (p.conflicts.length) {
-				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
-			}
-			if (p.writes) {
-				const w = p.writes;
-				out.push(el('h3', { text: t('writes') + ': ' + w.calendar }));
-				if (w.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
-				out.push(el('p', { text: t('writes_counts', { created: w.created, updated: w.updated, deleted: w.deleted, blocks: w.block_count, fixed: w.fixed_count }) }));
-				if (w.error) out.push(el('p', { class: 'rc-msg rc-error', text: w.error }));
-			}
-			out.push(el('h3', { text: t('calendars') }));
-			p.calendars.forEach((c) => out.push(el('p', { class: c.error ? 'rc-msg rc-error' : 'rc-muted', text: c.id + ': ' + (c.error || c.event_count + ' ' + t('events')) })));
-		}
-		if (view && view.blocks.length) {
-			const now = new Date().toISOString();
-			out.push(el('h2', { text: t('next_blocks') }), el('ul', {}, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', { text: RC.time(b.start) + ' – ' + blockTitle(b) }))));
 		}
 		root.replaceChildren(...out);
 	};
@@ -171,9 +175,14 @@
 
 	/* ---------- preview ---------- */
 
-	const HOUR_PX = 40;
+	const HOUR_PX = 48;
+	const MIN_HOURS = 8;
 
-	function weekGrid(view) {
+	/* The planned blocks and busy times as calendar columns, plus a legend.
+	   With `days`, that many days from today, empty ones included (status);
+	   without, the days that have entries, at most 14 (preview). Only the
+	   hours with entries are drawn, at least eight. */
+	function weekGrid(view, options) {
 		const tz = view.timezone;
 		const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
 		const minutesOfDay = (iso) => {
@@ -181,36 +190,87 @@
 			const get = (type) => Number(parts.find((p) => p.type === type).value);
 			return get('hour') * 60 + get('minute');
 		};
-		const entries = view.blocks.map((b) => ({ start: b.start, end: b.end, title: blockTitle(b), kind: b.travel ? 'travel' : 'block' }))
-			.concat(view.busy.map((b) => ({ start: b.start, end: b.end, title: b.title || t('busy'), kind: 'busy' })));
+		// Each context keeps its colour: its place in the configuration.
+		const contexts = ((RC.config.instance && RC.config.instance.contexts) || []).map((c) => c.id);
+		const colour = (id) => {
+			if (!contexts.includes(id)) contexts.push(id);
+			return 'rc-block rc-ctx-' + (contexts.indexOf(id) % 4);
+		};
+		const entries = view.blocks.map((b) => ({ start: b.start, end: b.end, title: blockTitle(b), cls: b.travel ? 'rc-travel' : colour(b.context), context: b.travel ? null : b.context }))
+			.concat(view.busy.map((b) => ({ start: b.start, end: b.end, title: b.title || t('busy'), cls: 'rc-busy' })));
 		const days = {};
 		entries.forEach((e) => {
 			const key = dayKey(e.start);
 			(days[key] = days[key] || []).push(e);
 		});
-		const keys = Object.keys(days).sort().slice(0, 14);
-		const grid = el('div', { class: 'rc-week' });
+		const today = dayKey(new Date().toISOString());
+		let keys = Object.keys(days).sort().slice(0, 14);
+		if (options && options.days) {
+			const [y, m, d] = today.split('-').map(Number);
+			keys = Array.from({ length: options.days }, (_, i) => new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10));
+		}
+		const span = (e, key) => {
+			const start = minutesOfDay(e.start);
+			const end = dayKey(e.end) === key ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
+			return [start, end];
+		};
+
+		let first = 24 * 60;
+		let last = 0;
+		keys.forEach((key) => (days[key] || []).forEach((e) => {
+			const [start, end] = span(e, key);
+			first = Math.min(first, start);
+			last = Math.max(last, end);
+		}));
+		if (first >= last) [first, last] = [8 * 60, 18 * 60];
+		let from = Math.floor(first / 60);
+		let to = Math.ceil(last / 60);
+		while (to - from < MIN_HOURS) {
+			if (to < 24) to++;
+			if (to - from < MIN_HOURS && from > 0) from--;
+		}
+		const height = (to - from) * HOUR_PX + 'px';
+		const top = (minutes) => (minutes / 60 - from) * HOUR_PX;
+
+		// Positions and heights are set through the CSSOM, which the CSP allows.
+		const hourBody = el('div', { class: 'rc-hours-body' });
+		hourBody.style.height = height;
+		for (let h = from; h < to; h++) {
+			const label = el('span', { text: String(h).padStart(2, '0') });
+			label.style.top = top(h * 60) + 'px';
+			hourBody.appendChild(label);
+		}
+		const grid = el('div', { class: 'rc-week' }, [el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody])]);
+		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+		const shown = new Set();
 		keys.forEach((key) => {
-			const column = el('div', { class: 'rc-day' }, [el('div', { class: 'rc-day-head', text: new Date(key + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) })]);
+			const date = new Date(key + 'T12:00:00Z');
+			const format = (opts) => date.toLocaleDateString(undefined, Object.assign({ timeZone: 'UTC' }, opts));
+			const head = el('div', { class: 'rc-day-head', title: format({ weekday: 'long', day: 'numeric', month: 'long' }) }, [
+				el('span', { text: format({ weekday: 'short' }) }),
+				el('b', { text: format({ day: 'numeric' }) }),
+				el('span', { class: 'rc-sr', text: ' ' + format({ month: 'long' }) }),
+			]);
 			const body = el('div', { class: 'rc-day-body' });
-			body.style.height = (24 * HOUR_PX) + 'px';
-			days[key].forEach((e) => {
-				const start = minutesOfDay(e.start);
-				const sameDay = dayKey(e.end) === key;
-				const end = sameDay ? Math.max(start + 10, minutesOfDay(e.end)) : 24 * 60;
+			body.style.height = height;
+			(days[key] || []).forEach((e) => {
+				const [start, end] = span(e, key);
 				// The time is read out too; on screen the position shows it.
-				const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
-				const span = clock(e.start) + '–' + clock(e.end);
-				const node = el('div', { class: 'rc-entry rc-' + e.kind, title: span + ': ' + e.title }, [el('span', { class: 'rc-sr', text: span + ': ' }), e.title]);
-				// Positions are set through the CSSOM, which the CSP allows.
-				node.style.top = (start / 60 * HOUR_PX) + 'px';
-				node.style.height = ((end - start) / 60 * HOUR_PX) + 'px';
+				const when = clock(e.start) + '–' + clock(e.end);
+				const node = el('div', { class: 'rc-entry ' + e.cls, title: when + ': ' + e.title }, [el('span', { class: 'rc-sr', text: when + ': ' }), e.title]);
+				node.style.top = top(start) + 'px';
+				node.style.height = Math.max(14, (end - start) / 60 * HOUR_PX) + 'px';
 				body.appendChild(node);
+				shown.add(e.context === undefined ? 'busy' : e.context === null ? 'travel' : 'ctx:' + e.context);
 			});
-			column.appendChild(body);
-			grid.appendChild(column);
+			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') }, [head, body]));
 		});
-		return el('div', { class: 'rc-week-scroll' }, [grid]);
+
+		const legend = el('ul', { class: 'rc-legend' }, contexts.filter((id) => shown.has('ctx:' + id)).map((id) => el('li', { class: colour(id), text: id })).concat([
+			shown.has('travel') ? el('li', { class: 'rc-travel', text: t('travel') }) : null,
+			shown.has('busy') ? el('li', { class: 'rc-busy', text: t('busy_other') }) : null,
+		]));
+		return [el('div', { class: 'rc-week-scroll' }, [grid]), legend];
 	}
 
 	views.preview = function (root) {
@@ -240,7 +300,7 @@
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
-			out.push(weekGrid(data));
+			out.push(...weekGrid(data));
 			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
 				el('td', { text: task.title }),
 				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
