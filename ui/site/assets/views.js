@@ -225,9 +225,10 @@
 
 	/* The blocks and busy times of a plan as entries for the week grid and
 	   the list, and a legend of the given entries. Each context keeps its
-	   colour: its place in the configuration. */
-	function planEntries(view) {
-		const contexts = ((RC.config.instance && RC.config.instance.contexts) || []).map((c) => c.id);
+	   colour: its place in `planning.contexts` of `instance`; contexts the
+	   instance does not know follow them in the order of the plan. */
+	function planEntries(view, instance) {
+		const contexts = ((instance && instance.planning && instance.planning.contexts) || []).map((c) => c.id);
 		const colour = (id) => {
 			if (!contexts.includes(id)) contexts.push(id);
 			return 'rc-block rc-ctx-' + (contexts.indexOf(id) % 4);
@@ -243,6 +244,7 @@
 		};
 		return { entries, legend };
 	}
+	views.planEntries = planEntries;
 
 	/* The planned blocks and busy times as calendar columns, plus a legend.
 	   One column for each of `keys` (YYYY-MM-DD), the ones outside `range`
@@ -258,7 +260,7 @@
 			const get = (type) => Number(parts.find((p) => p.type === type).value);
 			return get('hour') * 60 + get('minute');
 		};
-		const { entries, legend } = planEntries(view);
+		const { entries, legend } = planEntries(view, options.instance);
 		const days = {};
 		entries.forEach((e) => {
 			const key = dayKey(e.start);
@@ -348,7 +350,7 @@
 	let planMode = null;
 	function planView(view, instance) {
 		const tz = view.timezone;
-		const { entries, legend } = planEntries(view);
+		const { entries, legend } = planEntries(view, instance);
 		const first = dayKeyIn(tz, new Date().toISOString());
 		const last = [dayKeyIn(tz, new Date(Date.parse(view.horizon_end) - 1).toISOString())]
 			.concat(entries.map((e) => dayKeyIn(tz, e.start)))
