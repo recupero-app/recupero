@@ -251,3 +251,30 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.deepEqual(await rows(), [['first', ''], ['second', 'yes']], 'the default moved');
 	});
 }
+
+// Contexts, advanced options: calendars and task lists offer what is set up,
+// or say where to set it up; an empty rhythm offers the templates.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: advanced context options`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=contexts`);
+		await page.locator('table.rc-hours-table').waitFor();
+		await page.locator('details.rc-advanced > summary').click();
+
+		for (const field of ['calendars', 'task_lists']) {
+			const box = page.locator(`[data-rc-choices="${field}"]`);
+			const offered = await box.locator('input[type=checkbox]').count();
+			const hint = await box.locator('small').count();
+			assert.ok(offered > 0 !== hint > 0, `${field}: a list to tick or a hint`);
+		}
+
+		const rhythm = page.locator('input[name=rhythm]');
+		await page.locator('[data-rc-rhythm]').getByRole('button', { name: '50/10' }).click();
+		assert.match(await rhythm.inputValue(), /^50-10/);
+		assert.ok(await rhythm.evaluate((el) => el === document.activeElement), 'focus on the rhythm field');
+		assert.match(await page.locator('[data-rc-rhythm]').textContent(), /when you apply this context|Rhythms set up/);
+		assert.equal(await page.getByRole('link', { name: 'Create a rhythm of your own on the Planning page' }).count(), 0, 'no offer once a rhythm is named');
+	});
+}

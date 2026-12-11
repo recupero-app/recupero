@@ -299,6 +299,11 @@ button.rc-help-toggle[aria-expanded=true] { background: var(--primary); color: v
 .rc-category-list legend { font-size: 0.85rem; font-weight: 400; padding: 0 0.25rem; }
 .rc-category-list label:has(> input) { display: flex; margin: 0.1rem 0; font-size: 0.92rem; }
 .rc-categories small { display: block; }
+/* Rhythm of a context: templates as small buttons, like those on the Planning page. */
+.rc-rhythm small { display: block; margin: 0.3rem 0; }
+.rc-rhythm .rc-actions { align-items: center; gap: 0.35rem; }
+.rc-rhythm .rc-actions button { min-height: 2rem; padding: 0.2rem 0.65rem; font-size: 0.85rem; }
+.rc-rhythm-create { margin: 0.4rem 0 0; font-size: 0.9rem; }
 .rc-applied .rc-msg button { margin-left: 0.5rem; }
 time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
 
