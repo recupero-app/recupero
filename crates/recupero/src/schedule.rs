@@ -645,6 +645,7 @@ pub fn blocking<'e>(
     events: &[(&str, &'e Event)],
 ) -> Vec<(&'e Event, planner::Busy)> {
     let planning = &instance.planning;
+    let target = instance.target().map(|c| c.id.as_str());
     events
         .iter()
         .filter_map(|&(calendar, event)| {
@@ -658,8 +659,11 @@ pub fn blocking<'e>(
                 BusyMode::Always => true,
                 BusyMode::Auto => !event.transparent,
             };
-            // Cancelled events and Recupero's own blocks never block.
-            if !blocks || event.status == EventStatus::Cancelled || event.recupero_task.is_some() {
+            // Cancelled events never block, nor do the blocks in this
+            // instance's target, which its ledger keeps. Blocks another
+            // instance wrote into its own target count like any event.
+            let own_block = event.recupero_task.is_some() && Some(calendar) == target;
+            if !blocks || event.status == EventStatus::Cancelled || own_block {
                 return None;
             }
             let (start, end) = event.span(tz)?;
@@ -1119,6 +1123,35 @@ mod tests {
                 (24 * 60, vec![]),
             ]
         );
+    }
+
+    #[test]
+    fn another_instances_blocks_block_time_outside_the_target() {
+        // Arrange
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let tz = berlin();
+        let day = date(2027, 3, 29);
+        let mut block = event(
+            DateValue::Instant(local(day, 9, 0)),
+            DateValue::Instant(local(day, 10, 0)),
+        );
+        block.recupero_task = Some("task-1".into());
+        let events = [
+            ("main", &block),      // target: this instance's own block
+            ("work", &block),      // busy: another instance's block
+            ("holidays", &block),  // busy, always
+            ("birthdays", &block), // busy, never
+        ];
+
+        // Act
+        let got = busy(&instance, &tz, &events);
+
+        // Assert
+        let summary: Vec<(i64, Vec<usize>)> = got
+            .iter()
+            .map(|b| (b.end.duration_since(b.start).as_mins(), b.budget_of.clone()))
+            .collect();
+        assert_eq!(summary, [(60, vec![1]), (60, vec![])]);
     }
 
     #[test]
