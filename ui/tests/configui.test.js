@@ -254,3 +254,33 @@ console.log('hours ok');
 	['categories_label', 'categories_choose', 'categories_none_many', 'categories_none_one'].forEach((key) => assert.ok(texts[key], key + ' has a text'));
 	console.log('category choices ok');
 }
+
+// The list of contexts names its columns, and sums a week up in a few
+// words: days in a row with the same hours together, in the order of the week.
+{
+	// Arrange
+	const s = C.specs.contexts[0];
+	const hours = {
+		mon: { windows: [{ start: '08:00', end: '12:00' }, { start: '13:00', end: '17:00' }], max_minutes: 360 },
+		tue: { windows: [{ start: '08:00', end: '12:00' }, { start: '13:00', end: '17:00' }], max_minutes: 360 },
+		wed: { windows: [{ start: '08:00', end: '12:00' }, { start: '13:00', end: '17:00' }], max_minutes: 360 },
+		fri: { windows: [{ start: '08:00', end: '12:00' }, { start: '13:00', end: '17:00' }], max_minutes: 360 },
+		sat: { windows: [{ start: '10:00', end: '14:00' }] },
+		sun: { windows: [] },
+	};
+
+	// Act
+	const summary = C.weekSummary(hours);
+
+	// Assert
+	assert.deepStrictEqual(s.columns.map((c) => c.head), ['context', 'default_context', 'working_hours']);
+	assert.strictEqual(summary, 'day_short_mon–day_short_wed 08:00–12:00, 13:00–17:00 (at_most) · day_short_fri 08:00–12:00, 13:00–17:00 (at_most) · day_short_sat 10:00–14:00');
+	assert.strictEqual(C.weekSummary({}), 'no_hours');
+	assert.strictEqual(C.weekSummary(undefined), 'no_hours');
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['context', 'default_context', 'yes', 'actions', 'no_hours', 'at_most', 'hours_day', 'window_from', 'window_to', 'hours_windows', 'hours_total', 'hours_budget',
+		'window_from_of', 'window_to_of', 'add_window_of', 'remove_window_of', 'budget_hours_of', 'budget_minutes_of']
+		.concat(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => 'day_short_' + d))
+		.forEach((key) => assert.ok(texts[key], key + ' has a text'));
+	console.log('context columns ok');
+}
