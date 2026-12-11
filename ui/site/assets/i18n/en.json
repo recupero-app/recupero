@@ -283,5 +283,10 @@
 		"Log in with the token and a six-digit code from your authenticator app. Each code works once.",
 		"Token and TOTP secret are printed once to the UI's log at its first start, unless they were given as files. To start over, delete login.json in the UI's state directory and restart the UI.",
 		"After five failed logins a client waits a minute, longer after each further failure."
-	]
+	],
+	"version_ui": "UI: {version}",
+	"version_worker": "Worker: {version}",
+	"version_unknown": "unknown",
+	"version_reported": "as of {time}",
+	"version_differ": "Versions differ"
 }

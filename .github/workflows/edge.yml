@@ -41,6 +41,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The version both binaries report: `edge (<short commit>)`, the same
+      # commit as the image's `sha-<short>` tag.
+      - name: Determine version
+        id: version
+        run: echo "version=edge (${GITHUB_SHA::7})" >> "$GITHUB_OUTPUT"
+
       # The Dockerfile cross-compiles in its build stage and the final stage
       # runs no commands, so no emulation (QEMU) is needed.
       - name: Set up Docker Buildx
@@ -117,6 +123,7 @@ jobs:
           context: .
           platforms: ${{ env.PLATFORMS }}
           push: true
+          build-args: RECUPERO_VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
@@ -162,6 +169,7 @@ jobs:
           target: ui
           platforms: ${{ env.PLATFORMS }}
           push: true
+          build-args: RECUPERO_VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.meta-ui.outputs.tags }}
           labels: ${{ steps.meta-ui.outputs.labels }}
           annotations: ${{ steps.meta-ui.outputs.annotations }}

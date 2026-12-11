@@ -95,6 +95,9 @@ jobs:
         with:
           context: .
           platforms: ${{ env.PLATFORMS }}
+          # The version the binaries report; the image builds below pass the
+          # same, so that they find the binaries in the cache.
+          build-args: RECUPERO_VERSION=${{ steps.version.outputs.version }}
           outputs: type=local,dest=${{ runner.temp }}/out
           provenance: false
           sbom: false
@@ -297,6 +300,7 @@ jobs:
           context: .
           platforms: ${{ env.PLATFORMS }}
           push: true
+          build-args: RECUPERO_VERSION=${{ env.VERSION }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
@@ -344,6 +348,7 @@ jobs:
           target: ui
           platforms: ${{ env.PLATFORMS }}
           push: true
+          build-args: RECUPERO_VERSION=${{ env.VERSION }}
           tags: ${{ steps.meta-ui.outputs.tags }}
           labels: ${{ steps.meta-ui.outputs.labels }}
           annotations: ${{ steps.meta-ui.outputs.annotations }}
