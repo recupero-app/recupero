@@ -167,12 +167,20 @@ impl Calendars {
     }
 
     /// Changes whenever an event changes, appears or disappears, in any
-    /// calendar, except for the blocks in the target calendar, which the
-    /// ledger keeps. Blocks another instance wrote elsewhere count.
+    /// calendar, except for the blocks in the target collection (under
+    /// whatever calendar id), which the ledger keeps. Blocks another
+    /// instance wrote elsewhere count.
     pub fn fingerprint(&self) -> u64 {
+        let target = self
+            .known
+            .values()
+            .find(|k| k.config.role == CalendarRole::Target);
         let mut hasher = DefaultHasher::new();
         for (id, known) in &self.known {
-            let target = known.config.role == CalendarRole::Target;
+            let target = target.is_some_and(|t| {
+                t.config
+                    .same_collection(&t.account, &known.config, &known.account)
+            });
             for (href, (etag, events)) in &known.objects {
                 if target && events.iter().all(|e| e.recupero_task.is_some()) {
                     continue;
@@ -460,7 +468,8 @@ mod tests {
                       "username": "alex", "password": {"secret_file": "pw"}}],
         "calendars": [
             {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
-            {"id": "other", "account": "home", "collection": "/c/other/", "role": "busy"}
+            {"id": "other", "account": "home", "collection": "/c/other/", "role": "busy"},
+            {"id": "main-busy", "account": "home", "collection": "/c/main", "role": "busy"}
         ]
     }"#;
 
@@ -531,6 +540,21 @@ mod tests {
         assert_eq!(own, empty, "this instance's blocks are kept by its ledger");
         assert_ne!(foreign, own, "another instance's new block counts");
         assert_ne!(moved, foreign, "another instance's changed block counts");
+    }
+
+    #[test]
+    fn own_blocks_leave_the_fingerprint_under_another_id_for_the_target() {
+        // Arrange
+        let instance = recupero_config::parse(CONFIG.as_bytes()).unwrap();
+        let mut calendars = known(&instance);
+        let empty = calendars.fingerprint();
+
+        // Act
+        put(&mut calendars, "main-busy", block("1"));
+        let listed_again = calendars.fingerprint();
+
+        // Assert
+        assert_eq!(listed_again, empty);
     }
 
     #[test]
