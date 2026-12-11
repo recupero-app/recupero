@@ -226,6 +226,10 @@ form[data-mdp-form] button { margin-right: 0.5rem; }
 .rc-picker { margin: 0.4rem 0 1rem; }
 .rc-picker label { font-size: 0.85rem; }
 .rc-picker .rc-actions button { margin: 0; }
+.rc-category-list { max-height: 12rem; overflow-y: auto; margin: 0.2rem 0 0.3rem; padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.rc-category-list legend { font-size: 0.85rem; font-weight: 400; padding: 0 0.25rem; }
+.rc-category-list label:has(> input) { display: flex; margin: 0.1rem 0; font-size: 0.92rem; }
+.rc-categories small { display: block; }
 .rc-applied .rc-msg button { margin-left: 0.5rem; }
 time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
 
