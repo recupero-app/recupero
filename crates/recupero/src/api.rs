@@ -1,15 +1,15 @@
 //! The worker's internal HTTP API for the configuration UI (see
 //! [`recupero_config::api`] for the documents). It has no authentication:
 //! it listens on loopback by default and is never published, only reached
-//! by the UI next to the worker. Task titles leave the worker only here,
-//! from memory; they are never written to disk or logged.
+//! by the UI next to the worker. Task titles and category names leave the
+//! worker only here, from memory; they are never written to disk or logged.
 //!
 //! Secrets stay bound to their accounts: a connection test or a preview
 //! uses a secret file only with the URL and user name the saved
 //! `instance.json` gives it, so whoever reaches the API cannot send a
 //! secret to a server of their choosing.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -19,10 +19,12 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
-use recupero_caldav::{Agent, BlockEvent, Client, Condition, Error, agent, block_ics};
+use recupero_caldav::{
+    Agent, BLOCK_CATEGORY, BlockEvent, Client, Condition, Error, agent, block_ics,
+};
 use recupero_config::api::{
     API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CaldavError, CaldavResult, CaldavTest,
-    CollectionInfo, NewAccount, PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar,
+    Categories, CollectionInfo, NewAccount, PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar,
     PreviewRequest,
 };
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
@@ -32,8 +34,8 @@ use crate::http::{self, Request, Response};
 use crate::schedule::Scheduler;
 use crate::sync::Syncer;
 
-/// What the API serves and keeps: the worker's latest status and plan, and
-/// the temporary calendars of previews.
+/// What the API serves and keeps: the worker's latest status, plan and
+/// categories, and the temporary calendars of previews.
 pub struct Shared {
     /// Where the saved `instance.json` is, whose accounts alone are used.
     config_dir: PathBuf,
@@ -42,6 +44,7 @@ pub struct Shared {
     agent: Agent,
     status: Mutex<Option<Status>>,
     view: Mutex<Option<PlanView>>,
+    categories: Mutex<Option<Categories>>,
     previews: Mutex<Vec<TempCalendar>>,
     /// One preview at a time: each reads all calendars.
     preview: Mutex<()>,
@@ -69,6 +72,7 @@ impl Shared {
             agent: agent(),
             status: Mutex::new(None),
             view: Mutex::new(None),
+            categories: Mutex::new(None),
             previews: Mutex::new(Vec::new()),
             preview: Mutex::new(()),
             tests: Mutex::new(VecDeque::new()),
@@ -112,6 +116,23 @@ impl Shared {
             view.errors.insert(0, error);
         }
         *lock(&self.view) = view;
+    }
+
+    /// Keeps the categories of what was read last, see [`categories`].
+    pub fn set_categories<'a>(&self, lists: impl IntoIterator<Item = &'a [String]>) {
+        *lock(&self.categories) = Some(categories(lists));
+    }
+
+    /// Keeps the categories of the to-dos and events `syncer` and
+    /// `scheduler` read last.
+    pub fn take_categories(&self, syncer: &Syncer, scheduler: &Scheduler) {
+        let todos = syncer.tasks();
+        self.set_categories(
+            todos
+                .iter()
+                .map(|(_, t)| t.categories.as_slice())
+                .chain(scheduler.event_categories()),
+        );
     }
 
     /// Deletes the temporary calendars whose time is up, or all of them.
@@ -186,6 +207,24 @@ impl Shared {
     }
 }
 
+/// The distinct categories of `lists`, each the `CATEGORIES` of one to-do
+/// or event: names that differ in case only are one, spelt as first seen,
+/// ordered without regard to case. Recupero's own category is left out.
+pub fn categories<'a>(lists: impl IntoIterator<Item = &'a [String]>) -> Categories {
+    let own = BLOCK_CATEGORY.to_lowercase();
+    let mut found: BTreeMap<String, &str> = BTreeMap::new();
+    for category in lists.into_iter().flatten() {
+        let name = category.trim();
+        let key = name.to_lowercase();
+        if !name.is_empty() && key != own {
+            found.entry(key).or_insert(name);
+        }
+    }
+    Categories {
+        categories: found.into_values().map(str::to_owned).collect(),
+    }
+}
+
 /// The name of every preview calendar starts with this.
 const PREVIEW_PREFIX: &str = "recupero-preview-";
 
@@ -247,6 +286,13 @@ fn route(shared: &Shared, request: &Request) -> Response {
             Some(view) => Response::json(200, view),
             None => error(404, "nothing planned yet"),
         },
+        ("GET", "/categories") => match lock(&shared.categories).as_ref() {
+            Some(categories) => Response::json(200, categories),
+            None => error(
+                503,
+                "the worker has not read the task lists and calendars yet",
+            ),
+        },
         ("POST", "/caldav-test") => {
             if !shared.allow_test(Instant::now()) {
                 return error(429, "too many connection tests; try again in a minute");
@@ -281,7 +327,9 @@ fn route(shared: &Shared, request: &Request) -> Response {
                 None => error(404, "no such preview calendar"),
             }
         }
-        (_, "/status" | "/plan" | "/caldav-test" | "/preview") => error(405, "method not allowed"),
+        (_, "/status" | "/plan" | "/categories" | "/caldav-test" | "/preview") => {
+            error(405, "method not allowed")
+        }
         _ => error(404, "not found"),
     }
 }
@@ -881,6 +929,54 @@ mod tests {
         assert!(body.contains("\"timezone\":\"UTC\""), "{body}");
         assert_eq!(call(addr, "POST", "/v1/plan", "").0, 405);
         assert_eq!(call(addr, "GET", "/v2/plan", "").0, 404);
+    }
+
+    #[test]
+    fn categories_are_distinct_without_regard_to_case_and_leave_out_recupero() {
+        // Arrange
+        let todo = vec!["Projekte".to_owned(), " Anrufe ".to_owned()];
+        let event = vec![
+            "ANRUFE".to_owned(),
+            "Recupero".to_owned(),
+            "ärger".to_owned(),
+            String::new(),
+        ];
+        let block = vec!["RECUPERO".to_owned()];
+        let other = vec!["Ärger".to_owned(), "besprechung".to_owned()];
+
+        // Act
+        let found = categories([
+            todo.as_slice(),
+            event.as_slice(),
+            block.as_slice(),
+            other.as_slice(),
+        ]);
+
+        // Assert
+        assert_eq!(
+            found.categories,
+            ["Anrufe", "besprechung", "Projekte", "ärger"]
+        );
+        assert_eq!(categories([]).categories, Vec::<String>::new());
+    }
+
+    #[test]
+    fn serves_the_categories_once_read() {
+        // Arrange
+        let (_dir, shared, addr) = start();
+        let unread = call(addr, "GET", "/v1/categories", "").0;
+        let found = vec!["Kunde".to_owned(), "Anrufe".to_owned()];
+
+        // Act
+        shared.set_categories([found.as_slice()]);
+        let (status, body) = call(addr, "GET", "/v1/categories", "");
+
+        // Assert
+        assert_eq!(unread, 503);
+        assert_eq!(status, 200, "{body}");
+        let answer: Categories = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer.categories, ["Anrufe", "Kunde"]);
+        assert_eq!(call(addr, "POST", "/v1/categories", "").0, 405);
     }
 
     #[test]

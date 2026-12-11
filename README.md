@@ -274,14 +274,16 @@ next to the worker, in a container of its own; Recupero works without it.
   per client: only then does the UI read the client from
   `X-Forwarded-For`, and only from requests the proxy sends. Without it,
   every client behind the proxy shares one count.
-- **Task titles** reach the UI only from the worker's memory, through its
-  internal API; neither writes them to disk or to the log.
+- **Task titles and category names** reach the UI only from the worker's
+  memory, through its internal API; neither writes them to disk or to the
+  log.
 
 ### The worker's internal API
 
 The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
-status, the current plan with titles, the connection test, the preview and
-its temporary calendar. The documents are described in
+status, the current plan with titles, the categories in use on the server,
+the connection test, the preview and its temporary calendar. The
+documents are described in
 `crates/recupero-config/src/api.rs`. **It has no login**: it listens on
 `127.0.0.1:8081` by default (`RECUPERO_API_ADDR`, `off` to turn it off);
 in Compose it listens on a network of its own (`internal`, no route out)

@@ -261,6 +261,7 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
     assert_eq!(ui.send("GET", "/healthz", &[], None).0, 200);
 
     assert_eq!(ui.send("GET", "/api/config", &[], None).0, 401);
+    assert_eq!(ui.send("GET", "/api/categories", &[], None).0, 401);
     let (_, _, session) = ui.send("GET", "/api/session", &[], None);
     assert_eq!(session["authenticated"], false);
 
@@ -333,6 +334,8 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
     let (status, _, error) = ui.send("GET", "/api/status", &[("Cookie", &cookie)], None);
     assert_eq!(status, 502);
     assert!(error["error"].as_str().unwrap().contains("not reachable"));
+    let (status, _, _) = ui.send("GET", "/api/categories", &[("Cookie", &cookie)], None);
+    assert_eq!(status, 502);
 
     assert_eq!(
         ui.send("POST", "/api/logout", &[("Cookie", &cookie)], None)

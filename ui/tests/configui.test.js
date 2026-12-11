@@ -224,3 +224,30 @@ console.log('hours ok');
 	['from_template', 'from_template_filled'].forEach((key) => assert.ok(texts[key], key + ' has a text'));
 	console.log('rhythm templates ok');
 }
+
+// Fields that take categories choose from those found on the server, and
+// every list to choose from is sorted A–Z as the language sorts.
+{
+	// Arrange
+	const byField = (page, i, name) => C.specs[page][i].fields.find((f) => f.name === name);
+	RC.categories = ['Projekte', 'anrufe', 'Ärger', 'Besprechung'];
+
+	// Act
+	const sorted = C.sortAZ(['work-10', 'Zeta', 'alpha', 'work-2', 'Beta']);
+	const byName = C.sortAZ([{ path: '/b/', name: 'Work' }, { path: '/a/' }, { path: '/c/', name: 'home' }], (c) => c.name || c.path);
+	const choices = C.categoryChoices(['ANRUFE', 'Kunde', '']);
+	RC.categories = undefined;
+	const offline = C.categoryChoices(['Kunde']);
+
+	// Assert
+	assert.strictEqual(byField('contexts', 0, 'task_categories').categories, 'many');
+	assert.strictEqual(byField('contexts', 0, 'event_categories').categories, 'many');
+	assert.strictEqual(byField('categories', 0, 'name').categories, 'one');
+	assert.deepStrictEqual(sorted, ['alpha', 'Beta', 'work-2', 'work-10', 'Zeta']);
+	assert.deepStrictEqual(byName.map((c) => c.path), ['/a/', '/c/', '/b/']);
+	assert.deepStrictEqual(choices, ['anrufe', 'Ärger', 'Besprechung', 'Kunde', 'Projekte'], 'server first, once each, A–Z');
+	assert.deepStrictEqual(offline, ['Kunde'], 'without the server, what the field names');
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['categories_label', 'categories_choose', 'categories_none_many', 'categories_none_one'].forEach((key) => assert.ok(texts[key], key + ' has a text'));
+	console.log('category choices ok');
+}

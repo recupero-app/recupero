@@ -2,13 +2,14 @@
 //!
 //! The API has no authentication of its own: it is meant for the
 //! configuration UI next to the worker, on a network nobody else reaches,
-//! and is never published. Everything here stays in memory; task titles in
-//! particular are never written to disk.
+//! and is never published. Everything here stays in memory; task titles and
+//! category names in particular are never written to disk or logged.
 //!
 //! | Method and path              | Request              | Answer            |
 //! | :--------------------------- | :------------------- | :---------------- |
 //! | `GET /v1/status`             |                      | [`Status`]        |
 //! | `GET /v1/plan`               |                      | [`PlanView`]      |
+//! | `GET /v1/categories`         |                      | [`Categories`]    |
 //! | `POST /v1/caldav-test`       | [`CaldavTest`]       | [`CaldavResult`]  |
 //! | `POST /v1/preview`           | [`PreviewRequest`]   | [`PlanView`]      |
 //! | `DELETE /v1/preview/<id>`    |                      | `204`             |
@@ -36,6 +37,19 @@ pub struct ApiError {
     /// about one value of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// The categories in use on the `CalDAV` server: the distinct `CATEGORIES`
+/// of the to-dos of the task sources and of the events of the calendars,
+/// as last read, ordered without regard to case. Names that differ in case
+/// only are one, spelt as first seen; Recupero's own category of its
+/// blocks is left out. The UI offers them for the fields that take a
+/// category: a calendar app such as Thunderbird keeps its list of
+/// categories locally, so a category reaches the server only once an item
+/// uses it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Categories {
+    pub categories: Vec<String>,
 }
 
 /// Asks the worker to connect to a `CalDAV` account and to list what it
