@@ -193,6 +193,31 @@
 	const normalizeCollection = (value, form) => collectionPath(value, accountUrl(form));
 	const int = (name, key, min, max, extra) => Object.assign({ name: name, key: key, type: 'int', min: min, max: max }, extra);
 
+	/* Well-known working rhythms to start a rhythm from. They are data of
+	   the UI, not defaults: nothing gets into instance.json unless the user
+	   applies the filled-in form. Named after the method or the study
+	   (DeskTime: work/break pattern of its most productive users). */
+	const RHYTHM_TEMPLATES = [
+		{ name: '25/5 Pomodoro', work_minutes: 25, break_minutes: 5, long_break_minutes: 15, long_break_after: 4 },
+		{ name: '90/20 Deep Focus', work_minutes: 90, break_minutes: 20 },
+		{ name: '52/17 DeskTime 2014', work_minutes: 52, break_minutes: 17 },
+		{ name: '50/10', work_minutes: 50, break_minutes: 10 },
+		{ name: '75/33 DeskTime 2025', work_minutes: 75, break_minutes: 33 },
+		{ name: '112/26 DeskTime 2021', work_minutes: 112, break_minutes: 26 },
+		{ name: '120/15', work_minutes: 120, break_minutes: 15 },
+	];
+
+	/* A template as a new entry: its id comes from its name ("25/5
+	   Pomodoro" → "25-5-pomodoro"), with -2, -3, … if that id is taken. */
+	function fromTemplate(template, taken) {
+		const base = template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+		let id = base;
+		for (let n = 2; taken.indexOf(id) >= 0; n++) id = base + '-' + n;
+		const item = Object.assign({}, template, { id: id });
+		delete item.name;
+		return item;
+	}
+
 	/* ---------- page specs ---------- */
 
 	const SPECS = {
@@ -253,6 +278,7 @@
 		}, {
 			list: 'planning.rhythms', key: 'id',
 			label: (r) => r.id + ' – ' + r.work_minutes + '/' + r.break_minutes + ' min',
+			templates: RHYTHM_TEMPLATES,
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 				int('work_minutes', 'work_minutes', 5, 480, { required: true }),
@@ -721,6 +747,23 @@
 			return arr;
 		};
 
+		// Templates fill the form as a new entry; the user checks it and
+		// applies it like one typed in.
+		if (section.templates) {
+			status.before(RC.el('div', { class: 'rc-actions rc-templates', role: 'group', 'aria-label': t('from_template') }, [
+				RC.el('span', { class: 'rc-muted', text: t('from_template') }),
+			].concat(section.templates.map((template) => RC.button(template.name, () => {
+				editing = null;
+				fillForm(form, section, fromTemplate(template, items().map((item) => item[section.key])));
+				status.textContent = t('from_template_filled', { name: template.name });
+				status.hidden = false;
+				cancel.hidden = false;
+				outcome.replaceChildren();
+				const first = form.querySelector('input, select, textarea');
+				if (first) first.focus();
+			})))));
+		}
+
 		function reset() {
 			editing = null;
 			fillForm(form, section, section.defaults || {});
@@ -862,5 +905,5 @@
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
 
-	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText };
+	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate };
 })();

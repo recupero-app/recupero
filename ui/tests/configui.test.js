@@ -198,3 +198,29 @@ console.log('hours ok');
 	}));
 	console.log('applied note ok');
 }
+
+// Rhythm templates fill the form as a valid new entry with an id from the
+// template's name, a free one if that is taken; they add nothing by themselves.
+{
+	const s = C.specs.planning[1];
+	assert.ok(s.templates.length >= 2, 'templates on the rhythm section');
+	RC.config.instance = { schema_version: 3, timezone: 'UTC', planning: { rhythms: [] } };
+	const ids = [];
+	s.templates.forEach((template) => {
+		const item = C.fromTemplate(template, ids);
+		const form = fakeForm(s.fields);
+		C.fillForm(form, s, item);
+		const read = {};
+		assert.ok(C.readForm(form, s, read, null), template.name + ' is valid');
+		assert.deepStrictEqual(read, item, template.name + ' fills every field');
+		assert.ok(!('name' in item), 'the name is not a key of a rhythm');
+		ids.push(item.id);
+	});
+	assert.strictEqual(new Set(ids).size, ids.length, 'template ids differ');
+	assert.deepStrictEqual(C.fromTemplate({ name: '25/5 Pomodoro', work_minutes: 25, break_minutes: 5 }, []), { id: '25-5-pomodoro', work_minutes: 25, break_minutes: 5 });
+	assert.strictEqual(C.fromTemplate({ name: '50/10' }, ['50-10', '50-10-2']).id, '50-10-3', 'a taken id gets a number');
+	assert.deepStrictEqual(RC.config.instance.planning.rhythms, [], 'templates add nothing by themselves');
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['from_template', 'from_template_filled'].forEach((key) => assert.ok(texts[key], key + ' has a text'));
+	console.log('rhythm templates ok');
+}
