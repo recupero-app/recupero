@@ -177,3 +177,37 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.match(await page.locator('.rc-hours-said').textContent(), /\S/, 'the change is announced');
 	});
 }
+
+// Contexts: the first context is the default by itself; marking another one
+// says where the default is and moves it only when asked to, by keyboard.
+// Works with or without contexts in the configuration; nothing is saved.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: the default context`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=contexts`);
+		await page.locator('table.rc-hours-table').waitFor();
+		const box = page.locator('input[name=default_context]');
+		const apply = page.getByRole('button', { name: 'Apply context' });
+		const rows = () => page.locator('table.rc-list tbody tr').evaluateAll((trs) => trs.map((r) => [r.cells[0].textContent, r.cells[1].textContent]));
+
+		// Remove what is there; then the new first context is the default.
+		page.on('dialog', (dialog) => dialog.accept());
+		for (const id of (await rows()).map(([id]) => id)) await page.getByRole('button', { name: `Remove: ${id}` }).click();
+		assert.ok(await box.isChecked(), 'the first context is the default by itself');
+		await page.locator('input[name=id]').fill('first');
+		await apply.click();
+
+		await page.locator('input[name=id]').fill('second');
+		assert.ok(!(await box.isChecked()), 'the second is not');
+		await box.check();
+		assert.match(await page.locator('.rc-move-note').textContent(), /Default is active in first/);
+		await page.getByRole('button', { name: 'Yes, make this the default' }).focus();
+		await page.keyboard.press('Enter');
+		assert.ok(await box.evaluate((el) => el === document.activeElement), 'focus back on the checkbox');
+		await apply.click();
+
+		assert.deepEqual(await rows(), [['first', ''], ['second', 'yes']], 'the default moved');
+	});
+}

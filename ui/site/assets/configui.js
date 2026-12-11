@@ -125,6 +125,8 @@
 	   default); a key left out stays left out as long as the field shows
 	   that, unless `always`. unique: true, or a function giving the value
 	   to compare (fold); onlyOne: a bool that only one entry may have.
+	   move: onlyOne, but the user may move it from the entry that has it
+	   (asked in the form); first: the first entry gets it by itself.
 	   options: the values to suggest, A–Z; picker: the kind of calendar
 	   to pick the path from; categories: 'one' or 'many' of the categories
 	   found on the server to choose from. */
@@ -288,7 +290,7 @@
 			defaults: { hours: {} },
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
-				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true },
+				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true, move: true, first: true },
 			].concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' }))).concat([
 				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars'), advanced: true },
 				{ name: 'event_categories', key: 'event_categories', type: 'list', categories: 'many', advanced: true },
@@ -921,6 +923,9 @@
 	   it). A field that still shows what `target` holds leaves the key as
 	   it is – left out, null or written differently – so that loading and
 	   saving changes nothing; `always` writes a key left out anyway. */
+	// Forms whose user agreed to take a `move` field from the entry that has it.
+	const moveConfirmed = new WeakSet();
+
 	function readForm(form, section, target, existing) {
 		let ok = true;
 		section.fields.forEach((f) => {
@@ -933,7 +938,8 @@
 					const others = (getPath(RC.config.instance, section.list) || []).filter((item) => item !== existing);
 					const key = typeof f.unique === 'function' ? f.unique : (v) => v;
 					if (f.unique && others.some((item) => item[f.key] !== undefined && key(item[f.key]) === key(value))) throw t('duplicate');
-					if (f.onlyOne && value === true && others.some((item) => item[f.key] === true)) throw t('only_one');
+					const holder = f.onlyOne && value === true ? others.find((item) => item[f.key] === true) : undefined;
+					if (holder && !(f.move && moveConfirmed.has(form))) throw f.move ? t('moved_not_confirmed', { name: holder[section.key] }) : t('only_one');
 				}
 				setPath(target, f.key, value);
 				showError(form, f, null);
@@ -1041,6 +1047,51 @@
 			return arr;
 		};
 
+		// A `move` field (the default context): checking it while another
+		// entry has it says which one and asks whether to move it here; the
+		// other entry loses it once this one is applied.
+		const movable = section.fields.find((f) => f.onlyOne && f.move);
+		const moveBox = movable ? form.querySelector('[name="' + CSS.escape(movable.name) + '"]') : null;
+		const moveNote = RC.el('div', { class: 'rc-move-note', 'aria-live': 'polite' });
+		if (moveBox) (moveBox.closest('fieldset') || moveBox.closest('label') || moveBox).after(moveNote);
+		const moveHolder = () => items().find((item) => item !== editing && item[movable.key] === true);
+		function updateMove() {
+			if (!moveBox) return;
+			const holder = FIELD.read(form, movable) === true ? moveHolder() : undefined;
+			if (!holder) {
+				moveConfirmed.delete(form);
+				moveNote.replaceChildren();
+				return;
+			}
+			const other = String(holder[section.key]);
+			if (moveConfirmed.has(form)) {
+				RC.message(moveNote, t('moved_on_apply', { name: other }), 'info');
+				return;
+			}
+			RC.message(moveNote, t('move_active', { name: other }), 'warn');
+			moveNote.firstChild.append(' ', RC.button(t('move_here'), () => {
+				moveConfirmed.add(form);
+				showError(form, movable, null);
+				updateMove();
+				moveBox.focus();
+			}), RC.button(t('move_keep', { name: other }), () => {
+				FIELD.write(form, movable, false);
+				showError(form, movable, null);
+				updateMove();
+				moveBox.focus();
+			}));
+		}
+		// The first entry gets a `first` field by itself (the first context is the
+		// default), also once the last one is removed.
+		const markFirst = () => {
+			if (!items().length && !editing) section.fields.filter((f) => f.first).forEach((f) => FIELD.write(form, f, true));
+		};
+		const fill = (obj) => {
+			fillForm(form, section, obj);
+			moveConfirmed.delete(form);
+			updateMove();
+		};
+
 		// Templates fill the form as a new entry; the user checks it and
 		// applies it like one typed in.
 		if (section.templates) {
@@ -1048,7 +1099,7 @@
 				RC.el('span', { class: 'rc-muted', text: t('from_template') }),
 			].concat(section.templates.map((template) => RC.button(template.name, () => {
 				editing = null;
-				fillForm(form, section, fromTemplate(template, items().map((item) => item[section.key])));
+				fill(fromTemplate(template, items().map((item) => item[section.key])));
 				status.textContent = t('from_template_filled', { name: template.name });
 				status.hidden = false;
 				cancel.hidden = false;
@@ -1060,7 +1111,8 @@
 
 		function reset() {
 			editing = null;
-			fillForm(form, section, section.defaults || {});
+			fill(section.defaults || {});
+			markFirst();
 			// With a single account there is nothing to choose.
 			const accounts = ids('accounts');
 			const account = section.fields.find((f) => f.name === 'account');
@@ -1092,7 +1144,7 @@
 					RC.el('td', { class: 'rc-row-actions' }, [
 						RC.button(t('edit'), () => {
 							editing = item;
-							fillForm(form, section, item);
+							fill(item);
 							status.textContent = t('editing', { name: name });
 							status.hidden = false;
 							cancel.hidden = false;
@@ -1105,6 +1157,7 @@
 							if (!window.confirm(t('confirm_remove', { name: name }))) return;
 							arr.splice(arr.indexOf(item), 1);
 							if (editing === item) reset();
+							else markFirst();
 							RC.changed();
 							render();
 						}),
@@ -1131,8 +1184,16 @@
 			const arr = items(true);
 			const at = editing ? arr.indexOf(editing) : -1;
 			let changed = true;
+			// readForm let it through, so the user agreed to move it here.
+			let moved = false;
+			if (movable && item[movable.key] === true) {
+				arr.filter((other) => other !== editing && other[movable.key] === true).forEach((other) => {
+					delete other[movable.key];
+					moved = true;
+				});
+			}
 			if (at >= 0) {
-				if (same(arr[at], item)) changed = false;
+				if (same(arr[at], item)) changed = moved;
 				else arr[at] = item;
 			} else {
 				arr.push(item);
@@ -1147,6 +1208,7 @@
 			const f = section.fields.find((x) => x.name === e.target.name);
 			if (!f) return;
 			if (f.name === 'account') refreshPickers();
+			if (f === movable) updateMove();
 			try {
 				FIELD.parse(f, FIELD.read(form, f));
 				showError(form, f, null);
@@ -1214,5 +1276,5 @@
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
 
-	RC.configui = { specs: SPECS, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
+	RC.configui = { specs: SPECS, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();

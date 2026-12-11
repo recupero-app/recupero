@@ -332,3 +332,33 @@ console.log('hours ok');
 		.forEach((key) => assert.ok(texts[key], key + ' has a text'));
 	console.log('hours presets ok');
 }
+
+// One context is the default. Marking another one is refused with the name
+// of the one that has it, until the user agrees to move it.
+{
+	// Arrange
+	const s = C.specs.contexts[0];
+	const home = { id: 'home', hours: {} };
+	RC.config.instance = { schema_version: 3, timezone: 'UTC', planning: { contexts: [{ id: 'work', default: true, hours: {} }, home] } };
+	const form = fakeForm(s.fields);
+	const field = s.fields.find((f) => f.name === 'default_context');
+	C.fillForm(form, s, home);
+	form.querySelectorAll('[name="default_context"]')[0].checked = true;
+
+	// Act
+	const refused = C.readForm(form, s, RC.clone(home), home);
+	C.moveConfirmed.add(form);
+	const moved = RC.clone(home);
+	const accepted = C.readForm(form, s, moved, home);
+
+	// Assert
+	assert.ok(field.onlyOne && field.move && field.first, 'the default context can be moved and goes to the first');
+	assert.strictEqual(refused, false, 'not without asking');
+	assert.strictEqual(accepted, true, 'once agreed');
+	assert.strictEqual(moved.default, true);
+	assert.ok(!C.specs.categories[0].fields.some((f) => f.move), 'other unique fields are not moved');
+	const texts = JSON.parse(fs.readFileSync(path.join(ui, 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	['move_active', 'move_here', 'move_keep', 'moved_on_apply', 'moved_not_confirmed'].forEach((key) => assert.ok(texts[key].length > 0, key + ' has a text'));
+	assert.ok(texts.move_active.startsWith('Default is active in {name}'), 'says where the default is');
+	console.log('default context ok');
+}
