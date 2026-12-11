@@ -178,6 +178,30 @@ impl Account {
             Account::Caldav { password, .. } => password,
         }
     }
+
+    /// Scheme, host and port of the account's URL, in lower case.
+    fn origin(&self) -> String {
+        let Account::Caldav { url, .. } = self;
+        let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        format!("{scheme}://{host}").to_ascii_lowercase()
+    }
+}
+
+impl Calendar {
+    /// Whether this calendar on `account` and `other` on `other_account`
+    /// are the same collection on the same server, under any id or
+    /// account.
+    #[must_use]
+    pub fn same_collection(
+        &self,
+        account: &Account,
+        other: &Calendar,
+        other_account: &Account,
+    ) -> bool {
+        account.origin() == other_account.origin()
+            && self.collection.trim_end_matches('/') == other.collection.trim_end_matches('/')
+    }
 }
 
 /// A task list on an account.
@@ -297,6 +321,21 @@ impl Instance {
         self.calendars
             .iter()
             .find(|c| c.role == CalendarRole::Target)
+    }
+
+    /// Whether `calendar` is the target's collection: the target itself,
+    /// or another entry for the same collection, such as one that lists it
+    /// as busy too. Recupero's blocks there are its own.
+    #[must_use]
+    pub fn is_target_collection(&self, calendar: &Calendar) -> bool {
+        let account = |c: &Calendar| self.accounts.iter().find(|a| a.id() == &c.account);
+        let Some(target) = self.target() else {
+            return false;
+        };
+        match (account(target), account(calendar)) {
+            (Some(a), Some(b)) => target.same_collection(a, calendar, b),
+            _ => target.id == calendar.id,
+        }
     }
 
     /// Checks everything the types alone cannot express. Returns the first

@@ -645,24 +645,24 @@ pub fn blocking<'e>(
     events: &[(&str, &'e Event)],
 ) -> Vec<(&'e Event, planner::Busy)> {
     let planning = &instance.planning;
-    let target = instance.target().map(|c| c.id.as_str());
     events
         .iter()
         .filter_map(|&(calendar, event)| {
-            let mode = instance
+            let config = instance
                 .calendars
                 .iter()
-                .find(|c| c.id.as_str() == calendar)
-                .map_or(BusyMode::Auto, |c| c.busy);
-            let blocks = match mode {
+                .find(|c| c.id.as_str() == calendar);
+            let blocks = match config.map_or(BusyMode::Auto, |c| c.busy) {
                 BusyMode::Never => false,
                 BusyMode::Always => true,
                 BusyMode::Auto => !event.transparent,
             };
             // Cancelled events never block, nor do the blocks in this
-            // instance's target, which its ledger keeps. Blocks another
-            // instance wrote into its own target count like any event.
-            let own_block = event.recupero_task.is_some() && Some(calendar) == target;
+            // instance's target collection, under whatever calendar id:
+            // its ledger keeps them. Blocks another instance wrote into its
+            // own target count like any event.
+            let own_block = event.recupero_task.is_some()
+                && config.is_some_and(|c| instance.is_target_collection(c));
             if !blocks || event.status == EventStatus::Cancelled || own_block {
                 return None;
             }
@@ -1152,6 +1152,45 @@ mod tests {
             .map(|b| (b.end.duration_since(b.start).as_mins(), b.budget_of.clone()))
             .collect();
         assert_eq!(summary, [(60, vec![1]), (60, vec![])]);
+    }
+
+    /// The target collection listed a second time, as busy, under another
+    /// id and account: its blocks are still this instance's own. Counting
+    /// them made each plan defer every task and delete its blocks, and the
+    /// next plan write them again.
+    #[test]
+    fn own_blocks_never_block_under_another_id_for_the_target_collection() {
+        // Arrange
+        let instance = parse(
+            br#"{
+            "schema_version": 1, "timezone": "Europe/Berlin",
+            "accounts": [
+                {"id": "home", "type": "caldav", "url": "https://dav.example.org/dav.php/",
+                 "username": "alex", "password": {"secret_file": "pw"}},
+                {"id": "again", "type": "caldav", "url": "https://DAV.example.org",
+                 "username": "alex", "password": {"secret_file": "pw"}}
+            ],
+            "calendars": [
+                {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
+                {"id": "main-busy", "account": "again", "collection": "/c/main", "role": "busy", "busy": "always"},
+                {"id": "other", "account": "home", "collection": "/c/other/", "role": "busy"}
+            ]
+        }"#,
+        )
+        .unwrap();
+        let day = date(2027, 3, 29);
+        let mut block = event(
+            DateValue::Instant(local(day, 9, 0)),
+            DateValue::Instant(local(day, 10, 0)),
+        );
+        block.recupero_task = Some("task-1".into());
+        let events = [("main", &block), ("main-busy", &block), ("other", &block)];
+
+        // Act
+        let got = busy(&instance, &berlin(), &events);
+
+        // Assert
+        assert_eq!(got.len(), 1, "only the block in \"other\" blocks: {got:?}");
     }
 
     #[test]
