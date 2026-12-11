@@ -139,6 +139,9 @@ form[data-mdp-form]:has(.rc-hours-set) { max-width: 48rem; }
 	.rc-hours-table .rc-day-name label { margin: 0; }
 	.rc-day-off { padding-top: 0.2rem; }
 	.rc-day-total:empty, .rc-day-budget:empty { display: none; }
+	/* Below all windows of the day, not between the first and the second. */
+	.rc-day-total, .rc-day-budget { order: 1; }
+	.rc-day-error td { order: 2; }
 	.rc-day-total::before, .rc-day-budget::before { content: attr(data-label) ': '; font-family: var(--font); color: var(--muted); font-size: 0.85rem; margin-right: 0.35rem; }
 	.rc-day-budget { display: flex; align-items: center; }
 }
