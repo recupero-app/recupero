@@ -1,6 +1,6 @@
-// Checks the hour range of the week grid in views.js without a browser: it
-// holds the context windows of the days shown, an hour before and after,
-// as well as their entries.
+// Checks the week grid in views.js without a browser: its hour range holds
+// the context windows of the days shown, an hour before and after, as well
+// as their entries, and each context keeps its colour.
 //
 //   npm test   (in ui/; needs Node.js only)
 'use strict';
@@ -12,7 +12,7 @@ const { test } = require('node:test');
 global.window = global;
 global.RC = { t: (k) => k, el() { return {}; }, onPage() {} };
 require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'views.js'), 'utf8'), { filename: 'views.js' });
-const { contextWindows, hourRange } = RC.views;
+const { contextWindows, hourRange, planEntries } = RC.views;
 
 const hhmm = (h, m = 0) => h * 60 + m;
 // 2026-12-07 is a Monday.
@@ -106,4 +106,41 @@ test('without anything to show the range falls back to eight to six', () => {
 
 	// Assert
 	assert.deepStrictEqual(range, [8, 18]);
+});
+
+const block = (context) => ({ start: '2026-12-07T09:00:00Z', end: '2026-12-07T10:00:00Z', title: 'Task', context: context });
+const plan = (contexts) => ({ blocks: contexts.map(block), busy: [] });
+const configured = { planning: { contexts: [{ id: 'work' }, { id: 'home' }, { id: 'sport' }] } };
+
+test('each context is coloured by its place in planning.contexts', () => {
+	// Arrange
+	const view = plan(['sport', 'work', 'home']);
+
+	// Act
+	const { entries } = planEntries(view, configured);
+
+	// Assert
+	assert.deepStrictEqual(entries.map((e) => e.cls), ['rc-block rc-ctx-2', 'rc-block rc-ctx-0', 'rc-block rc-ctx-1']);
+});
+
+test('contexts the instance does not know follow the configured ones', () => {
+	// Arrange
+	const view = plan(['gone', 'home']);
+
+	// Act
+	const { entries } = planEntries(view, configured);
+
+	// Assert
+	assert.deepStrictEqual(entries.map((e) => e.cls), ['rc-block rc-ctx-3', 'rc-block rc-ctx-1']);
+});
+
+test('without an instance contexts are coloured in the order of the plan', () => {
+	// Arrange
+	const view = plan(['home', 'work', 'home']);
+
+	// Act
+	const { entries } = planEntries(view, undefined);
+
+	// Assert
+	assert.deepStrictEqual(entries.map((e) => e.cls), ['rc-block rc-ctx-0', 'rc-block rc-ctx-1', 'rc-block rc-ctx-0']);
 });
