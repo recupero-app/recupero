@@ -1,5 +1,6 @@
 // Checks the hour range of the week grid in views.js without a browser: it
-// holds the context windows of the days shown as well as their entries.
+// holds the context windows of the days shown, an hour before and after,
+// as well as their entries.
 //
 //   npm test   (in ui/; needs Node.js only)
 'use strict';
@@ -31,15 +32,15 @@ const dailywork = {
 	},
 };
 
-test('the range holds early and late windows of the days shown', () => {
+test('the range holds early and late windows of the days shown, an hour around', () => {
 	// Arrange
 	const entries = [[hhmm(9), hhmm(10)], [hhmm(14), hhmm(16, 30)]];
 
 	// Act
-	const range = hourRange(entries.concat(contextWindows(dailywork, [MON, TUE])));
+	const range = hourRange(entries, contextWindows(dailywork, [MON, TUE]));
 
 	// Assert
-	assert.deepStrictEqual(range, [8, 22]);
+	assert.deepStrictEqual(range, [7, 23]);
 });
 
 test('windows of days not shown do not widen the range', () => {
@@ -47,33 +48,44 @@ test('windows of days not shown do not widen the range', () => {
 	const entries = [[hhmm(9), hhmm(10)]];
 
 	// Act
-	const range = hourRange(entries.concat(contextWindows(dailywork, [TUE])));
+	const range = hourRange(entries, contextWindows(dailywork, [TUE]));
 
 	// Assert
-	assert.deepStrictEqual(range, [8, 17]);
+	assert.deepStrictEqual(range, [7, 18]);
 });
 
 test('entries outside the windows widen the range to whole hours', () => {
 	// Arrange
-	const entries = [[hhmm(6, 15), hhmm(7)], [hhmm(22, 30), hhmm(23, 10)]];
+	const entries = [[hhmm(5, 15), hhmm(6)], [hhmm(23, 30), hhmm(23, 50)]];
 
 	// Act
-	const range = hourRange(entries.concat(contextWindows(dailywork, [MON])));
+	const range = hourRange(entries, contextWindows(dailywork, [MON]));
 
 	// Assert
-	assert.deepStrictEqual(range, [6, 24]);
+	assert.deepStrictEqual(range, [5, 24]);
 });
 
-test('a window that ends at 24:00 reaches the end of the day', () => {
+test('the hour around the windows stops at midnight', () => {
 	// Arrange
-	const late = { planning: { contexts: [{ id: 'late', hours: { sat: { windows: [{ start: '18:00', end: '24:00' }] } } }] } };
+	const night = { planning: { contexts: [{ id: 'night', hours: { sat: { windows: [{ start: '00:30', end: '03:00' }, { start: '18:00', end: '24:00' }] } } }] } };
 
 	// Act
-	const windows = contextWindows(late, [SAT]);
+	const windows = contextWindows(night, [SAT]);
 
 	// Assert
-	assert.deepStrictEqual(windows, [[hhmm(18), hhmm(24)]]);
-	assert.deepStrictEqual(hourRange(windows), [16, 24]);
+	assert.deepStrictEqual(windows, [[hhmm(0, 30), hhmm(3)], [hhmm(18), hhmm(24)]]);
+	assert.deepStrictEqual(hourRange([], windows), [0, 24]);
+});
+
+test('a short range grows to eight hours', () => {
+	// Arrange
+	const late = { planning: { contexts: [{ id: 'late', hours: { sat: { windows: [{ start: '20:00', end: '22:00' }] } } }] } };
+
+	// Act
+	const range = hourRange([], contextWindows(late, [SAT]));
+
+	// Assert
+	assert.deepStrictEqual(range, [16, 24]);
 });
 
 test('without contexts the worker default applies on weekdays', () => {
@@ -85,11 +97,12 @@ test('without contexts the worker default applies on weekdays', () => {
 
 	// Assert
 	assert.deepStrictEqual(windows, [[hhmm(9), hhmm(17)]]);
+	assert.deepStrictEqual(hourRange([], windows), [8, 18]);
 });
 
 test('without anything to show the range falls back to eight to six', () => {
 	// Act
-	const range = hourRange(contextWindows(undefined, []));
+	const range = hourRange([], contextWindows(undefined, []));
 
 	// Assert
 	assert.deepStrictEqual(range, [8, 18]);

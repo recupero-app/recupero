@@ -177,6 +177,7 @@
 
 	const HOUR_PX = 48;
 	const MIN_HOURS = 8;
+	const WINDOW_MARGIN = 60;
 	const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 	/* The planning windows of the instance's contexts on the given days
@@ -198,11 +199,13 @@
 		}).filter(([start, end]) => start < end);
 	}
 
-	/* The whole hours [from, to) that hold all spans, at least MIN_HOURS. */
-	function hourRange(spans) {
+	/* The whole hours [from, to) that hold the entries and the windows with
+	   WINDOW_MARGIN before and after, at least MIN_HOURS. */
+	function hourRange(entries, windows) {
 		let first = 24 * 60;
 		let last = 0;
-		spans.forEach(([start, end]) => {
+		const padded = (windows || []).map(([start, end]) => [Math.max(0, start - WINDOW_MARGIN), Math.min(24 * 60, end + WINDOW_MARGIN)]);
+		entries.concat(padded).forEach(([start, end]) => {
 			first = Math.min(first, start);
 			last = Math.max(last, end);
 		});
@@ -222,7 +225,7 @@
 	   With `days`, that many days from today, empty ones included (status);
 	   without, the days that have entries, at most 14 (preview). The hours
 	   drawn hold the entries and the windows of `instance`'s contexts on
-	   those days, at least eight. */
+	   those days with an hour before and after, at least eight. */
 	function weekGrid(view, options) {
 		const tz = view.timezone;
 		const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
@@ -256,9 +259,10 @@
 			return [start, end];
 		};
 
-		const spans = keys.flatMap((key) => (days[key] || []).map((e) => span(e, key)))
-			.concat(contextWindows(options && options.instance, keys));
-		const [from, to] = hourRange(spans);
+		const [from, to] = hourRange(
+			keys.flatMap((key) => (days[key] || []).map((e) => span(e, key))),
+			contextWindows(options && options.instance, keys),
+		);
 		const height = (to - from) * HOUR_PX + 'px';
 		const top = (minutes) => (minutes / 60 - from) * HOUR_PX;
 
