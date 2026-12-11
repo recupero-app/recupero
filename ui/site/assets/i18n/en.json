@@ -43,6 +43,8 @@
 	"advanced_options": "Advanced options",
 	"none_yet": "None yet.",
 	"editing": "Editing {name}.",
+	"from_template": "Add from template:",
+	"from_template_filled": "New entry from template {name}: change what you like, then apply it.",
 	"test_connection": "Test connection",
 	"testing": "Connecting…",
 	"connection_ok": "Connected, user name and password accepted.",
