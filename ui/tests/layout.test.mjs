@@ -1,7 +1,8 @@
 // Checks the layout of the configuration UI in Chromium and Firefox: the page
 // menu is a vertical list inside the sidebar and does not run into the
-// content; on narrow screens nothing is wider than the window. Runs against a
-// running recupero-ui without a login (RECUPERO_UI_AUTH=none):
+// content; on narrow screens nothing is wider than the window; the help button
+// of every page opens and closes its hints. Runs against a running
+// recupero-ui without a login (RECUPERO_UI_AUTH=none):
 //
 //   npx playwright install chromium firefox
 //   RC_UI_URL=http://127.0.0.1:8082/ npm run test:layout
@@ -67,5 +68,51 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 			});
 			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
 		}
+	});
+}
+
+// The help of every page: a "?" button next to the heading that opens and
+// closes its hints, by mouse and keyboard, and nothing is loaded from
+// anywhere but the UI itself.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: help on every page`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		const origin = new URL(url).origin;
+		const foreign = [];
+		page.on('request', (request) => {
+			if (new URL(request.url()).origin !== origin) foreign.push(request.url());
+		});
+
+		for (const item of menu) {
+			const at = item.title;
+			await page.goto(item.page ? `${url}?page=${item.page}` : url);
+			const toggle = page.locator('h1 + button.rc-help-toggle');
+			await toggle.waitFor();
+			const box = page.locator('#' + await toggle.getAttribute('aria-controls'));
+			assert.equal(await toggle.getAttribute('aria-expanded'), 'false', `${at}: closed at first`);
+			assert.ok(await box.isHidden(), `${at}: hints hidden at first`);
+			assert.ok((await toggle.getAttribute('aria-label')).length > 0, `${at}: button has a name`);
+
+			await toggle.click();
+			assert.equal(await toggle.getAttribute('aria-expanded'), 'true', `${at}: open after a click`);
+			assert.ok(await box.isVisible(), `${at}: hints shown`);
+			assert.ok(await box.locator('li').count() >= 2, `${at}: hints listed`);
+			const link = box.locator('a');
+			assert.match(await link.getAttribute('href'), /^https:\/\/recupero-app\.github\.io\/docs\//, `${at}: link into the docs`);
+			assert.equal(await link.getAttribute('target'), '_blank', `${at}: docs open apart`);
+
+			await link.focus();
+			await page.keyboard.press('Escape');
+			assert.ok(await box.isHidden(), `${at}: Escape closes`);
+			assert.ok(await toggle.evaluate((el) => el === document.activeElement), `${at}: focus back on the button`);
+
+			await page.keyboard.press('Enter');
+			assert.ok(await box.isVisible(), `${at}: Enter opens`);
+			await page.keyboard.press('Space');
+			assert.ok(await box.isHidden(), `${at}: Space closes`);
+		}
+		assert.deepEqual(foreign, [], 'requests to other sites');
 	});
 }
