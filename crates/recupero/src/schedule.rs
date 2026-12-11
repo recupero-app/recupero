@@ -82,6 +82,17 @@ impl Scheduler {
         }
     }
 
+    /// The `CATEGORIES` of the events as last read, one list per event;
+    /// Recupero's blocks are left out.
+    pub fn event_categories(&self) -> Vec<&[String]> {
+        self.calendars
+            .events()
+            .into_iter()
+            .filter(|(_, e)| e.recupero_task.is_none())
+            .map(|(_, e)| e.categories.as_slice())
+            .collect()
+    }
+
     /// Reads the calendars and tells whether something changed since the
     /// last read that Recupero did not do itself: an event, or one of its
     /// blocks changed, moved, deleted or cancelled by hand. Recupero's own

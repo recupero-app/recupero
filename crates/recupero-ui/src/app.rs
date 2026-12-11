@@ -63,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/status", get(worker_status))
         .route("/api/plan", get(worker_plan))
+        .route("/api/categories", get(worker_categories))
         .route(
             "/api/caldav-test",
             post(caldav_test).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
@@ -473,6 +474,10 @@ async fn forward(
 
 async fn worker_status(State(app): State<Arc<App>>) -> Response {
     forward(app, "GET", "/status".into(), None).await
+}
+
+async fn worker_categories(State(app): State<Arc<App>>) -> Response {
+    forward(app, "GET", "/categories".into(), None).await
 }
 
 async fn worker_plan(State(app): State<Arc<App>>) -> Response {

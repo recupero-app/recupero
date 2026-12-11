@@ -73,6 +73,10 @@
 	"picker_find_again": "Find again",
 	"picker_no_account": "Choose the account first; then its calendars can be listed here.",
 	"picker_unknown_account": "There is no account {account}. Add it on the Accounts page first.",
+	"categories_label": "Categories on the CalDAV server",
+	"categories_choose": "Choose a category…",
+	"categories_none_many": "No categories found on the CalDAV server yet: a category gets there once a task or event uses it. Type categories by hand, separated by commas.",
+	"categories_none_one": "No categories found on the CalDAV server yet: a category gets there once a task or event uses it. Type the name by hand.",
 	"not_applied": "Not applied: correct the marked fields.",
 	"no_config": "There is no instance.json yet. Start with an account, a task list and a target calendar.",
 	"worker_unreachable": "The worker cannot be reached: {message}",
@@ -148,5 +152,81 @@
 	"logged_in": "Logged in.",
 	"login_failed": "Login failed: {message}",
 	"login_none": "This UI runs without login (--auth none).",
-	"login_help": "Token and TOTP secret are printed once to the UI's log at its first start, unless they were given as secret files."
+	"login_help": "Token and TOTP secret are printed once to the UI's log at its first start, unless they were given as secret files.",
+	"help_toggle": "Hints for this page",
+	"help_title": "Hints",
+	"help_docs": "More in the documentation",
+	"help_apply": "**Apply** changes only the draft in this browser. instance.json changes, and the worker sees it, only with **Save to instance.json** in the bar at the top.",
+	"help_status": [
+		"What the worker reports: the configuration in use, the last read of every task list and calendar, and the plan.",
+		"**Conflicts** are tasks the plan cannot serve: **late** ends after its due date, **no time** could not be planned (fully) before it. Longer working hours, a higher daily maximum, a smaller buffer or fewer other tasks help.",
+		"**Deferred** tasks do not fit into the horizon but have no due date within it.",
+		"Planned blocks stay where they are as long as they still fit; they are not pulled forward when earlier time becomes free.",
+		"A rejected instance.json is shown here with the reason; the worker keeps planning with the last valid one."
+	],
+	"help_accounts": [
+		"An account is a login on one CalDAV server. Task lists and calendars refer to it by its **ID**; keep the ID when you edit an account.",
+		"The password is never typed here: put it into a file in the worker's secrets directory and enter the file's name. The status page names secret files that are missing.",
+		"**Test connection** checks the login and lists the calendars found with their paths. A new or changed account asks for the password once, for that test only."
+	],
+	"help_sources": [
+		"**Task lists** are where the to-dos come from. Without a path, every task list of the account is read.",
+		"Every calendar listed here is read for busy time. The one with role **target** also receives Recupero's blocks; there is only one.",
+		"**Busy** decides which events of a calendar block time: **auto** all but those marked as free, **always** every event (a holiday calendar as days off), **never** none (a birthday calendar).",
+		"An event that blocks time blocks it in every context. An event that does not block is ignored entirely and counts toward no daily maximum.",
+		"Events never open planning time: tasks are planned only in the working hours of a context."
+	],
+	"help_contexts": [
+		"Tasks are planned only in the working hours of a context. A day without a time window plans nothing for it; an appointment or a holiday does not make a day plannable.",
+		"Each to-do goes to one context: the first whose **task categories** match, else the first whose **task lists** contain it, else the **default context**.",
+		"**Calendars** and **event categories** of a context do not decide whether an event blocks time; the calendar's **busy** setting does. They only make blocking events count toward the context's daily maximum, and only the part within its windows.",
+		"The daily maximum is used by the context's blocks, the events counted toward it and the travel time of its errands. Buffers and rhythm breaks do not count.",
+		"Categories are read from CATEGORIES of the to-dos and events on the server. The category list in a calendar app's settings, Thunderbird's for one, stays in that app; only categories set on an item count."
+	],
+	"help_planning": [
+		"A task takes its own estimate, else the duration of its category rule, else the **default duration**.",
+		"**Buffer** is free time kept before and after every busy event and every block. A gap is used only if, after the buffer, it is at least the **minimum block**.",
+		"**Freeze**: within this many minutes from now no new block starts, and blocks starting then stay where they are, unless a busy event now covers them.",
+		"A block you move or edit in your calendar stays there for good. A block you delete keeps its task out of that time; the task is planned elsewhere at once.",
+		"A **rhythm** cuts a task into units of work with breaks, whatever **Split tasks** says. It applies only if a context or category rule names it; the rule wins."
+	],
+	"help_travel": [
+		"Off unless **Plan travel time** is on. Travel blocks are written to the target calendar and are always busy.",
+		"A place is the location of an event or to-do without its links. A location of nothing but links is an online meeting: no travel.",
+		"The first entry under **Places** whose location is part of the place wins; any other place gets the **default minutes**. 0 minutes means no travel, for a home office say.",
+		"Travel time counts toward the daily maximum of its context. Events never move; Recupero's blocks make room."
+	],
+	"help_categories": [
+		"A rule sets defaults for to-dos with that category: the duration if a to-do has no estimate, the priority if it has none (1 highest, 9 lowest), whether it may be split, and its rhythm.",
+		"A rule's **rhythm** wins over the rhythm of the context.",
+		"Names match regardless of case. The list offers the categories used on the server. An app's own category list, Thunderbird's for one, stays in that app: a new category shows up once a to-do or event uses it; until then, type it.",
+		"Which context a category's to-dos go to is set on the Contexts page, under **task categories**."
+	],
+	"help_sync": [
+		"The **time zone** the worker plans in: working hours and all-day dates are read in it.",
+		"Each check asks every task list and calendar for its change token and fetches only what changed. The **quiet interval** applies outside the working hours of every context and after an hour without changes.",
+		"**Debounce**: the worker waits this long after the last change, so a series of edits leads to one replanning.",
+		"**Dry run** plans and reports but writes nothing. **Delete past blocks** also deletes the past blocks of done tasks; otherwise they stay as a record."
+	],
+	"help_preview": [
+		"Plans with the configuration as edited here, saved or not, and writes nothing to your calendar.",
+		"Accounts are used as saved: save new or changed accounts first.",
+		"The **temporary calendar** option also writes the blocks into a calendar of their own on the target's server, to look at in your calendar app. It is deleted after 30 minutes or when you delete it."
+	],
+	"help_json": [
+		"The whole instance.json as text. **Check** tests it with the worker's own rules; **Save** writes it.",
+		"Unknown fields are rejected everywhere, a $schema entry included.",
+		"The forms of the other pages change only a draft with **Apply**; instance.json changes with **Save to instance.json**. Until then the worker plans with the saved file.",
+		"If instance.json was changed meanwhile, saving shows the differences and overwrites only if you choose to."
+	],
+	"help_history": [
+		"Every save keeps the file as it was as a backup next to it.",
+		"**Compare** shows the differences to the current file. **Restore** saves the backup like any other change, with a backup of the current file.",
+		"Backups are never deleted by themselves; remove the ones you no longer need."
+	],
+	"help_login": [
+		"Log in with the token and a six-digit code from your authenticator app. Each code works once.",
+		"Token and TOTP secret are printed once to the UI's log at its first start, unless they were given as files. To start over, delete login.json in the UI's state directory and restart the UI.",
+		"After five failed logins a client waits a minute, longer after each further failure."
+	]
 }

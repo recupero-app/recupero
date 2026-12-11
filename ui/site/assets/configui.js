@@ -41,6 +41,12 @@
 	const list = (text) => String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
 	// How the worker compares category names and places.
 	const fold = (v) => String(v).trim().split(/\s+/).join(' ').toLowerCase();
+	// A–Z as the browser's language sorts, without regard to case; "work-2"
+	// before "work-10". `by` gives the text to sort an entry by.
+	const sortAZ = (values, by) => {
+		const text = (v) => String(by ? by(v) : v);
+		return values.slice().sort((a, b) => text(a).localeCompare(text(b), undefined, { sensitivity: 'base', numeric: true }));
+	};
 
 	/* Day hours as text: "08:00-12:00, 13:00-17:00 / 480". */
 	function hoursToText(day) {
@@ -92,14 +98,17 @@
 
 	/* A field descriptor maps one form field to a key:
 	     { name, key, type, required, min, max, check, fallback, unique,
-	       onlyOne, always }
+	       onlyOne, always, options, picker, categories }
 	   type: text (default; empty = key left out), int, bool (checkbox),
 	   choice (radio or select), list (comma-separated), secret
 	   ({secret_file}), hours (one weekday), optbool (inherit/yes/no).
 	   fallback is what the field shows for a key left out (the worker's
 	   default); a key left out stays left out as long as the field shows
 	   that, unless `always`. unique: true, or a function giving the value
-	   to compare (fold); onlyOne: a bool that only one entry may have. */
+	   to compare (fold); onlyOne: a bool that only one entry may have.
+	   options: the values to suggest, A–Z; picker: the kind of calendar
+	   to pick the path from; categories: 'one' or 'many' of the categories
+	   found on the server to choose from. */
 	const FIELD = {
 		read(form, f) {
 			const els = Array.from(form.querySelectorAll('[name="' + CSS.escape(f.name) + '"]'));
@@ -258,9 +267,9 @@
 				{ name: 'default_context', key: 'default', type: 'bool', fallback: false, onlyOne: true },
 			].concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' }))).concat([
 				{ name: 'calendars', key: 'calendars', type: 'list', options: () => ids('calendars'), advanced: true },
-				{ name: 'event_categories', key: 'event_categories', type: 'list', advanced: true },
+				{ name: 'event_categories', key: 'event_categories', type: 'list', categories: 'many', advanced: true },
 				{ name: 'task_lists', key: 'task_sources', type: 'list', options: () => ids('task_sources'), advanced: true },
-				{ name: 'task_categories', key: 'task_categories', type: 'list', advanced: true },
+				{ name: 'task_categories', key: 'task_categories', type: 'list', categories: 'many', advanced: true },
 				{ name: 'rhythm', key: 'rhythm', check: checkId, options: () => ids('planning.rhythms'), advanced: true },
 			]),
 		}],
@@ -305,7 +314,7 @@
 		categories: [{
 			list: 'planning.categories', key: 'name', label: (c) => c.name,
 			fields: [
-				{ name: 'name', key: 'name', required: true, unique: fold },
+				{ name: 'name', key: 'name', required: true, unique: fold, categories: 'one' },
 				int('duration_minutes', 'duration_minutes', 1, 1440),
 				int('priority', 'priority', 1, 9),
 				{ name: 'split', key: 'split', type: 'optbool' },
@@ -391,7 +400,7 @@
 		const current = input.value.trim();
 		const choices = [RC.el('option', { value: '', text: t(found.length ? 'picker_choose' : 'picker_none') })];
 		if (f.picker === 'tasks') choices.push(RC.el('option', { value: '*', text: t('picker_all_lists') }));
-		found.forEach((c) => choices.push(RC.el('option', { value: c.path, text: (c.name ? c.name + ' – ' : '') + c.path })));
+		sortAZ(found, (c) => c.name || c.path).forEach((c) => choices.push(RC.el('option', { value: c.path, text: (c.name ? c.name + ' – ' : '') + c.path })));
 		const select = RC.el('select', {
 			id: selectId,
 			onchange: () => {
@@ -432,7 +441,94 @@
 			input.after(datalist);
 			input.setAttribute('list', id);
 		}
-		datalist.replaceChildren(...f.options().map((v) => RC.el('option', { value: v })));
+		datalist.replaceChildren(...sortAZ(f.options()).map((v) => RC.el('option', { value: v })));
+	}
+
+	/* ---------- categories: chosen from those on the server ---------- */
+
+	/* The categories to choose from: those found on the server
+	   (RC.categories) and those `current` already names, once each
+	   without regard to case, A–Z. */
+	function categoryChoices(current) {
+		const seen = new Map();
+		(RC.categories || []).concat(current || []).forEach((c) => {
+			const name = String(c).trim();
+			if (name && !seen.has(fold(name))) seen.set(fold(name), name);
+		});
+		return sortAZ(Array.from(seen.values()));
+	}
+
+	/* Under a field that takes categories: for a list ('many') a box of
+	   checkboxes, for one name ('one') a list to pick from, both A–Z. The
+	   text field stays the value the form reads, so a category nothing
+	   uses yet can be typed. If the server has none, a hint says so. */
+	function attachCategories(form, f) {
+		if (!f.categories) return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input || input.tagName !== 'INPUT') return;
+		let box = form.querySelector('[data-rc-categories="' + CSS.escape(f.name) + '"]');
+		if (!box) {
+			box = RC.el('div', { 'data-rc-categories': f.name, class: 'rc-picker rc-categories' });
+			input.after(box);
+			// What is typed shows in the list; a new name rebuilds it.
+			input.addEventListener('change', () => {
+				const checks = Array.from(box.querySelectorAll('input[type=checkbox]'));
+				const typed = list(input.value);
+				if (f.categories === 'many' && typed.every((v) => !v.trim() || checks.some((c) => fold(c.value) === fold(v)))) {
+					const chosen = typed.map(fold);
+					checks.forEach((c) => { c.checked = chosen.indexOf(fold(c.value)) >= 0; });
+				} else {
+					attachCategories(form, f);
+				}
+			});
+		}
+		const current = f.categories === 'many' ? list(input.value) : [input.value];
+		const choices = categoryChoices(current);
+		// Nothing to say while the categories are still asked for.
+		const hint = !RC.categories || RC.categories.length ? null : RC.el('small', { class: 'rc-muted', text: t(f.categories === 'many' ? 'categories_none_many' : 'categories_none_one') });
+		const id = input.id + '-categories';
+		if (f.categories === 'one') {
+			if (!choices.length) {
+				box.replaceChildren(...[hint].filter(Boolean));
+				return;
+			}
+			const select = RC.el('select', {
+				id: id,
+				onchange: () => {
+					if (!select.value) return;
+					input.value = select.value;
+					input.dispatchEvent(new Event('change', { bubbles: true }));
+				},
+			}, [RC.el('option', { value: '', text: t('categories_choose') })].concat(choices.map((c) => RC.el('option', { value: c, text: c }))));
+			select.value = categoryValue(select, input.value);
+			box.replaceChildren(...[RC.el('label', { for: id, text: t('categories_label') }), select, hint].filter(Boolean));
+			return;
+		}
+		const chosen = current.map(fold);
+		const checks = choices.map((c) => RC.el('label', {}, [
+			RC.el('input', {
+				type: 'checkbox',
+				value: c,
+				checked: chosen.indexOf(fold(c)) >= 0,
+				onchange: (e) => {
+					const values = list(input.value).filter((v) => fold(v) !== fold(c));
+					if (e.target.checked) values.push(c);
+					input.value = values.join(', ');
+					input.dispatchEvent(new Event('change', { bubbles: true }));
+				},
+			}),
+			c,
+		]));
+		box.replaceChildren(...[
+			choices.length ? RC.el('fieldset', { id: id, class: 'rc-category-list' }, [RC.el('legend', { text: t('categories_label') })].concat(checks)) : null,
+			hint,
+		].filter(Boolean));
+	}
+
+	/* The option of `select` that is `value` without regard to case, or ''. */
+	function categoryValue(select, value) {
+		const option = Array.from(select.options).find((o) => o.value && fold(o.value) === fold(value));
+		return option ? option.value : '';
 	}
 
 	/* ---------- working hours: one row per weekday ---------- */
@@ -660,6 +756,7 @@
 		section.fields.forEach((f) => {
 			attachPicker(form, f);
 			attachHours(form, f);
+			attachCategories(form, f);
 		});
 		foldAdvanced(form, section, obj);
 	}
@@ -882,7 +979,18 @@
 			}
 		});
 		if (!RC.config.file.exists && RC.page === 'accounts') {
-			main.querySelector('h1').after(RC.el('p', { class: 'rc-msg rc-info', text: t('no_config') }));
+			// Below the page's hints, if help.js has put them up already.
+			(main.querySelector('#rc-help') || main.querySelector('h1')).after(RC.el('p', { class: 'rc-msg rc-info', text: t('no_config') }));
+		}
+		if (spec.some((section) => section.fields.some((f) => f.categories))) {
+			// Asked for after the forms are bound, so a slow or absent worker
+			// holds nothing up; none if it has not read the server yet.
+			RC.categories = undefined;
+			const { status, data } = await RC.api('GET', '/api/categories');
+			RC.categories = status === 200 && data && Array.isArray(data.categories) ? data.categories : [];
+			spec.forEach((section, i) => {
+				if (forms[i]) section.fields.forEach((f) => attachCategories(forms[i], f));
+			});
 		}
 	});
 
@@ -905,5 +1013,5 @@
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
 
-	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate };
+	RC.configui = { specs: SPECS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, hoursToText: hoursToText, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();

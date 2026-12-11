@@ -119,6 +119,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let tasks = syncer.fingerprint();
                 let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
                 let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
+                shared.take_categories(&syncer, &scheduler);
                 let working = in_working_hours(&settings(&instance), Timestamp::now());
                 watch.polled(
                     tasks_changed || calendars_changed,
