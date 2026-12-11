@@ -425,11 +425,10 @@ pub fn title(task: &Task) -> String {
 
 /// The first category rule that matches one of the to-do's categories.
 fn rule_for<'a>(planning: &'a Planning, task: &Task) -> Option<&'a CategoryRule> {
-    planning.categories.iter().find(|r| {
-        task.categories
-            .iter()
-            .any(|c| c.trim().eq_ignore_ascii_case(r.name.trim()))
-    })
+    planning
+        .categories
+        .iter()
+        .find(|r| task.categories.iter().any(|c| same_category(c, &r.name)))
 }
 
 fn default_estimate(planning: &Planning, rule: Option<&CategoryRule>) -> SignedDuration {
@@ -455,11 +454,17 @@ pub fn default_context(planning: &Planning) -> usize {
 }
 
 pub fn matches(categories: &[String], wanted: &[String]) -> bool {
-    categories.iter().any(|c| {
-        wanted
-            .iter()
-            .any(|w| w.trim().eq_ignore_ascii_case(c.trim()))
-    })
+    categories
+        .iter()
+        .any(|c| wanted.iter().any(|w| same_category(w, c)))
+}
+
+/// Whether two category names are the same, without regard to case in any
+/// script ("Geschäft" is "GESCHÄFT"). Lowercased, not case-folded, so "ß"
+/// and "SS" stay apart.
+fn same_category(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a == b || a.to_lowercase() == b.to_lowercase()
 }
 
 /// What is left of `estimate`, in whole minutes (rounded up): less the
@@ -735,6 +740,47 @@ mod tests {
         child.parent = Some("p".into());
         let got: Vec<i64> = plan(&[parent, child]).iter().map(|u| u.2).collect();
         assert_eq!(got, [30, 30, 30]);
+    }
+
+    #[test]
+    fn categories_match_without_regard_to_case_beyond_ascii() {
+        // Arrange
+        let names = |n: &[&str]| n.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let task = names(&[" GESCHÄFT ", "Straße"]);
+
+        // Act
+        let umlaut = matches(&task, &names(&["Geschäft"]));
+        let greek = matches(&names(&["ΣΧΈΔΙΟ"]), &names(&["σχέδιο"]));
+        let sharp_s = matches(&task, &names(&["STRASSE"]));
+        let other = matches(&task, &names(&["Geschaft"]));
+
+        // Assert
+        assert!(umlaut);
+        assert!(greek);
+        assert!(!sharp_s, "lowercased, not case-folded");
+        assert!(!other);
+    }
+
+    #[test]
+    fn category_rule_matches_without_regard_to_case_beyond_ascii() {
+        // Arrange
+        let config = CONFIG.replace("\"Errand\"", "\"Einkäufe\"");
+        let instance = parse(config.as_bytes()).unwrap();
+        let mut errand = task("e", None);
+        errand.categories = vec!["EINKÄUFE".into()];
+        let refs = [("todos", &errand)];
+
+        // Act
+        let got = units(
+            &instance,
+            &TimeZone::UTC,
+            &refs,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+
+        // Assert
+        assert_eq!(got[0].task.duration, mins(20));
     }
 
     #[test]

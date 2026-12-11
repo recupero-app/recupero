@@ -112,6 +112,9 @@ console.log('hours ok');
 	C.fillForm(cf, cat, {});
 	cf.querySelectorAll('[name="name"]')[0].value = ' errand ';
 	assert.ok(!C.readForm(cf, cat, {}, null), 'category names compare without case');
+	RC.config.instance = { planning: { categories: [{ name: 'Geschäft' }] } };
+	cf.querySelectorAll('[name="name"]')[0].value = 'GESCHÄFT';
+	assert.ok(!C.readForm(cf, cat, {}, null), 'category names compare without case beyond ASCII');
 	console.log('edits ok');
 }
 
@@ -235,7 +238,7 @@ console.log('hours ok');
 	// Act
 	const sorted = C.sortAZ(['work-10', 'Zeta', 'alpha', 'work-2', 'Beta']);
 	const byName = C.sortAZ([{ path: '/b/', name: 'Work' }, { path: '/a/' }, { path: '/c/', name: 'home' }], (c) => c.name || c.path);
-	const choices = C.categoryChoices(['ANRUFE', 'Kunde', '']);
+	const choices = C.categoryChoices(['ANRUFE', 'ÄRGER', 'Kunde', '']);
 	RC.categories = undefined;
 	const offline = C.categoryChoices(['Kunde']);
 
