@@ -156,3 +156,41 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		}
 	});
 }
+
+// Contexts: the working hours are a table with a head; a second time window
+// of a day gets a row of its own, so all from and to pickers line up; on a
+// narrow screen nothing is wider than the window.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: working hours line up`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+
+		for (const width of [1280, 375]) {
+			await page.setViewportSize({ width, height: 900 });
+			await page.goto(`${url}?page=contexts`);
+			const table = page.locator('table.rc-hours-table');
+			await table.waitFor();
+			const days = table.locator('tbody.rc-day');
+			assert.equal(await days.count(), 7, `${width}px: a row group per weekday`);
+			assert.equal(await table.locator('thead th[scope=col]').count(), 6, `${width}px: a head per column`);
+
+			await days.nth(0).locator('.rc-day-add').click();
+			await days.nth(0).locator('.rc-day-add').click();
+			await days.nth(1).locator('.rc-day-add').click();
+			const boxes = await page.evaluate(() => [...document.querySelectorAll('tbody.rc-day input[type=time]')].map((el) => {
+				const r = el.getBoundingClientRect();
+				return { left: r.left, top: r.top, label: el.getAttribute('aria-label') };
+			}));
+			assert.equal(boxes.length, 6, `${width}px: two windows on Monday, one on Tuesday`);
+			const froms = boxes.filter((b, i) => i % 2 === 0);
+			const tos = boxes.filter((b, i) => i % 2 === 1);
+			froms.forEach((b) => assert.ok(Math.abs(b.left - froms[0].left) <= 1, `${width}px: ${b.label} lines up`));
+			tos.forEach((b) => assert.ok(Math.abs(b.left - tos[0].left) <= 1, `${width}px: ${b.label} lines up`));
+			assert.ok(froms[1].top > froms[0].top + 10, `${width}px: the second window is on a row of its own`);
+			boxes.forEach((b) => assert.ok(b.label.length > 0, `${width}px: picker has a name`));
+			const m = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
+			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
+		}
+	});
+}
