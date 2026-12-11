@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Content, Event, Fallback, agent, parse_events_in};
-use recupero_config::{Account, Calendar, CalendarStatus, Instance};
+use recupero_config::{Account, Calendar, CalendarRole, CalendarStatus, Instance};
 
 use crate::health::Heartbeat;
 use crate::worker::now;
@@ -166,13 +166,15 @@ impl Calendars {
             .map(|k| k.events().collect())
     }
 
-    /// Changes whenever an event that is not one of Recupero's blocks
-    /// changes, appears or disappears, in any calendar.
+    /// Changes whenever an event changes, appears or disappears, in any
+    /// calendar, except for the blocks in the target calendar, which the
+    /// ledger keeps. Blocks another instance wrote elsewhere count.
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for (id, known) in &self.known {
+            let target = known.config.role == CalendarRole::Target;
             for (href, (etag, events)) in &known.objects {
-                if events.iter().all(|e| e.recupero_task.is_some()) {
+                if target && events.iter().all(|e| e.recupero_task.is_some()) {
                     continue;
                 }
                 (id, href, etag).hash(&mut hasher);
@@ -450,6 +452,86 @@ fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recupero_caldav::{DateValue, EventStatus};
+
+    const CONFIG: &str = r#"{
+        "schema_version": 1, "timezone": "UTC",
+        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.org/",
+                      "username": "alex", "password": {"secret_file": "pw"}}],
+        "calendars": [
+            {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
+            {"id": "other", "account": "home", "collection": "/c/other/", "role": "busy"}
+        ]
+    }"#;
+
+    fn block(etag: &str) -> Event {
+        let start: Timestamp = "2027-03-29T09:00:00Z".parse().unwrap();
+        Event {
+            uid: "b".into(),
+            href: "/c/b.ics".into(),
+            start: DateValue::Instant(start),
+            end: Some(DateValue::Instant(start + SignedDuration::from_hours(1))),
+            duration: None,
+            transparent: false,
+            status: EventStatus::Confirmed,
+            categories: Vec::new(),
+            color: None,
+            recupero_task: Some("task-1".into()),
+            recupero_hash: None,
+            recupero_item: None,
+            recupero_travel: None,
+            summary: None,
+            description: None,
+            location: None,
+            geo: None,
+            recurring: false,
+            etag: Some(etag.into()),
+        }
+    }
+
+    /// Calendars that know `instance`'s calendars, each with no events.
+    fn known(instance: &Instance) -> Calendars {
+        let mut calendars = Calendars::new(Path::new("."));
+        for config in &instance.calendars {
+            let account = instance
+                .accounts
+                .iter()
+                .find(|a| a.id() == &config.account)
+                .unwrap();
+            calendars
+                .known
+                .insert(config.id.as_str().to_owned(), Known::new(account, config));
+        }
+        calendars
+    }
+
+    fn put(calendars: &mut Calendars, id: &str, event: Event) {
+        let known = calendars.known.get_mut(id).unwrap();
+        known
+            .objects
+            .insert(event.href.clone(), (event.etag.clone(), vec![event]));
+    }
+
+    #[test]
+    fn a_block_changes_the_fingerprint_outside_the_target_only() {
+        // Arrange
+        let instance = recupero_config::parse(CONFIG.as_bytes()).unwrap();
+        let mut calendars = known(&instance);
+        let empty = calendars.fingerprint();
+
+        // Act
+        put(&mut calendars, "main", block("1"));
+        let own = calendars.fingerprint();
+        put(&mut calendars, "other", block("1"));
+        let foreign = calendars.fingerprint();
+        put(&mut calendars, "other", block("2"));
+        let moved = calendars.fingerprint();
+
+        // Assert
+        assert_eq!(own, empty, "this instance's blocks are kept by its ledger");
+        assert_ne!(foreign, own, "another instance's new block counts");
+        assert_ne!(moved, foreign, "another instance's changed block counts");
+    }
 
     #[test]
     fn a_fallback_on_one_object_names_it_without_its_path() {
