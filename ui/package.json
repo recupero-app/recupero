@@ -5,7 +5,7 @@
   "description": "Front-end libraries of the Recupero configuration UI, copied into the UI image by scripts/assemble.sh",
   "license": "MIT",
   "scripts": {
-    "test": "node tests/configui.test.js && node --test tests/views.test.js tests/help.test.js tests/sbom.test.mjs",
+    "test": "node tests/configui.test.js && node --test tests/views.test.js tests/preview.test.js tests/help.test.js tests/sbom.test.mjs",
     "test:layout": "node --test tests/layout.test.mjs"
   },
   "dependencies": {
