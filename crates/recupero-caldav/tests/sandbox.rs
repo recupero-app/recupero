@@ -1,6 +1,6 @@
 //! Integration tests against a running sandbox
-//! (github.com/recupero-app/sandbox). Built only with the `sandbox-tests`
-//! feature:
+//! (github.com/schreibtischhelden/caldav-sandbox-baikal).
+//! Built only with the `sandbox-tests` feature:
 //!
 //! ```sh
 //! cargo test -p recupero-caldav --features sandbox-tests --test sandbox

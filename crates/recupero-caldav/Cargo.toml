@@ -13,7 +13,8 @@ workspace = true
 
 [features]
 # Builds the integration tests against a running sandbox
-# (github.com/recupero-app/sandbox). Plain `cargo test` does not need it.
+# (github.com/schreibtischhelden/caldav-sandbox-baikal).
+# Plain `cargo test` does not need it.
 sandbox-tests = []
 # `recupero_caldav::test_server`, a small HTTP server for the tests of the
 # crates that use this one.

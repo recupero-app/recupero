@@ -396,14 +396,14 @@ unknown keys, so any change, even a new optional key, needs the next
 version. Copy the new schema into `schema/released/` when it is released.
 
 For CalDAV work, use the
-[sandbox](https://github.com/recupero-app/sandbox): mock servers with test
-data (Baïkal with a test account and sample to-dos), for development and
-tests only. Clone it next to this repository and start it (Docker Engine 25
-or later):
+[sandbox](https://github.com/schreibtischhelden/caldav-sandbox-baikal):
+mock servers with test data (Baïkal with a test account and sample
+to-dos), for development and tests only. Clone it next to this repository
+and start it (Docker Engine 25 or later):
 
 ```sh
-git clone https://github.com/recupero-app/sandbox.git
-cd sandbox
+git clone https://github.com/schreibtischhelden/caldav-sandbox-baikal.git
+cd caldav-sandbox-baikal
 docker compose up -d --wait
 ```
 
@@ -425,7 +425,7 @@ The sandbox ships the account as `sandbox.env`; source it from the sandbox
 clone (here next to this repository):
 
 ```sh
-set -a; . ../sandbox/sandbox.env; set +a
+set -a; . ../caldav-sandbox-baikal/sandbox.env; set +a
 cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 cargo test -p recupero --features sandbox-tests -- sync:: schedule::tests::writes
 ```
