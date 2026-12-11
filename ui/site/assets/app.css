@@ -245,13 +245,14 @@ time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
 
 /* ---------- week view (status and preview) ---------- */
 
-.rc-week-scroll { overflow-x: auto; margin: 0 0 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+/* The box scrolls both ways, so the time column and the day heads stick to its edges. */
+.rc-week-scroll { overflow: auto; max-height: 75vh; margin: 0 0 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .rc-week { display: flex; min-width: max-content; }
-.rc-hours { flex: 0 0 2.75rem; }
+.rc-hours { flex: 0 0 2.75rem; position: sticky; left: 0; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
 .rc-hours-body { position: relative; }
 .rc-hours-body span { position: absolute; right: 0.4rem; margin-top: 2px; font-family: var(--mono); font-size: 0.7rem; color: var(--muted); }
 .rc-day { flex: 1 0 7rem; position: relative; border-left: 1px solid var(--border); }
-.rc-day-head { height: 3.1rem; text-align: center; padding: 0.3rem 0.25rem; font-size: 0.78rem; color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
+.rc-day-head { position: sticky; top: 0; z-index: 1; height: 3.1rem; text-align: center; padding: 0.3rem 0.25rem; font-size: 0.78rem; color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
 .rc-day-head b { display: block; margin: 0.05rem auto 0; font-size: 1.05rem; line-height: 1.6rem; width: 1.7rem; color: var(--text); }
 .rc-today .rc-day-head b { background: var(--primary); color: var(--on-primary); border-radius: 50%; }
 .rc-day-body { position: relative; background: repeating-linear-gradient(to bottom, var(--border) 0 1px, transparent 1px 48px); }
