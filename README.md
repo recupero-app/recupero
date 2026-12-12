@@ -466,7 +466,7 @@ cargo test -p recupero --features sandbox-tests -- schedule::
 
 The UI's pages and scripts are in `ui/site/`; markdown-pages.js and its
 libraries come from npm (`ui/package.json`, a pinned Git tag). The image
-build assembles them; for a local run, assemble them yourself (Node 22):
+build assembles them; for a local run, assemble them yourself (Node 26):
 
 ```sh
 (cd ui && npm ci --ignore-scripts)
