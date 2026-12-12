@@ -146,7 +146,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 				};
 			});
 			const at = `${width}px`;
-			assert.match(m.text, /UI: \S/, `${at}: UI version`);
+			assert.match(m.text, /Web: \S/, `${at}: web version`);
 			assert.match(m.text, /Worker: unknown/, `${at}: worker unknown`);
 			assert.ok(m.version.top >= m.last.bottom - 1, `${at}: below the menu`);
 			assert.ok(m.version.left >= m.sidebar.left - 1 && m.version.right <= m.sidebar.right + 1, `${at}: inside the sidebar`);
