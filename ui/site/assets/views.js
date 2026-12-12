@@ -577,6 +577,8 @@
 			e.preventDefault();
 			const { status, data } = await RC.api('POST', '/api/login', { token: token.value.trim(), code: code.value.trim() });
 			if (status === 200) {
+				// The status page decides where the visit starts.
+				window.RecuperoEntry.restart(sessionStorage);
 				window.location.href = '.';
 			} else {
 				RC.message(out, t('login_failed', { message: (data && data.error) || status }), 'error');

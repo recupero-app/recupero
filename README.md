@@ -213,6 +213,13 @@ web interface. Its configuration pages edit `instance.json` in the browser
 and show what the worker is doing. It runs next to the worker, in a
 container of its own; Recupero works without it.
 
+It has two areas behind one login: the configuration pages described
+below, and the area for fine-tuning single tasks under `/pwa/` (from
+`ui/site/pwa/`, a placeholder page for now). After the login a visit starts
+in the task area, or on the configuration pages as long as no CalDAV
+account is saved. *Tasks* in the sidebar and *Settings* in the task area
+switch between the two.
+
 - **Pages:** status, accounts (with a connection test), task lists and
   calendars, contexts and working hours, planning (with rhythms), travel
   time, category rules, sync and writing, a JSON page for the whole file, a

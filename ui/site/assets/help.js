@@ -76,7 +76,7 @@
 		title.after(box);
 	}
 
-	RC.help = { pages: PAGES, docs: DOCS, content: content, hintNodes: hintNodes, render: render };
+	RC.help = { pages: PAGES, content: content, hintNodes: hintNodes, render: render };
 
 	RC.onPage((main) => render(main, new URLSearchParams(window.location.search).get('page') || ''));
 })();

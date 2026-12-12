@@ -40,7 +40,7 @@
 	};
 
 	RC.button = function (text, onclick, cls) {
-		return RC.el('button', { type: 'button', class: cls || 'secondary outline', text: text, onclick: onclick });
+		return RC.el('button', { type: 'button', class: cls || 'secondary', text: text, onclick: onclick });
 	};
 
 	RC.message = function (target, text, kind) {
@@ -289,7 +289,14 @@
 			if (RC.page !== 'login') window.location.href = '?page=login';
 			return;
 		}
-		if (RC.page !== 'login') await RC.loadConfig();
+		const first = window.RecuperoEntry.firstPage(sessionStorage);
+		if (RC.page === 'login') return;
+		const file = await RC.loadConfig();
+		// A visit starts in the PWA area once an account is saved.
+		if (first && RC.page === '' && window.RecuperoEntry.hasAccount(file)) {
+			window.location.replace('pwa/');
+			await new Promise(() => {});
+		}
 	})();
 
 	/* Calls `fn` once the page's main region is rendered and RC is ready. */

@@ -27,6 +27,7 @@ fn content_type(name: &str) -> Option<&'static str> {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",
@@ -86,14 +87,14 @@ impl Site {
         Ok(Self { files })
     }
 
-    /// The file for a request path; `/` is `index.html`.
+    /// The file for a request path; a path ending in `/` (such as `/` or
+    /// `/pwa/`) is the `index.html` in it.
     pub fn get(&self, path: &str) -> Option<&File> {
-        let path = if path == "/" { "/index.html" } else { path };
-        self.files.get(path)
-    }
-
-    pub fn count(&self) -> usize {
-        self.files.len()
+        if path.ends_with('/') {
+            self.files.get(&format!("{path}index.html"))
+        } else {
+            self.files.get(path)
+        }
     }
 }
 
@@ -109,9 +110,17 @@ mod tests {
         fs::write(dir.path().join("pages/status.md"), "# Status").unwrap();
         fs::write(dir.path().join(".secret.md"), "no").unwrap();
         fs::write(dir.path().join("run.sh"), "no").unwrap();
+        fs::create_dir(dir.path().join("pwa")).unwrap();
+        fs::write(dir.path().join("pwa/index.html"), "pwa").unwrap();
+        fs::write(dir.path().join("pwa/manifest.webmanifest"), "{}").unwrap();
         let site = Site::load(dir.path()).unwrap();
-        assert_eq!(site.count(), 2);
-        assert!(site.get("/").is_some());
+        assert_eq!(site.get("/").unwrap().bytes, b"<!doctype html>");
+        assert_eq!(site.get("/pwa/").unwrap().bytes, b"pwa");
+        assert!(site.get("/pages/").is_none());
+        assert_eq!(
+            site.get("/pwa/manifest.webmanifest").unwrap().content_type,
+            "application/manifest+json"
+        );
         assert_eq!(
             site.get("/pages/status.md").unwrap().content_type,
             "text/markdown; charset=utf-8"

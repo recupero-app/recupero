@@ -263,6 +263,7 @@ dialog.mdp-enlarge-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 .rc-brand { display: flex; align-items: center; gap: 0.6rem; margin: 0 0.5rem 1.25rem; color: var(--text); font-weight: 700; font-size: 1.15rem; text-decoration: none; }
 .rc-brand:hover { color: var(--text); }
 .rc-brand img { width: 1.9rem; height: 1.9rem; }
+.rc-switch { display: inline-block; margin: 0 0.5rem 1rem; font-size: 0.9rem; }
 #sidebar nav ul { list-style: none; margin: 0; padding: 0; }
 #sidebar nav li { margin: 0; }
 #sidebar nav a { display: block; padding: 0.4rem 0.75rem; border-radius: var(--radius); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
@@ -352,7 +353,7 @@ button.rc-help-toggle[aria-expanded=true] { background: var(--primary); color: v
 .rc-rhythm .rc-actions button { min-height: 2rem; padding: 0.2rem 0.65rem; font-size: 0.85rem; }
 .rc-rhythm-create { margin: 0.4rem 0 0; font-size: 0.9rem; }
 .rc-applied .rc-msg button { margin-left: 0.5rem; }
-time, .rc-num { font-family: var(--mono); font-size: 0.9em; }
+time { font-family: var(--mono); font-size: 0.9em; }
 
 /* ---------- status: plan figures ---------- */
 

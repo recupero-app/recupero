@@ -39,8 +39,8 @@ const MAX_BODY: usize = 1024 * 1024;
 const MAX_SMALL_BODY: usize = 4 * 1024;
 
 /// The Content Security Policy of every answer: everything from the UI
-/// itself, nothing inline, no frames. `data:` images are Pico CSS's icons.
-pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// itself, nothing inline, no frames.
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 pub struct App {
     pub auth: Auth,
