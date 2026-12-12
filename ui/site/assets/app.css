@@ -204,6 +204,53 @@ th { font-size: 0.82rem; font-weight: 500; color: var(--muted); background: var(
 	.rc-list:has(thead) .rc-row-actions button { margin: 0.25rem 0.25rem 0 0; }
 }
 
+/* tables and images (markdown-pages.js): every table rendered from Markdown
+   scrolls sideways in its wrapper; the button top right of a table or image
+   shows it enlarged, centred over the window. The block of the library's
+   assets/user-styles.css (v2.3.0) with the colours of this site. */
+.mdp-table { position: relative; margin-bottom: 1rem; }
+.mdp-table-scroll { overflow-x: auto; }
+.mdp-table-scroll > table { margin-bottom: 0; }
+.mdp-enlarge, .mdp-enlarge-close {
+	display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; min-height: 0; margin: 0; padding: 0;
+	border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--muted);
+	box-shadow: 0 1px 4px rgb(0 0 0 / 12%); cursor: pointer;
+}
+.mdp-enlarge:hover, .mdp-enlarge-close:hover, .mdp-enlarge:focus-visible, .mdp-enlarge-close:focus-visible { color: var(--primary); border-color: var(--primary); background: var(--surface); }
+.mdp-enlarge[hidden] { display: none; }
+.mdp-enlarge { position: absolute; z-index: 2; opacity: 0; transition: opacity 0.15s ease; }
+.mdp-table-expand { top: 0.35rem; right: 0.35rem; }
+.mdp-table:hover .mdp-table-expand, .mdp-enlarge:focus-visible, .mdp-enlarge-visible { opacity: 1; }
+/* An image button only takes clicks while it is shown. */
+.mdp-image-expand { pointer-events: none; }
+.mdp-image-expand.mdp-enlarge-visible, .mdp-image-expand:focus-visible { pointer-events: auto; }
+img.mdp-image-large:not(.mdp-image-linked) { cursor: zoom-in; }
+/* A linked image is recognisable as a link: frame and link symbol on hover. */
+a:hover > img.mdp-image-large.mdp-image-linked, a:focus-visible > img.mdp-image-large.mdp-image-linked { outline: 2px solid var(--primary); outline-offset: 2px; }
+.mdp-image-link {
+	position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem;
+	border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--primary);
+	box-shadow: 0 1px 4px rgb(0 0 0 / 12%); opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
+}
+.mdp-image-link.mdp-enlarge-visible { opacity: 1; }
+/* No hover on touch screens: always show the table button. */
+@media (hover: none) { .mdp-table-expand { opacity: 1; } }
+dialog.mdp-enlarge-dialog { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; }
+dialog.mdp-enlarge-dialog[open] { display: flex; }
+dialog.mdp-enlarge-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.mdp-enlarge-box {
+	position: relative; display: flex; flex-direction: column; width: max-content; max-width: calc(100vw - 2rem); max-height: calc(100vh - 2rem);
+	margin: auto; padding: 2.75rem 1rem 1rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 10px 40px rgb(0 0 0 / 30%);
+}
+.mdp-enlarge-close { position: absolute; top: 0.5rem; right: 0.5rem; border-color: transparent; box-shadow: none; }
+.mdp-enlarge-content { overflow: auto; }
+.mdp-enlarge-table > table { width: max-content; max-width: none; margin-bottom: 0; }
+.mdp-enlarge-image > img { display: block; max-width: calc(100vw - 4.5rem); max-height: calc(100vh - 6rem); margin: 0 auto; object-fit: contain; }
+/* Room for the caption of a <figure> below the image. */
+.mdp-enlarge-image:has(.mdp-enlarge-caption) > img { max-height: calc(100vh - 9rem); }
+.mdp-enlarge-caption { max-width: calc(100vw - 4.5rem); margin: 0.75rem auto 0; font-size: 0.9rem; text-align: center; color: var(--muted); }
+@media print { .mdp-enlarge, .mdp-image-link { display: none; } }
+
 /* ---------- layout ---------- */
 
 .skip-link { position: absolute; left: -999px; }
