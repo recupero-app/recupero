@@ -209,8 +209,9 @@ events into your calendar. It replans when something changes. What works:
 ## Configuration UI
 
 `recupero-web` (image `ghcr.io/recupero-app/recupero-web`) is Recupero's
-web interface. Its configuration pages edit `instance.json` in the browser and shows what the worker is doing. It runs
-next to the worker, in a container of its own; Recupero works without it.
+web interface. Its configuration pages edit `instance.json` in the browser
+and show what the worker is doing. It runs next to the worker, in a
+container of its own; Recupero works without it.
 
 - **Pages:** status, accounts (with a connection test), task lists and
   calendars, contexts and working hours, planning (with rhythms), travel
