@@ -67,24 +67,24 @@ jobs:
       - name: Build container images
         run: |
           docker build --tag recupero:ci .
-          docker build --target ui --tag recupero-ui:ci .
+          docker build --target web --tag recupero-web:ci .
           # The front-end SBOM that the release and edge workflows attest.
-          docker build --target ui-sbom --output "type=local,dest=$RUNNER_TEMP/ui-sbom" .
-          jq -e '.components[] | select(.name == "markdown-pages")' "$RUNNER_TEMP/ui-sbom/site.cdx.json"
+          docker build --target web-sbom --output "type=local,dest=$RUNNER_TEMP/web-sbom" .
+          jq -e '.components[] | select(.name == "markdown-pages")' "$RUNNER_TEMP/web-sbom/site.cdx.json"
 
       - name: Smoke-test container images
         run: |
           docker run --rm recupero:ci --version
           docker run --rm recupero:ci schema instance | diff - schema/instance.schema.json
-          docker run --rm recupero-ui:ci --version
+          docker run --rm recupero-web:ci --version
           # The UI serves its site and answers its health check.
-          docker run -d --name ui-smoke -e RECUPERO_UI_AUTH=none recupero-ui:ci
+          docker run -d --name web-smoke -e RECUPERO_WEB_AUTH=none recupero-web:ci
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            docker exec ui-smoke /recupero-ui healthcheck && break
+            docker exec web-smoke /recupero-web healthcheck && break
             sleep 1
           done
-          docker exec ui-smoke /recupero-ui healthcheck
-          docker rm -f ui-smoke
+          docker exec web-smoke /recupero-web healthcheck
+          docker rm -f web-smoke
 
       # The page layout in Chromium and Firefox, with the Playwright version
       # of ui/package-lock.json (installed by "Test UI scripts").
@@ -92,13 +92,13 @@ jobs:
         working-directory: ui
         run: |
           npx playwright install --with-deps chromium firefox
-          docker run -d --name ui-layout -p 127.0.0.1:8082:8082 -e RECUPERO_UI_AUTH=none recupero-ui:ci
+          docker run -d --name web-layout -p 127.0.0.1:8082:8082 -e RECUPERO_WEB_AUTH=none recupero-web:ci
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            docker exec ui-layout /recupero-ui healthcheck && break
+            docker exec web-layout /recupero-web healthcheck && break
             sleep 1
           done
-          RC_UI_URL=http://127.0.0.1:8082/ npm run test:layout
-          docker rm -f ui-layout
+          RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout
+          docker rm -f web-layout
 
   # Integration tests against the sandbox (mock CalDAV server with test
   # data, github.com/schreibtischhelden/caldav-sandbox-baikal).
@@ -146,13 +146,13 @@ jobs:
           RECUPERO_SANDBOX_USER: ${{ steps.sandbox.outputs.username }}
           RECUPERO_SANDBOX_PASSWORD: ${{ steps.sandbox.outputs.password }}
           RECUPERO_SANDBOX_SEED_DATE: ${{ env.SEED_DATE }}
-          RECUPERO_UI_SITE_DIR: ${{ runner.temp }}/site
+          RECUPERO_WEB_SITE_DIR: ${{ runner.temp }}/site
         run: |
           cargo test --locked -p recupero-caldav --features sandbox-tests --test sandbox
           cargo test --locked -p recupero --features sandbox-tests -- sync::
           # The UI drives the worker over HTTP; its configuration has
           # writing.dry_run, so it writes nothing to the sandbox.
-          scripts/ci-ui-sandbox.sh
+          scripts/ci-web-sandbox.sh
           # These write to the sandbox, so they run last.
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::writes_blocks_to_the_sandbox
           cargo test --locked -p recupero --features sandbox-tests -- schedule::tests::plans_subtasks_and_checklists_in_the_sandbox

@@ -2,17 +2,17 @@
 // menu is a vertical list inside the sidebar and does not run into the
 // content; on narrow screens nothing is wider than the window; the help button
 // of every page opens and closes its hints. Runs against a running
-// recupero-ui without a login (RECUPERO_UI_AUTH=none):
+// recupero-web without a login (RECUPERO_WEB_AUTH=none):
 //
 //   npx playwright install chromium firefox
-//   RC_UI_URL=http://127.0.0.1:8082/ npm run test:layout
+//   RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium, firefox } from 'playwright';
 
-const url = process.env.RC_UI_URL;
-if (!url) throw new Error('RC_UI_URL is not set: the address of a running recupero-ui');
+const url = process.env.RC_WEB_URL;
+if (!url) throw new Error('RC_WEB_URL is not set: the address of a running recupero-web');
 const menu = JSON.parse(readFileSync(new URL('../site/menu.json', import.meta.url), 'utf8')).main;
 
 // Boxes of the sidebar, the content and every menu item, once the menu is

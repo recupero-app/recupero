@@ -10,7 +10,7 @@
 #    on the UI's status page.
 # 2. Start it: `docker compose up -d`. The UI prints a login token and a
 #    TOTP secret once to its log at the first start:
-#    `docker compose logs ui`. Add the secret to an authenticator app.
+#    `docker compose logs web`. Add the secret to an authenticator app.
 # 3. Open http://127.0.0.1:8082 and configure the accounts, task lists and
 #    calendars. Or copy `instance.example.json` to `./config/instance.json`
 #    and leave the UI out.
@@ -18,7 +18,7 @@
 # Ports (see the README): the worker's health check (8080) and internal API
 # (8081) are not published; the UI (8082) only on the host's loopback. Put a
 # reverse proxy with HTTPS in front of it to reach it from elsewhere. The
-# UI answers only to the hosts in RECUPERO_UI_ALLOWED_HOSTS (by default
+# UI answers only to the hosts in RECUPERO_WEB_ALLOWED_HOSTS (by default
 # localhost, 127.0.0.1 and [::1] with port 8082; others get 421), and
 # accepts a change only if the browser's Origin is one of them: put the
 # proxy's public name there. If the proxy rewrites the Host header instead
@@ -60,10 +60,10 @@ services:
       - worker-out
       - worker-api
 
-  ui:
+  web:
     # To build from source instead, replace `image` with
-    # `build: {context: .., target: ui}`.
-    image: ghcr.io/recupero-app/recupero-ui:0.1.0
+    # `build: {context: .., target: web}`.
+    image: ghcr.io/recupero-app/recupero-web:0.1.0
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -75,37 +75,37 @@ services:
     environment:
       RECUPERO_WORKER_URL: http://worker:8081
       # Behind a reverse proxy with HTTPS:
-      # RECUPERO_UI_SECURE_COOKIE: "true"
-      # RECUPERO_UI_ALLOWED_HOSTS: ui.example.org
+      # RECUPERO_WEB_SECURE_COOKIE: "true"
+      # RECUPERO_WEB_ALLOWED_HOSTS: ui.example.org
       # The proxy's address or network, so that failed logins count per
       # client (from X-Forwarded-For) instead of for the proxy as a whole:
-      # RECUPERO_UI_TRUSTED_PROXIES: 172.16.0.0/12
+      # RECUPERO_WEB_TRUSTED_PROXIES: 172.16.0.0/12
       # When the published port differs from 8082 (here "9000:8082"):
-      # RECUPERO_UI_ALLOWED_HOSTS: localhost:9000,127.0.0.1:9000
+      # RECUPERO_WEB_ALLOWED_HOSTS: localhost:9000,127.0.0.1:9000
       # To give the login instead of having it generated:
-      # RECUPERO_UI_TOKEN_FILE: /run/secrets/recupero_ui_token
-      # RECUPERO_UI_TOTP_FILE: /run/secrets/recupero_ui_totp
+      # RECUPERO_WEB_TOKEN_FILE: /run/secrets/recupero_web_token
+      # RECUPERO_WEB_TOTP_FILE: /run/secrets/recupero_web_totp
     ports:
       - "127.0.0.1:8082:8082"
     volumes:
       # instance.json and its backups.
       - ./config:/config
       # The generated login; only the UI reads it.
-      - ui-state:/state
+      - web-state:/state
     networks:
       # The worker's internal API; the UI needs no other outbound access.
       - worker-api
       # For the published port.
-      - ui
+      - web
 
 networks:
   worker-out:
   # Only the worker and the UI; no route out of it.
   worker-api:
     internal: true
-  ui:
+  web:
 
 volumes:
   data:
   status:
-  ui-state:
+  web-state:

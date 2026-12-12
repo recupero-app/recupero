@@ -1,4 +1,4 @@
-//! `recupero-ui`: the configuration UI of Recupero.
+//! `recupero-web`: the configuration UI of Recupero.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -7,11 +7,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use recupero_ui::Options;
-use recupero_ui::throttle::Cidr;
+use recupero_web::Options;
+use recupero_web::throttle::Cidr;
 
 #[derive(Parser)]
-#[command(name = "recupero-ui", version, about)]
+#[command(name = "recupero-web", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -36,7 +36,7 @@ enum AuthMode {
 #[derive(Args)]
 struct AddrArgs {
     /// Address to serve the UI on
-    #[arg(long, env = "RECUPERO_UI_ADDR", default_value = "127.0.0.1:8082")]
+    #[arg(long, env = "RECUPERO_WEB_ADDR", default_value = "127.0.0.1:8082")]
     addr: SocketAddr,
 }
 
@@ -48,10 +48,10 @@ struct ServeArgs {
     #[arg(long, env = "RECUPERO_CONFIG_DIR", default_value = "/config")]
     config_dir: PathBuf,
     /// Directory for the UI's own state, such as a generated login
-    #[arg(long, env = "RECUPERO_UI_STATE_DIR", default_value = "/state")]
+    #[arg(long, env = "RECUPERO_WEB_STATE_DIR", default_value = "/state")]
     state_dir: PathBuf,
     /// Directory with the pages, scripts and styles
-    #[arg(long, env = "RECUPERO_UI_SITE_DIR", default_value = "/site")]
+    #[arg(long, env = "RECUPERO_WEB_SITE_DIR", default_value = "/site")]
     site_dir: PathBuf,
     /// The worker's internal API
     #[arg(
@@ -61,27 +61,27 @@ struct ServeArgs {
     )]
     worker_url: String,
     /// How to log in; `none` only behind something that checks access
-    #[arg(long, env = "RECUPERO_UI_AUTH", value_enum, default_value = "totp")]
+    #[arg(long, env = "RECUPERO_WEB_AUTH", value_enum, default_value = "totp")]
     auth: AuthMode,
     /// File with the login token; without it one is generated
-    #[arg(long, env = "RECUPERO_UI_TOKEN_FILE")]
+    #[arg(long, env = "RECUPERO_WEB_TOKEN_FILE")]
     token_file: Option<PathBuf>,
     /// File with the base32 TOTP secret; without it one is generated
-    #[arg(long, env = "RECUPERO_UI_TOTP_FILE")]
+    #[arg(long, env = "RECUPERO_WEB_TOTP_FILE")]
     totp_file: Option<PathBuf>,
     /// Mark the session cookie `Secure` (when served over HTTPS)
-    #[arg(long, env = "RECUPERO_UI_SECURE_COOKIE")]
+    #[arg(long, env = "RECUPERO_WEB_SECURE_COOKIE")]
     secure_cookie: bool,
     /// Host header values to answer to, comma-separated (`name` or
     /// `name:port`); default: `localhost`, `127.0.0.1` and `[::1]` with the
     /// port of --addr. Guards against DNS rebinding
-    #[arg(long, env = "RECUPERO_UI_ALLOWED_HOSTS", value_delimiter = ',')]
+    #[arg(long, env = "RECUPERO_WEB_ALLOWED_HOSTS", value_delimiter = ',')]
     allowed_hosts: Vec<String>,
     /// Reverse proxies (addresses or networks, comma-separated) whose
     /// X-Forwarded-For names the client; without, the peer is the client
     #[arg(
         long = "trusted-proxy",
-        env = "RECUPERO_UI_TRUSTED_PROXIES",
+        env = "RECUPERO_WEB_TRUSTED_PROXIES",
         value_delimiter = ','
     )]
     trusted_proxies: Vec<Cidr>,
@@ -100,7 +100,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         trusted_proxies: args.trusted_proxies,
     };
     eprintln!(
-        "recupero-ui {} starting (config: {}, worker: {})",
+        "recupero-web {} starting (config: {}, worker: {})",
         env!("CARGO_PKG_VERSION"),
         options.config_dir.display(),
         options.worker_url
@@ -108,7 +108,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
     if options.login.is_none() {
         eprintln!("warning: the UI is served without login (--auth none)");
     }
-    let app = recupero_ui::build(&options)?;
+    let app = recupero_web::build(&options)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -121,11 +121,11 @@ fn serve(args: ServeArgs) -> Result<(), String> {
             "configuration UI listening on http://{}",
             listener.local_addr().map_err(|e| e.to_string())?
         );
-        recupero_ui::serve(listener, app)
+        recupero_web::serve(listener, app)
             .await
             .map_err(|e| e.to_string())
     })?;
-    eprintln!("recupero-ui stopping");
+    eprintln!("recupero-web stopping");
     Ok(())
 }
 

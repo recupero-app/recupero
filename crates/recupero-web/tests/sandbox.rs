@@ -4,7 +4,7 @@
 //! configuration, the worker taking it up and planning, a conflicting save
 //! and the backups.
 //!
-//! Needs `RECUPERO_UI_URL`, `RECUPERO_UI_TOKEN`, `RECUPERO_UI_TOTP` (base32),
+//! Needs `RECUPERO_WEB_URL`, `RECUPERO_WEB_TOKEN`, `RECUPERO_WEB_TOTP` (base32),
 //! `RECUPERO_SANDBOX_URL`, `RECUPERO_SANDBOX_USER`, the sandbox password as
 //! `RECUPERO_SANDBOX_PASSWORD` (for the test of the unsaved account) and in
 //! the worker's secrets directory as `RECUPERO_SANDBOX_SECRET_FILE`.
@@ -14,7 +14,7 @@
 use std::env;
 use std::time::{Duration, Instant};
 
-use recupero_ui::auth::{base32_decode, current_step, totp};
+use recupero_web::auth::{base32_decode, current_step, totp};
 use serde_json::{Value, json};
 use ureq::Agent;
 
@@ -77,7 +77,7 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
     reason = "one scenario against the running services, best read in order"
 )]
 fn configures_and_observes_the_worker_through_the_ui() {
-    let base = var("RECUPERO_UI_URL");
+    let base = var("RECUPERO_WEB_URL");
     let agent: Agent = Agent::config_builder()
         .http_status_as_error(false)
         .build()
@@ -97,8 +97,8 @@ fn configures_and_observes_the_worker_through_the_ui() {
     assert_eq!(ui.call("GET", "/api/config", None, false).0, 401);
 
     // Wrong code, then the right one.
-    let secret = base32_decode(&var("RECUPERO_UI_TOTP")).unwrap();
-    let wrong = json!({"token": var("RECUPERO_UI_TOKEN"), "code": "000000"});
+    let secret = base32_decode(&var("RECUPERO_WEB_TOTP")).unwrap();
+    let wrong = json!({"token": var("RECUPERO_WEB_TOKEN"), "code": "000000"});
     assert_eq!(ui.call("POST", "/api/login", Some(&wrong), false).0, 401);
     let code = format!("{:06}", totp(&secret, current_step()));
     let mut response = ui
@@ -106,7 +106,7 @@ fn configures_and_observes_the_worker_through_the_ui() {
         .post(format!("{}/api/login", ui.base))
         .header("Origin", &ui.base)
         .header("Content-Type", "application/json")
-        .send(json!({"token": var("RECUPERO_UI_TOKEN"), "code": code}).to_string())
+        .send(json!({"token": var("RECUPERO_WEB_TOKEN"), "code": code}).to_string())
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let set_cookie = response.headers()["set-cookie"]

@@ -7,9 +7,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
-use recupero_ui::auth::{base32, current_step, random, totp};
-use recupero_ui::throttle::{Cidr, FIRST_LOCKOUT, FREE_FAILURES};
-use recupero_ui::{Options, build, serve};
+use recupero_web::auth::{base32, current_step, random, totp};
+use recupero_web::throttle::{Cidr, FIRST_LOCKOUT, FREE_FAILURES};
+use recupero_web::{Options, build, serve};
 use serde_json::{Value, json};
 use ureq::Agent;
 
@@ -342,7 +342,7 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
     assert_eq!(status, 200);
     assert_eq!(
         versions,
-        json!({"ui": recupero_config::VERSION, "worker": null, "worker_reported_at": null})
+        json!({"web": recupero_config::VERSION, "worker": null, "worker_reported_at": null})
     );
 
     assert_eq!(
