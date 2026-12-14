@@ -1,0 +1,8 @@
+{
+	"name": "Recupero",
+	"short_name": "Recupero",
+	"start_url": "./",
+	"scope": "./",
+	"display": "standalone",
+	"icons": [{ "src": "../assets/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

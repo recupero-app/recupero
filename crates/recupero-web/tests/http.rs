@@ -46,6 +46,12 @@ fn start_full(
         fs::create_dir(d).unwrap();
     }
     fs::write(site.join("index.html"), "<!doctype html><title>UI</title>").unwrap();
+    fs::create_dir(site.join("pwa")).unwrap();
+    fs::write(
+        site.join("pwa/index.html"),
+        "<!doctype html><title>PWA</title>",
+    )
+    .unwrap();
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
     let secret = random(20);
     fs::write(dir.path().join("totp"), base32(&secret)).unwrap();
@@ -671,4 +677,17 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
     let ui = start(true);
     let (status, _, other) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
     assert_eq!((status, other), (429, 429));
+}
+
+#[test]
+fn the_task_area_is_served_next_to_the_configuration() {
+    let ui = start(true);
+    let host = ui.addr.to_string();
+
+    let (config, config_body) = ui.raw("GET", "/", Some(&host), &[], "");
+    let (pwa, pwa_body) = ui.raw("GET", "/pwa/", Some(&host), &[], "");
+
+    assert_eq!((config, pwa), (200, 200));
+    assert!(config_body.contains("<title>UI</title>"), "{config_body}");
+    assert!(pwa_body.contains("<title>PWA</title>"), "{pwa_body}");
 }

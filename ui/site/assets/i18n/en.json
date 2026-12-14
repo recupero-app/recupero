@@ -1,7 +1,5 @@
 {
 	"_comment": "Texts of the UI scripts. A translation is a copy of this file under the language's code (de.json); the pages in pages/ are translated as files of their own.",
-	"loading": "Loading…",
-	"error": "Error",
 	"save": "Save",
 	"saving": "Saving…",
 	"saved": "Saved. The worker picks the new configuration up by itself.",

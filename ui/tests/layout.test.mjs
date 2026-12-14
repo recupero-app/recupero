@@ -278,3 +278,20 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(await page.getByRole('link', { name: 'Create a rhythm of your own on the Planning page' }).count(), 0, 'no offer once a rhythm is named');
 	});
 }
+
+// The task area: the UI under test has no saved account, so the task area
+// sends the browser to the accounts page; the sidebar links to it.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: task area without an account`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+
+		await page.goto(new URL('pwa/', url).href);
+		await page.waitForURL((at) => at.searchParams.get('page') === 'accounts');
+		const link = page.locator('#sidebar a.rc-switch');
+		await link.waitFor();
+
+		assert.equal(new URL(await link.evaluate((a) => a.href)).pathname, '/pwa/');
+	});
+}
