@@ -941,6 +941,37 @@ impl<'a> Client<'a> {
         }
     }
 
+    /// A calendar object as it is now; `None` if it is gone.
+    pub fn get(&self, href: &str) -> Result<Option<CalendarObject>, Error> {
+        let mut response = self.send("GET", href, &[], "")?;
+        match response.status().as_u16() {
+            200 => {
+                let etag = response
+                    .headers()
+                    .get("etag")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let data = response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_BODY)
+                    .read_to_string()
+                    .map_err(|e| transport(&e))?;
+                Ok(Some(CalendarObject {
+                    href: href.to_owned(),
+                    etag,
+                    data,
+                }))
+            }
+            404 | 410 => Ok(None),
+            status => Err(Error::Status {
+                method: "GET".to_owned(),
+                path: href.to_owned(),
+                status,
+            }),
+        }
+    }
+
     /// The current `ETag` of a calendar object; `None` if it is gone.
     pub fn etag(&self, href: &str) -> Result<Option<String>, Error> {
         match self.multistatus("PROPFIND", href, "0", PROPFIND_ETAG) {

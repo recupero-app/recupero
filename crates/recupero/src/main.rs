@@ -8,6 +8,7 @@ mod health;
 mod http;
 mod schedule;
 mod sync;
+mod tasks;
 mod text;
 mod travel;
 mod units;

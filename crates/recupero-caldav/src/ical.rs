@@ -6,6 +6,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, civil};
 
 use crate::color::css_color;
+use crate::controls::controls;
 use crate::event::{Event, EventStatus};
 use crate::task::{DateValue, Estimate, EstimateSource, Task, TaskStatus};
 
@@ -141,6 +142,7 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
         categories: categories(&props),
         color: first("COLOR").and_then(|p| css_color(&p.value)),
         list_color: None,
+        controls: controls(&props),
     }))
 }
 
@@ -339,7 +341,7 @@ fn unfold(ics: &str) -> Vec<String> {
     lines
 }
 
-fn content_line(line: &str) -> Result<Property, ParseError> {
+pub(crate) fn content_line(line: &str) -> Result<Property, ParseError> {
     // The value starts at the first colon that is not inside a quoted
     // parameter value.
     let mut in_quotes = false;

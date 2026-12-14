@@ -22,12 +22,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use recupero_caldav::{
-    Agent, BLOCK_CATEGORY, BlockEvent, Client, Condition, Error, agent, block_ics,
+    Agent, BLOCK_CATEGORY, BlockEvent, Client, Condition, Error, agent, block_ics, parse_task,
+    patch_vtodo,
 };
 use recupero_config::api::{
-    API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CaldavError, CaldavResult, CaldavTest,
-    Categories, CollectionInfo, NewAccount, PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar,
-    PreviewRequest,
+    API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CONTROL_CHANGES_PER_MINUTE, CaldavError,
+    CaldavResult, CaldavTest, Categories, CollectionInfo, ControlsChange, NewAccount,
+    PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar, PreviewRequest,
 };
 use recupero_config::api_key::authorizes;
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
@@ -36,6 +37,7 @@ use crate::health::Heartbeat;
 use crate::http::{self, Request, Response};
 use crate::schedule::Scheduler;
 use crate::sync::Syncer;
+use crate::tasks::{Snapshot, as_patch, property_changes};
 
 /// What the API serves and keeps: the worker's latest status, plan and
 /// categories, and the temporary calendars of previews.
@@ -53,6 +55,13 @@ pub struct Shared {
     preview: Mutex<()>,
     /// When the connection tests of the last minute were asked for.
     tests: Mutex<VecDeque<Instant>>,
+    /// The to-dos as last read, for `/v1/tasks`.
+    tasks: Mutex<Option<Snapshot>>,
+    /// When the changes of controls of the last minute were asked for.
+    changes: Mutex<VecDeque<Instant>>,
+    /// Tells the worker that a to-do was changed, so that it reads and
+    /// plans at once.
+    waker: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 struct TempCalendar {
@@ -79,6 +88,9 @@ impl Shared {
             previews: Mutex::new(Vec::new()),
             preview: Mutex::new(()),
             tests: Mutex::new(VecDeque::new()),
+            tasks: Mutex::new(None),
+            changes: Mutex::new(VecDeque::new()),
+            waker: Mutex::new(None),
         })
     }
 
@@ -93,18 +105,26 @@ impl Shared {
     /// Whether another connection test may run at `now`: at most
     /// [`CALDAV_TESTS_PER_MINUTE`] within a minute.
     fn allow_test(&self, now: Instant) -> bool {
-        let mut tests = lock(&self.tests);
-        while tests
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= TEST_WINDOW)
-        {
-            tests.pop_front();
-        }
-        if tests.len() >= CALDAV_TESTS_PER_MINUTE {
-            return false;
-        }
-        tests.push_back(now);
-        true
+        allow(&self.tests, CALDAV_TESTS_PER_MINUTE, now)
+    }
+
+    /// Keeps the to-dos `syncer` read last, with the configuration they
+    /// were read for.
+    pub fn take_tasks(&self, instance: &Instance, syncer: &Syncer) {
+        let tasks = syncer
+            .tasks()
+            .into_iter()
+            .map(|(source, task)| (source.to_owned(), task.clone()))
+            .collect();
+        *lock(&self.tasks) = Some(Snapshot {
+            instance: instance.clone(),
+            tasks,
+        });
+    }
+
+    /// What to call when a to-do was changed through the API.
+    pub fn set_waker(&self, waker: impl Fn() + Send + 'static) {
+        *lock(&self.waker) = Some(Box::new(waker));
     }
 
     pub fn set_status(&self, status: Status) {
@@ -338,7 +358,18 @@ fn route(shared: &Shared, request: &Request) -> Response {
                 None => error(404, "no such preview calendar"),
             }
         }
-        (_, "/status" | "/plan" | "/categories" | "/caldav-test" | "/preview") => {
+        ("GET", "/tasks") => match lock(&shared.tasks).as_ref() {
+            Some(snapshot) => Response::json(200, &snapshot.list()),
+            None => error(503, "the worker has not read the task lists yet"),
+        },
+        (method, p) if controls_path(p).is_some() => {
+            match (method, controls_path(p).and_then(percent_decode)) {
+                (_, None) => error(400, "invalid to-do UID in the path"),
+                ("PUT", Some(uid)) => change_controls(shared, &uid, request),
+                _ => error(405, "method not allowed"),
+            }
+        }
+        (_, "/status" | "/plan" | "/categories" | "/caldav-test" | "/preview" | "/tasks") => {
             error(405, "method not allowed")
         }
         _ => error(404, "not found"),
@@ -363,8 +394,154 @@ fn client<'a>(
     Client::new(agent, url, username, &secret).map_err(|e| e.to_string())
 }
 
-/// The window of [`CALDAV_TESTS_PER_MINUTE`].
+/// The window of [`CALDAV_TESTS_PER_MINUTE`] and
+/// [`CONTROL_CHANGES_PER_MINUTE`].
 const TEST_WINDOW: Duration = Duration::from_mins(1);
+
+/// Whether another request may run at `now`: at most `limit` within
+/// [`TEST_WINDOW`], counted in `times`.
+fn allow(times: &Mutex<VecDeque<Instant>>, limit: usize, now: Instant) -> bool {
+    let mut times = lock(times);
+    while times
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= TEST_WINDOW)
+    {
+        times.pop_front();
+    }
+    if times.len() >= limit {
+        return false;
+    }
+    times.push_back(now);
+    true
+}
+
+/// The still encoded `UID` in a path `/tasks/<uid>/controls`.
+fn controls_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/tasks/")?
+        .strip_suffix("/controls")
+        .filter(|uid| !uid.is_empty() && !uid.contains('/'))
+}
+
+/// Decodes the `%XX` escapes of a path segment.
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Changes the controls of the open to-do `uid`, if it still has the
+/// `ETag` the request names: reads it fresh, changes only the
+/// `X-RECUPERO-*` controls asked for and `LAST-MODIFIED`, and writes it
+/// back only if nobody changed it meanwhile.
+fn change_controls(shared: &Shared, uid: &str, request: &Request) -> Response {
+    let Some(if_match) = request.header("if-match") else {
+        return error(428, "If-Match with the to-do's ETag is required");
+    };
+    let change = match serde_json::from_slice::<ControlsChange>(&request.body) {
+        Ok(change) => change,
+        Err(e) => return error(400, format!("invalid request: {e}")),
+    };
+    if !allow(&shared.changes, CONTROL_CHANGES_PER_MINUTE, Instant::now()) {
+        return error(429, "too many changes; try again in a minute");
+    }
+    let Some(snapshot) = lock(&shared.tasks).clone() else {
+        return error(503, "the worker has not read the task lists yet");
+    };
+    let Some((source, task)) = snapshot.open(uid) else {
+        return error(404, "no such open to-do");
+    };
+    let changes = match property_changes(&snapshot.instance, &task.controls, &change) {
+        Ok(changes) => changes,
+        Err(e) => return Response::json(400, &e),
+    };
+    let Some(account) = snapshot
+        .instance
+        .task_sources
+        .iter()
+        .find(|s| s.id.as_str() == source)
+        .and_then(|s| {
+            snapshot
+                .instance
+                .accounts
+                .iter()
+                .find(|a| a.id() == &s.account)
+        })
+    else {
+        return error(404, "no such open to-do");
+    };
+    let Ok(client) = client(&shared.agent, &shared.secrets_dir, account) else {
+        return error(502, "the to-do's account cannot be used");
+    };
+    let object = match client.get(&task.href) {
+        Ok(Some(object)) => object,
+        Ok(None) => return error(404, "the to-do is gone"),
+        Err(e) => return error(502, format!("cannot read the to-do: {}", log_error(&e))),
+    };
+    let Some(etag) = object.etag.clone() else {
+        return error(
+            502,
+            "the server sends no ETag, so the to-do cannot be changed safely",
+        );
+    };
+    if etag != if_match {
+        return error(409, "the to-do was changed meanwhile; read it again");
+    }
+    if changes.is_empty() {
+        return entry_response(&snapshot, uid);
+    }
+    let patched = match patch_vtodo(&object.data, &as_patch(&changes), Timestamp::now()) {
+        Ok(patched) => patched,
+        Err(e) => return error(502, format!("cannot change the to-do: {e}")),
+    };
+    let new_etag = match client.put(&task.href, &patched, Condition::Matches(&etag)) {
+        Ok(Some(etag)) => Some(etag),
+        Ok(None) => client.etag(&task.href).ok().flatten(),
+        Err(e) if e.is_precondition_failed() => {
+            return error(409, "the to-do was changed meanwhile; read it again");
+        }
+        Err(e) => return error(502, format!("cannot write the to-do: {}", log_error(&e))),
+    };
+    eprintln!(
+        "controls of a to-do changed: {} propert(ies)",
+        changes.len()
+    );
+    let updated = match parse_task(&task.href, new_etag.as_deref(), &patched) {
+        Ok(Some(mut updated)) => {
+            updated.list_color.clone_from(&task.list_color);
+            updated
+        }
+        _ => return error(502, "cannot read the changed to-do"),
+    };
+    let snapshot = {
+        let mut tasks = lock(&shared.tasks);
+        if let Some(current) = tasks.as_mut() {
+            current.replace(updated);
+        }
+        tasks.clone().unwrap_or(snapshot)
+    };
+    if let Some(wake) = lock(&shared.waker).as_ref() {
+        wake();
+    }
+    entry_response(&snapshot, uid)
+}
+
+fn entry_response(snapshot: &Snapshot, uid: &str) -> Response {
+    match snapshot.entry(uid) {
+        Some(entry) => Response::json(200, &entry),
+        None => error(404, "no such open to-do"),
+    }
+}
 
 /// Tests a saved account with its own URL, user name and secret file, or
 /// a new one with the password sent for this test, and answers with a
@@ -691,6 +868,7 @@ fn preview_calendar(
 mod tests {
     use super::*;
     use recupero_caldav::test_server::{Reply, TestServer, basic, password};
+    use recupero_config::api::{TaskEntry, TaskList};
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -1243,5 +1421,322 @@ mod tests {
         );
         assert_eq!(two.errors, ["2 calendars failed: \"gone-a\", \"gone-b\""]);
         assert_eq!(two.busy.len(), 1, "{:?}", two.busy);
+    }
+
+    fn call_with(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let mut extra = String::new();
+        for (name, value) in headers {
+            extra.push_str(name);
+            extra.push_str(": ");
+            extra.push_str(value);
+            extra.push_str("\r\n");
+        }
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: worker\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response[9..12].parse().unwrap();
+        let body = response
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        (status, body)
+    }
+
+    const TODO: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//App//EN\r\nBEGIN:VTODO\r\n\
+        UID:t@1\r\nSUMMARY:Tax return\r\nX-OTHER-APP;X-P=\"a:b\":keep me\r\n\
+        DESCRIPTION:A long description that an app folded over more than one\r\n  line\r\n\
+        X-RECUPERO-SPLIT:TRUE\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+        END:VTODO\r\nEND:VCALENDAR\r\n";
+
+    /// A to-do on a server that keeps one object and counts its versions
+    /// in its `ETag`; `None` is a server that sends no `ETag`.
+    fn todo_server(etags: bool) -> (TestServer, Arc<Mutex<(String, u32)>>) {
+        let state = Arc::new(Mutex::new((TODO.to_owned(), 1)));
+        let held = Arc::clone(&state);
+        let server = TestServer::start(move |seen| {
+            let mut state = held.lock().unwrap();
+            let etag = |n: u32| vec![("ETag".to_owned(), format!("\"v{n}\""))];
+            match seen.method.as_str() {
+                "GET" => Reply {
+                    status: 200,
+                    headers: if etags { etag(state.1) } else { Vec::new() },
+                    body: state.0.clone(),
+                },
+                "PUT" => {
+                    state.0.clone_from(&seen.body);
+                    state.1 += 1;
+                    Reply {
+                        status: 204,
+                        headers: etag(state.1),
+                        body: String::new(),
+                    }
+                }
+                _ => Reply::status(405),
+            }
+        });
+        (server, state)
+    }
+
+    /// The API with a snapshot of the one to-do of `server`.
+    fn start_with_todo(server: &TestServer) -> (tempfile::TempDir, Arc<Shared>, SocketAddr) {
+        let (dir, shared, addr) = start();
+        std::fs::write(dir.path().join("pw"), "secret\n").unwrap();
+        let instance = parse(
+            serde_json::json!({
+                "schema_version": 2, "timezone": "UTC",
+                "accounts": [account("acc", &server.url(), "pw")],
+                "task_sources": [{"id": "todos", "account": "acc", "collection": "/calendars/u/tasks/"}],
+                "planning": {"contexts": [
+                    {"id": "work", "default": true,
+                     "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}]}}}
+                ]}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let task = parse_task("/calendars/u/tasks/t.ics", Some("\"v1\""), TODO)
+            .unwrap()
+            .unwrap();
+        *lock(&shared.tasks) = Some(Snapshot {
+            instance,
+            tasks: vec![("todos".to_owned(), task)],
+        });
+        (dir, shared, addr)
+    }
+
+    const CONTROLS: &str = "/v1/tasks/t%401/controls";
+
+    #[test]
+    fn lists_the_open_to_dos_with_their_controls() {
+        let (_dir, _shared, addr) = start();
+        assert_eq!(call(addr, "GET", "/v1/tasks", "").0, 503);
+        let (server, _) = todo_server(true);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        let (status, body) = call(addr, "GET", "/v1/tasks", "");
+        assert_eq!(status, 200, "{body}");
+        let list: TaskList = serde_json::from_str(&body).unwrap();
+        assert_eq!(list.tasks.len(), 1);
+        assert_eq!(list.tasks[0].uid, "t@1");
+        assert_eq!(list.tasks[0].etag.as_deref(), Some("\"v1\""));
+        assert_eq!(list.tasks[0].controls.split, Some(true));
+        assert_eq!(call(addr, "POST", "/v1/tasks", "").0, 405);
+        assert!(server.seen().is_empty(), "listing reads from memory");
+    }
+
+    #[test]
+    fn changes_only_the_controls_asked_for_and_wakes_the_worker() {
+        let (server, state) = todo_server(true);
+        let (_dir, shared, addr) = start_with_todo(&server);
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        shared.set_waker(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let body = r#"{"exclude": true, "split": null, "context": "work"}"#;
+        let (status, answer) = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v1\"")], body);
+        assert_eq!(status, 200, "{answer}");
+        let entry: TaskEntry = serde_json::from_str(&answer).unwrap();
+        assert_eq!(entry.etag.as_deref(), Some("\"v2\""));
+        assert_eq!(entry.controls.exclude, Some(true));
+        assert_eq!(entry.controls.split, None);
+        assert!(entry.effective.excluded);
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+
+        let written = state.lock().unwrap().0.clone();
+        let stamp = written
+            .lines()
+            .find(|l| l.starts_with("LAST-MODIFIED:"))
+            .unwrap()
+            .to_owned();
+        let expected = TODO
+            .replace("X-RECUPERO-SPLIT:TRUE\r\n", "")
+            .replace(
+                "END:VALARM\r\nEND:VTODO",
+                &format!(
+                    "END:VALARM\r\nX-RECUPERO-EXCLUDE:TRUE\r\nX-RECUPERO-CONTEXT:work\r\n{stamp}\r\nEND:VTODO"
+                ),
+            );
+        assert_eq!(written, expected);
+        // The snapshot holds the change, so the next request sees it.
+        let list: TaskList = serde_json::from_str(&call(addr, "GET", "/v1/tasks", "").1).unwrap();
+        assert_eq!(list.tasks[0].etag.as_deref(), Some("\"v2\""));
+        let methods: Vec<String> = server.seen().into_iter().map(|s| s.method).collect();
+        assert_eq!(methods, ["GET", "PUT"]);
+    }
+
+    #[test]
+    fn a_change_needs_the_current_etag_and_valid_values() {
+        let (server, state) = todo_server(true);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        let put = |headers: &[(&str, &str)], path: &str, body: &str| {
+            call_with(addr, "PUT", path, headers, body).0
+        };
+        let current = [("If-Match", "\"v1\"")];
+        assert_eq!(put(&[], CONTROLS, "{}"), 428);
+        assert_eq!(put(&[("If-Match", "\"v0\"")], CONTROLS, "{}"), 409);
+        assert_eq!(put(&current, CONTROLS, r#"{"context": "nope"}"#), 400);
+        assert_eq!(put(&current, CONTROLS, r#"{"summary": "x"}"#), 400);
+        assert_eq!(put(&current, "/v1/tasks/nope/controls", "{}"), 404);
+        assert_eq!(put(&current, "/v1/tasks/t%4/controls", "{}"), 400);
+        assert_eq!(call(addr, "GET", CONTROLS, "").0, 405);
+        assert_eq!(state.lock().unwrap().1, 1, "nothing written");
+        // Nothing to change: answered without a write.
+        assert_eq!(put(&current, CONTROLS, "{}"), 200);
+        assert_eq!(state.lock().unwrap().1, 1, "nothing written");
+    }
+
+    #[test]
+    fn a_to_do_without_an_etag_is_not_changed() {
+        let (server, state) = todo_server(false);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        let (status, _) = call_with(
+            addr,
+            "PUT",
+            CONTROLS,
+            &[("If-Match", "\"v1\"")],
+            r#"{"exclude": true}"#,
+        );
+        assert_eq!(status, 502);
+        assert_eq!(state.lock().unwrap().1, 1);
+    }
+
+    #[test]
+    fn changes_of_controls_are_rate_limited() {
+        let (server, _) = todo_server(true);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        for _ in 0..CONTROL_CHANGES_PER_MINUTE {
+            let status = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
+            assert_eq!(status, 409);
+        }
+        let status = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
+        assert_eq!(status, 429);
+    }
+
+    /// Changes the controls of a to-do of its own in the sandbox (any
+    /// scenario): reads it with the worker's sync, changes it through the
+    /// API, checks what the server holds, and that a change by someone else
+    /// in between is refused. Changes the sandbox's data.
+    #[cfg(feature = "sandbox-tests")]
+    #[test]
+    fn changes_controls_in_the_sandbox() {
+        use recupero_caldav::{Client, Condition};
+
+        use crate::health::Heartbeat;
+
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let required =
+            |name: &str| env(name).unwrap_or_else(|| panic!("{name} is not set; see README"));
+        let url = required("RECUPERO_SANDBOX_URL");
+        let user = required("RECUPERO_SANDBOX_USER");
+        let password = required("RECUPERO_SANDBOX_PASSWORD");
+        let (dir, shared, addr) = start();
+        std::fs::write(dir.path().join("pw"), &password).unwrap();
+        let base = url.trim_end_matches('/');
+        let rest = base.split_once("://").map_or(base, |(_, r)| r);
+        let root = rest.find('/').map_or("", |i| &rest[i..]);
+        let tasks_path = format!("{root}/calendars/{user}/tasks/");
+        let instance = parse(
+            serde_json::json!({
+                "schema_version": 2, "timezone": "Europe/Berlin",
+                "accounts": [{"id": "sandbox", "type": "caldav", "url": url,
+                              "username": user, "password": {"secret_file": "pw"}}],
+                "task_sources": [{"id": "tasks", "account": "sandbox", "collection": tasks_path}],
+                "planning": {
+                    "contexts": [
+                        {"id": "work", "default": true,
+                         "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}]}}},
+                        {"id": "home",
+                         "hours": {"sat": {"windows": [{"start": "10:00", "end": "16:00"}]}}}
+                    ]
+                }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let uid = "recupero-controls@test";
+        let href = format!("{tasks_path}recupero-controls.ics");
+        let original = TODO.replace("UID:t@1", &format!("UID:{uid}"));
+        let agent = recupero_caldav::agent();
+        let client = Client::new(&agent, &url, &user, &password).unwrap();
+        match client.etag(&href).unwrap() {
+            Some(etag) => client.put(&href, &original, Condition::Matches(&etag)),
+            None => client.put(&href, &original, Condition::Absent),
+        }
+        .unwrap();
+
+        let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+        let mut syncer = crate::sync::Syncer::new(dir.path());
+        let sync = syncer.run(&instance, &heartbeat);
+        assert_eq!(sync.error, None, "{sync:?}");
+        shared.take_tasks(&instance, &syncer);
+        let list: TaskList = serde_json::from_str(&call(addr, "GET", "/v1/tasks", "").1).unwrap();
+        let entry = list.tasks.iter().find(|t| t.uid == uid).unwrap();
+        let etag = entry.etag.clone().unwrap();
+        assert_eq!(entry.controls.split, Some(true));
+
+        let path = "/v1/tasks/recupero-controls%40test/controls";
+        let body = r#"{"context": "home", "split": null, "min_part_minutes": 45, "window": {"start": "09:00", "end": "12:00"}}"#;
+        let (status, answer) = call_with(addr, "PUT", path, &[("If-Match", &etag)], body);
+        assert_eq!(status, 200, "{answer}");
+        let changed: TaskEntry = serde_json::from_str(&answer).unwrap();
+        assert_eq!(changed.effective.context, "home");
+        assert_ne!(changed.etag.as_deref(), Some(etag.as_str()));
+
+        let stored = client.get(&href).unwrap().unwrap();
+        let data = stored.data.replace("\r\n ", "");
+        for kept in [
+            "SUMMARY:Tax return",
+            "X-OTHER-APP;X-P=\"a:b\":keep me",
+            "TRIGGER:-PT15M",
+            "X-RECUPERO-CONTEXT:home",
+            "X-RECUPERO-MIN-PART:PT45M",
+            "X-RECUPERO-WINDOW:0900-1200",
+            "LAST-MODIFIED:",
+        ] {
+            assert!(data.contains(kept), "{kept} in {data}");
+        }
+        assert!(!data.contains("X-RECUPERO-SPLIT"), "{data}");
+
+        // Someone else changes the to-do: the old ETag no longer works.
+        let theirs = stored
+            .data
+            .replace("SUMMARY:Tax return", "SUMMARY:Tax return 2026");
+        client
+            .put(
+                &href,
+                &theirs,
+                Condition::Matches(stored.etag.as_deref().unwrap()),
+            )
+            .unwrap();
+        let stale = changed.etag.unwrap();
+        let (status, answer) = call_with(
+            addr,
+            "PUT",
+            path,
+            &[("If-Match", &stale)],
+            r#"{"exclude": true}"#,
+        );
+        assert_eq!(status, 409, "{answer}");
+        let now = client.get(&href).unwrap().unwrap();
+        assert!(!now.data.contains("X-RECUPERO-EXCLUDE"), "nothing written");
+
+        let etag = client.etag(&href).unwrap().unwrap();
+        client.delete(&href, &etag).unwrap();
     }
 }
