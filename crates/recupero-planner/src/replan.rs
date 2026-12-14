@@ -38,15 +38,20 @@ pub struct Avoid {
 /// - A running block stays. So does a block changed by hand
 ///   ([`Existing::fixed`]) and one that starts within `freeze` of `now`,
 ///   unless a busy time now covers it; travel time ([`Busy::travel`]) does
-///   not move it. A frozen block that a running or fixed block now reaches
+///   not move it. A frozen block that ends, with its travel, after the
+///   task's [latest end](Task::latest_end) is planned anew; its task's
+///   window and [longest part](Task::max_part) do not move it, just as the
+///   working hours do not. A frozen block that a running or fixed block now reaches
 ///   into (one lengthened by hand, say) moves later, behind it, with its
 ///   length, if it fits there; else its time is planned anew.
 /// - Any other block stays if it still fits: its task is open and needs the
 ///   time, no busy time or other block is too close to it or its travel
 ///   ([`Task::travel`], shared within a visit, see [`Travel::place`]), it
 ///   lies with its travel in the working hours and the daily budget of its
-///   context, after the task's start and before its
-///   due date, and not in a time the task must [avoid](Avoid).
+///   context and the task's [window](Task::window), after the task's start
+///   and before its due date and [latest end](Task::latest_end), is no
+///   longer than its [longest part](Task::max_part), and is not in a time
+///   the task must [avoid](Avoid).
 /// - Blocks of tasks that are not in `tasks` (completed, cancelled,
 ///   deleted) are dropped, unless they are running.
 /// - What a task still needs is planned into the free time, no block
@@ -189,10 +194,14 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let start = push_back(&pinned, t, task, e.start, length, settings.buffer);
         let end = start.checked_add(length).unwrap_or(start);
         let shifted = start != e.start;
-        let fits = !shifted
-            || (task.context < settings.contexts.len()
-                && !covered(start, end)
-                && room(&state, task, start, end));
+        let in_time = task
+            .latest_end
+            .is_none_or(|latest| task.travel.around(start, end).1 <= latest);
+        let fits = in_time
+            && (!shifted
+                || (task.context < settings.contexts.len()
+                    && !covered(start, end)
+                    && room(&state, task, start, end)));
         if fits {
             let context = Some(task.context).filter(|&c| c < settings.contexts.len());
             state.occupy(&task.uid, context, task.travel, &[(start, end)]);
@@ -210,8 +219,9 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let shape = match task.worked_in() {
             Some(rhythm) => length <= rhythm.max_unit(settings.min_block),
             None => {
-                matches!(task.split, Split::Yes { .. })
-                    || (length == task.duration && taken[t] == SignedDuration::ZERO)
+                task.part_limit().is_none_or(|max| length <= max)
+                    && (matches!(task.split_with(settings.min_block), Split::Yes { .. })
+                        || (length == task.duration && taken[t] == SignedDuration::ZERO))
             }
         };
         let fits = task.context < settings.contexts.len()
