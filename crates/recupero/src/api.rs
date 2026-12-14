@@ -1,8 +1,10 @@
 //! The worker's internal HTTP API for the configuration UI (see
-//! [`recupero_config::api`] for the documents). It has no authentication:
-//! it listens on loopback by default and is never published, only reached
-//! by the UI next to the worker. Task titles and category names leave the
-//! worker only here, from memory; they are never written to disk or logged.
+//! [`recupero_config::api`] for the documents). It listens on loopback by
+//! default and is never published, only reached by the UI next to the
+//! worker. Every request must carry the worker's key (see
+//! [`crate::api_key`]), else it is answered with 401 before anything else
+//! is looked at. Task titles and category names leave the worker only
+//! here, from memory; they are never written to disk or logged.
 //!
 //! Secrets stay bound to their accounts: a connection test or a preview
 //! uses a secret file only with the URL and user name the saved
@@ -27,6 +29,7 @@ use recupero_config::api::{
     Categories, CollectionInfo, NewAccount, PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar,
     PreviewRequest,
 };
+use recupero_config::api_key::authorizes;
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
 
 use crate::health::Heartbeat;
@@ -243,11 +246,19 @@ fn log_error(error: &Error) -> String {
     }
 }
 
-/// Serves the API on `addr`; returns the bound address. A thread deletes
-/// expired preview calendars.
-pub fn serve(addr: SocketAddr, shared: &Arc<Shared>) -> io::Result<SocketAddr> {
+/// Serves the API on `addr` to clients that send `key`; returns the bound
+/// address. A thread deletes expired preview calendars.
+pub fn serve(addr: SocketAddr, shared: &Arc<Shared>, key: String) -> io::Result<SocketAddr> {
     let server = Arc::clone(shared);
-    let bound = http::serve(addr, "api", move |request| route(&server, &request))?;
+    let bound = http::serve(addr, "api", move |request| {
+        if !request
+            .header("authorization")
+            .is_some_and(|header| authorizes(header, &key))
+        {
+            return error(401, "missing or wrong API key");
+        }
+        route(&server, &request)
+    })?;
     let cleaner = Arc::clone(shared);
     thread::Builder::new()
         .name("preview-cleanup".into())
@@ -683,23 +694,40 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+        let (status, _, body) = call_with(
+            addr,
+            &format!("Authorization: Bearer {KEY}\r\n"),
+            method,
+            path,
+            body,
+        );
+        (status, body)
+    }
+
+    /// Sends a request with the header lines `headers`; returns the status,
+    /// the response's head and its body.
+    fn call_with(
+        addr: SocketAddr,
+        headers: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, String, String) {
         let mut stream = TcpStream::connect(addr).unwrap();
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: worker\r\nContent-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: worker\r\n{headers}Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let status = response[9..12].parse().unwrap();
-        let body = response
-            .split("\r\n\r\n")
-            .nth(1)
-            .unwrap_or_default()
-            .to_owned();
-        (status, body)
+        let (head, body) = response.split_once("\r\n\r\n").unwrap_or_default();
+        (status, head.to_owned(), body.to_owned())
     }
 
     fn start() -> (tempfile::TempDir, Arc<Shared>, SocketAddr) {
@@ -709,8 +737,63 @@ mod tests {
             dir.path().to_owned(),
             dir.path().to_owned(),
         );
-        let addr = serve("127.0.0.1:0".parse().unwrap(), &shared).unwrap();
+        let addr = serve("127.0.0.1:0".parse().unwrap(), &shared, KEY.to_owned()).unwrap();
         (dir, shared, addr)
+    }
+
+    #[test]
+    fn only_requests_with_the_key_are_served() {
+        // Arrange
+        let (_dir, shared, addr) = start();
+        shared.set_categories([&["Work".to_owned()][..]]);
+        let wrong = KEY.replace('0', "1");
+
+        for headers in [
+            String::new(),
+            format!("Authorization: Bearer {wrong}\r\n"),
+            format!("Authorization: Basic {KEY}\r\n"),
+            format!("Authorization: {KEY}\r\n"),
+            "Authorization: Bearer \r\n".to_owned(),
+        ] {
+            for (method, path) in [
+                ("GET", "/v1/categories"),
+                ("POST", "/v1/preview"),
+                ("GET", "/v1/nothing-here"),
+                ("GET", "/elsewhere"),
+            ] {
+                // Act
+                let (status, head, body) = call_with(addr, &headers, method, path, "");
+
+                // Assert
+                assert_eq!(status, 401, "{headers:?} {method} {path}");
+                assert!(head.contains("\r\nWWW-Authenticate: Bearer\r\n"), "{head}");
+                let error: ApiError = serde_json::from_str(&body).unwrap();
+                assert_eq!(error.error, "missing or wrong API key");
+                assert!(!body.contains(KEY));
+            }
+        }
+        let (status, _, body) = call_with(
+            addr,
+            &format!("authorization: bearer {KEY}\r\n"),
+            "GET",
+            "/v1/categories",
+            "",
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, "{\"categories\":[\"Work\"]}\n");
+    }
+
+    #[test]
+    fn two_authorization_headers_are_refused() {
+        let (_dir, _shared, addr) = start();
+        let (status, _, _) = call_with(
+            addr,
+            &format!("Authorization: Bearer {KEY}\r\nAuthorization: Bearer x\r\n"),
+            "GET",
+            "/v1/status",
+            "",
+        );
+        assert_eq!(status, 400);
     }
 
     /// Saves `instance.json` with `accounts` and writes the secret files.

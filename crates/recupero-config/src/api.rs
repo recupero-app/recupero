@@ -1,9 +1,11 @@
 //! The documents of the worker's internal HTTP API (`RECUPERO_API_ADDR`).
 //!
-//! The API has no authentication of its own: it is meant for the
-//! configuration UI next to the worker, on a network nobody else reaches,
-//! and is never published. Everything here stays in memory; task titles and
-//! category names in particular are never written to disk or logged.
+//! The API is meant for the configuration UI next to the worker and is
+//! never published. Every request carries the worker's key as
+//! `Authorization: Bearer <key>` (see [`crate::api_key`]); one without it,
+//! or with another key, is answered with 401. Everything here stays in
+//! memory; task titles and category names in particular are never written
+//! to disk or logged.
 //!
 //! | Method and path              | Request              | Answer            |
 //! | :--------------------------- | :------------------- | :---------------- |

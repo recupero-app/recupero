@@ -70,7 +70,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
     && install -D "target/$target/release/recupero" /out/recupero \
     && install -D "target/$target/release/recupero-web" /out/recupero-web \
     && mkdir -p /out/root/config /out/root/data /out/root/status /out/root/run/secrets \
-         /out/web-root/config /out/web-root/state
+         /out/root/api-key \
+         /out/web-root/config /out/web-root/state /out/web-root/api-key
 
 # The web interface: its binary and the site, nothing else.
 FROM scratch AS web
@@ -84,6 +85,7 @@ COPY --from=site /out/site /site
 COPY --from=build --chown=65532:65532 /out/web-root/ /
 USER 65532:65532
 # /config holds instance.json and its backups, /state the generated login.
+# /api-key is where the worker's API key is mounted, read-only.
 VOLUME ["/config", "/state"]
 ENV RECUPERO_WEB_ADDR=0.0.0.0:8082
 EXPOSE 8082
@@ -104,7 +106,8 @@ COPY --from=build /out/recupero /recupero
 # Owned by the unprivileged user, so that fresh named volumes are writable.
 COPY --from=build --chown=65532:65532 /out/root/ /
 USER 65532:65532
-VOLUME ["/config", "/data", "/status"]
+# /api-key holds the key of the internal API, which the UI mounts read-only.
+VOLUME ["/config", "/data", "/status", "/api-key"]
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD ["/recupero", "healthcheck"]

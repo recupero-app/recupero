@@ -1,6 +1,7 @@
 //! Recupero: a self-hosted calendar assistant.
 
 mod api;
+mod api_key;
 mod blocks;
 mod calendars;
 mod health;
@@ -60,13 +61,18 @@ struct WorkerArgs {
     #[arg(long, env = "RECUPERO_POLL_INTERVAL", default_value_t = 30,
           value_parser = clap::value_parser!(u64).range(1..=3600))]
     poll_interval: u64,
-    /// Address of the internal API for the configuration UI, or `off`. It
-    /// has no authentication: never publish it, reach it only from the UI
+    /// Address of the internal API for the configuration UI, or `off`.
+    /// Never publish it: only the UI needs it
     #[arg(long, env = "RECUPERO_API_ADDR", default_value = "127.0.0.1:8081",
           value_parser = parse_api_addr)]
     // Spelled out so clap takes the value as a whole, not as an optional
     // `SocketAddr`: the parser itself yields the `Option`.
     api_addr: std::option::Option<SocketAddr>,
+    /// File with the key every request to the internal API must carry;
+    /// made at the first start if it is missing. The UI reads the same file
+    #[arg(long, env = "RECUPERO_API_KEY_FILE",
+          default_value = recupero_config::api_key::DEFAULT_API_KEY_FILE)]
+    api_key_file: PathBuf,
     #[command(flatten)]
     health: HealthArgs,
 }
@@ -103,6 +109,7 @@ fn main() -> ExitCode {
                 poll_interval: Duration::from_secs(args.poll_interval),
                 health_addr: args.health.health_addr,
                 api_addr: args.api_addr,
+                api_key_file: args.api_key_file,
             };
             match worker::run(&options) {
                 Ok(()) => ExitCode::SUCCESS,

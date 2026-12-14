@@ -24,6 +24,7 @@ use recupero_config::{
 };
 
 use crate::api::{self, Shared};
+use crate::api_key;
 use crate::health::{self, Heartbeat};
 use crate::schedule::{Scheduler, in_working_hours, settings};
 use crate::sync::Syncer;
@@ -43,6 +44,8 @@ pub struct Options {
     pub health_addr: SocketAddr,
     /// Address of the internal API for the configuration UI; `None`: off.
     pub api_addr: Option<SocketAddr>,
+    /// The API's key; made if it is missing and the API is on.
+    pub api_key_file: PathBuf,
 }
 
 enum Message {
@@ -178,7 +181,7 @@ fn sweep_previews(shared: &Arc<Shared>, instance: Instance) {
     }
 }
 
-/// Starts the internal API, if it is on.
+/// Starts the internal API, if it is on, with its key.
 fn start_api(options: &Options) -> Result<Arc<Shared>, String> {
     let shared = Shared::new(
         options.config_dir.clone(),
@@ -186,8 +189,9 @@ fn start_api(options: &Options) -> Result<Arc<Shared>, String> {
         options.data_dir.clone(),
     );
     if let Some(addr) = options.api_addr {
+        let key = api_key::load_or_create(&options.api_key_file)?;
         let bound =
-            api::serve(addr, &shared).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+            api::serve(addr, &shared, key).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
             "internal API listening on http://{bound}{}",
             recupero_config::api::API_PREFIX

@@ -5,6 +5,7 @@
 //! state in `status.json`.
 
 pub mod api;
+pub mod api_key;
 mod diff;
 mod error;
 mod fs;

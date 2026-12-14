@@ -28,13 +28,14 @@ trap cleanup EXIT
 RECUPERO_CONFIG_DIR="$work/config" RECUPERO_DATA_DIR="$work/data" \
 RECUPERO_STATUS_DIR="$work/status" RECUPERO_SECRETS_DIR="$work/secrets" \
 RECUPERO_HEALTH_ADDR=127.0.0.1:18080 RECUPERO_API_ADDR=127.0.0.1:18081 \
-RECUPERO_POLL_INTERVAL=2 \
+RECUPERO_POLL_INTERVAL=2 RECUPERO_API_KEY_FILE="$work/api-key/key" \
   target/debug/recupero worker > "$work/worker.log" 2>&1 &
 pids="$pids $!"
 
 RECUPERO_CONFIG_DIR="$work/config" RECUPERO_WEB_STATE_DIR="$work/state" \
 RECUPERO_WORKER_URL=http://127.0.0.1:18081 RECUPERO_WEB_ADDR=127.0.0.1:18082 \
 RECUPERO_WEB_TOKEN_FILE="$work/token" RECUPERO_WEB_TOTP_FILE="$work/totp" \
+RECUPERO_API_KEY_FILE="$work/api-key/key" \
   target/debug/recupero-web serve > "$work/ui.log" 2>&1 &
 pids="$pids $!"
 
