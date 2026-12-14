@@ -1423,35 +1423,22 @@ mod tests {
         assert_eq!(two.busy.len(), 1, "{:?}", two.busy);
     }
 
-    fn call_with(
+    /// Like [`call`], with the header lines `headers` added.
+    fn call_headers(
         addr: SocketAddr,
         method: &str,
         path: &str,
         headers: &[(&str, &str)],
         body: &str,
     ) -> (u16, String) {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let mut extra = String::new();
+        let mut lines = format!("Authorization: Bearer {KEY}\r\n");
         for (name, value) in headers {
-            extra.push_str(name);
-            extra.push_str(": ");
-            extra.push_str(value);
-            extra.push_str("\r\n");
+            lines.push_str(name);
+            lines.push_str(": ");
+            lines.push_str(value);
+            lines.push_str("\r\n");
         }
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: worker\r\n{extra}Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        let status = response[9..12].parse().unwrap();
-        let body = response
-            .split("\r\n\r\n")
-            .nth(1)
-            .unwrap_or_default()
-            .to_owned();
+        let (status, _, body) = call_with(addr, &lines, method, path, body);
         (status, body)
     }
 
@@ -1547,7 +1534,7 @@ mod tests {
             counter.fetch_add(1, Ordering::SeqCst);
         });
         let body = r#"{"exclude": true, "split": null, "context": "work"}"#;
-        let (status, answer) = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v1\"")], body);
+        let (status, answer) = call_headers(addr, "PUT", CONTROLS, &[("If-Match", "\"v1\"")], body);
         assert_eq!(status, 200, "{answer}");
         let entry: TaskEntry = serde_json::from_str(&answer).unwrap();
         assert_eq!(entry.etag.as_deref(), Some("\"v2\""));
@@ -1583,7 +1570,7 @@ mod tests {
         let (server, state) = todo_server(true);
         let (_dir, _shared, addr) = start_with_todo(&server);
         let put = |headers: &[(&str, &str)], path: &str, body: &str| {
-            call_with(addr, "PUT", path, headers, body).0
+            call_headers(addr, "PUT", path, headers, body).0
         };
         let current = [("If-Match", "\"v1\"")];
         assert_eq!(put(&[], CONTROLS, "{}"), 428);
@@ -1603,7 +1590,7 @@ mod tests {
     fn a_to_do_without_an_etag_is_not_changed() {
         let (server, state) = todo_server(false);
         let (_dir, _shared, addr) = start_with_todo(&server);
-        let (status, _) = call_with(
+        let (status, _) = call_headers(
             addr,
             "PUT",
             CONTROLS,
@@ -1619,10 +1606,10 @@ mod tests {
         let (server, _) = todo_server(true);
         let (_dir, _shared, addr) = start_with_todo(&server);
         for _ in 0..CONTROL_CHANGES_PER_MINUTE {
-            let status = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
+            let status = call_headers(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
             assert_eq!(status, 409);
         }
-        let status = call_with(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
+        let status = call_headers(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
         assert_eq!(status, 429);
     }
 
@@ -1692,7 +1679,7 @@ mod tests {
 
         let path = "/v1/tasks/recupero-controls%40test/controls";
         let body = r#"{"context": "home", "split": null, "min_part_minutes": 45, "window": {"start": "09:00", "end": "12:00"}}"#;
-        let (status, answer) = call_with(addr, "PUT", path, &[("If-Match", &etag)], body);
+        let (status, answer) = call_headers(addr, "PUT", path, &[("If-Match", &etag)], body);
         assert_eq!(status, 200, "{answer}");
         let changed: TaskEntry = serde_json::from_str(&answer).unwrap();
         assert_eq!(changed.effective.context, "home");
@@ -1725,7 +1712,7 @@ mod tests {
             )
             .unwrap();
         let stale = changed.etag.unwrap();
-        let (status, answer) = call_with(
+        let (status, answer) = call_headers(
             addr,
             "PUT",
             path,
