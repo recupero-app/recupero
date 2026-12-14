@@ -261,12 +261,19 @@ fn planner_task(
 ) -> planner::Task {
     let planning = &instance.planning;
     let settled = settle(planning, source, task, rule, at);
+    let controls = &task.controls;
+    // X-RECUPERO-DAY: only on that day, from its start (or DTSTART, if
+    // later) to the next midnight.
+    let earliest_start = match (task.start.map(|d| start(d, tz)), controls.day) {
+        (Some(from), Some(day)) => Some(from.max(midnight(tz, day))),
+        (from, day) => from.or_else(|| day.map(|d| midnight(tz, d))),
+    };
     planner::Task {
         uid: task.uid.clone(),
         context: settled.context,
         duration: SignedDuration::ZERO,
         due: task.due.map(|d| due(d, tz)),
-        earliest_start: task.start.map(|d| start(d, tz)),
+        earliest_start,
         priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
         split: settled
             .split
@@ -278,6 +285,14 @@ fn planner_task(
             long_break_after: r.long_break_after.unwrap_or(0),
         }),
         travel: settled.travel,
+        max_part: controls.max_part,
+        latest_end: controls
+            .day
+            .map(|d| midnight(tz, d.tomorrow().unwrap_or(d))),
+        window: controls.window.map(|w| planner::Window {
+            start: w.start,
+            end: w.end,
+        }),
     }
 }
 
@@ -1037,6 +1052,49 @@ mod tests {
             "no errand, so a rhythm"
         );
         assert!(got[3].travel.is_none(), "no place, no travel");
+    }
+
+    #[test]
+    fn day_window_and_longest_part_reach_the_planner() {
+        use jiff::civil::{date, time};
+        let mut on_day = task("d", Some(120));
+        on_day.controls.day = Some(date(2027, 1, 5));
+        on_day.controls.max_part = Some(mins(45));
+        on_day.controls.window = Some(recupero_caldav::DailyWindow {
+            start: time(9, 0, 0, 0),
+            end: time(12, 30, 0, 0),
+        });
+        let mut later = on_day.clone();
+        later.uid = "l".into();
+        later.start = Some(DateValue::Instant("2027-01-05T14:00:00Z".parse().unwrap()));
+        let plain = task("p", Some(30));
+        let got = planned(&[on_day, later, plain]);
+        let midnight: Timestamp = "2027-01-05T00:00:00Z".parse().unwrap();
+        let next: Timestamp = "2027-01-06T00:00:00Z".parse().unwrap();
+        assert_eq!(got[0].earliest_start, Some(midnight));
+        assert_eq!(got[0].latest_end, Some(next));
+        assert_eq!(got[0].max_part, Some(mins(45)));
+        assert_eq!(
+            got[0].window,
+            Some(planner::Window {
+                start: time(9, 0, 0, 0),
+                end: time(12, 30, 0, 0),
+            })
+        );
+        assert_eq!(
+            got[1].earliest_start,
+            Some("2027-01-05T14:00:00Z".parse().unwrap()),
+            "a later DTSTART wins"
+        );
+        assert_eq!(
+            (
+                got[2].earliest_start,
+                got[2].latest_end,
+                got[2].max_part,
+                got[2].window
+            ),
+            (None, None, None, None)
+        );
     }
 
     #[test]
