@@ -218,58 +218,50 @@ impl<'a> State<'a> {
         let mut spent: BTreeMap<Date, SignedDuration> = BTreeMap::new();
         let occupied = self.occupied_for(task);
         let travel = task.travel;
+        let split = task.split_with(self.settings.min_block);
+        let max_part = task.part_limit();
 
-        for slot in &self.slots[task.context] {
+        for slot in self.slots_for(task).iter() {
             if slot.end <= from {
                 continue;
             }
-            for (gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
+            for (mut gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
                 // Travel takes the start and the end of the gap.
-                let start = round_up(add(gap_start, travel.before));
                 let gap_end = sub(gap_end, travel.after);
-                if gap_end <= start {
-                    continue;
-                }
-                let gap = gap_end.duration_since(start);
-                if gap < self.settings.min_block {
-                    continue;
-                }
-                let left = self.budget_left(task.context, slot.date).map(|b| {
-                    b - travel.total()
-                        - spent
-                            .get(&slot.date)
-                            .copied()
-                            .unwrap_or(SignedDuration::ZERO)
-                });
-                let available = left.map_or(gap, |l| gap.min(l));
-                if !available.is_positive() {
-                    continue;
-                }
-                let piece = match task.split {
-                    Split::No => {
-                        if available < remaining {
-                            continue;
-                        }
-                        remaining
+                loop {
+                    let start = round_up(add(gap_start, travel.before));
+                    if gap_end <= start {
+                        break;
                     }
-                    Split::Yes { min_part } => {
-                        let mut piece = available.min(remaining);
-                        let rest = remaining - piece;
-                        if rest.is_positive() && rest < min_part {
-                            // Leave a remainder that can still be a part.
-                            piece = remaining - min_part;
-                        }
-                        if piece < min_part.min(remaining) || !piece.is_positive() {
-                            continue;
-                        }
-                        piece
+                    let gap = gap_end.duration_since(start);
+                    if gap < self.settings.min_block {
+                        break;
                     }
-                };
-                blocks.push((start, add(start, piece)));
-                *spent.entry(slot.date).or_insert(SignedDuration::ZERO) += piece + travel.total();
-                remaining -= piece;
-                if !remaining.is_positive() {
-                    return blocks;
+                    let left = self.budget_left(task.context, slot.date).map(|b| {
+                        b - travel.total()
+                            - spent
+                                .get(&slot.date)
+                                .copied()
+                                .unwrap_or(SignedDuration::ZERO)
+                    });
+                    let available = left.map_or(gap, |l| gap.min(l));
+                    let Some(piece) = part_of(split, max_part, available, remaining) else {
+                        break;
+                    };
+                    let end = add(start, piece);
+                    blocks.push((start, end));
+                    *spent.entry(slot.date).or_insert(SignedDuration::ZERO) +=
+                        piece + travel.total();
+                    remaining -= piece;
+                    if !remaining.is_positive() {
+                        return blocks;
+                    }
+                    // Only a part cut short by the longest part leaves room
+                    // in the gap; the next part follows after the buffer.
+                    if max_part.is_none() {
+                        break;
+                    }
+                    gap_start = add(end, self.settings.buffer);
                 }
             }
         }
@@ -297,7 +289,7 @@ impl<'a> State<'a> {
             .map(|&(_, s, e)| (s, e))
             .collect();
 
-        for slot in &self.slots[task.context] {
+        for slot in self.slots_for(task).iter() {
             if slot.end <= from {
                 continue;
             }
@@ -532,8 +524,8 @@ impl<'a> State<'a> {
     /// overlaps it or the travel it needs (none between it and a visit it
     /// joins), no time the task must avoid, with a rhythm its break to the
     /// task's other blocks is kept; and with its visit's travel it lies in
-    /// one window of the working hours of its context and fits that day's
-    /// budget.
+    /// one window of the working hours of its context (cut to the task's
+    /// window and latest end) and fits that day's budget.
     pub(crate) fn fits(&self, task: &Task, start: Timestamp, end: Timestamp) -> bool {
         let (visit, joined, (from, to)) = self.visit_with(task, start, end);
         let overlaps = |&(s, e): &(Timestamp, Timestamp)| s < to && e > from;
@@ -545,7 +537,7 @@ impl<'a> State<'a> {
             - joined
                 .iter()
                 .fold(SignedDuration::ZERO, |sum, v| sum + v.length());
-        self.window_date(task.context, span_start, span_end)
+        self.window_date(task, span_start, span_end)
             .is_some_and(|date| {
                 self.budget_left(task.context, date)
                     .is_none_or(|left| left >= extra)
@@ -582,19 +574,42 @@ impl<'a> State<'a> {
         })
     }
 
-    /// The local day of the working-hours window of `context` that holds
-    /// `[start, end)` completely, if one does.
-    pub(crate) fn window_date(
-        &self,
-        context: usize,
-        start: Timestamp,
-        end: Timestamp,
-    ) -> Option<Date> {
-        self.slots
-            .get(context)?
+    /// The local day of the window of `task` (see [`State::slots_for`])
+    /// that holds `[start, end)` completely, if one does.
+    fn window_date(&self, task: &Task, start: Timestamp, end: Timestamp) -> Option<Date> {
+        if task.context >= self.slots.len() {
+            return None;
+        }
+        self.slots_for(task)
             .iter()
             .find(|s| s.start <= start && end <= s.end)
             .map(|s| s.date)
+    }
+
+    /// The windows `task` may be planned in: those of its context, each
+    /// cut to the task's own [window](Task::window) on its day and to its
+    /// [latest end](Task::latest_end).
+    fn slots_for(&self, task: &Task) -> Cow<'_, [Slot]> {
+        let all = &self.slots[task.context];
+        if task.window.is_none() && task.latest_end.is_none() {
+            return Cow::Borrowed(all);
+        }
+        let tz = &self.settings.time_zone;
+        Cow::Owned(
+            all.iter()
+                .filter_map(|slot| {
+                    let mut cut = *slot;
+                    if let Some(window) = task.window {
+                        cut.start = cut.start.max(local(tz, slot.date, window.start));
+                        cut.end = cut.end.min(local(tz, slot.date, window.end));
+                    }
+                    if let Some(latest) = task.latest_end {
+                        cut.end = cut.end.min(latest);
+                    }
+                    (cut.end > cut.start).then_some(cut)
+                })
+                .collect(),
+        )
     }
 
     pub(crate) fn budget_left(&self, context: usize, date: Date) -> Option<SignedDuration> {
@@ -612,6 +627,35 @@ impl<'a> State<'a> {
             .filter(|v| v.context == Some(context) && tz.to_datetime(v.start).date() == date)
             .fold(SignedDuration::ZERO, |sum, v| sum + v.length());
         Some(budget - used - visits)
+    }
+}
+
+/// How much of a task that still needs `remaining` goes into `available`
+/// time, split as `split` says and no longer than `max_part`. `None`: no
+/// part fits.
+fn part_of(
+    split: Split,
+    max_part: Option<SignedDuration>,
+    available: SignedDuration,
+    remaining: SignedDuration,
+) -> Option<SignedDuration> {
+    if !available.is_positive() {
+        return None;
+    }
+    match split {
+        Split::No => (available >= remaining).then_some(remaining),
+        Split::Yes { min_part } => {
+            let mut piece = available.min(remaining);
+            if let Some(max) = max_part {
+                piece = piece.min(max);
+            }
+            let rest = remaining - piece;
+            if rest.is_positive() && rest < min_part {
+                // Leave a remainder that can still be a part.
+                piece = remaining - min_part;
+            }
+            (piece >= min_part.min(remaining) && piece.is_positive()).then_some(piece)
+        }
     }
 }
 

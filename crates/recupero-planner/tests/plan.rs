@@ -74,6 +74,9 @@ fn task(uid: &str, minutes: i64) -> Task {
         split: Split::No,
         rhythm: None,
         travel: Travel::NONE,
+        max_part: None,
+        latest_end: None,
+        window: None,
     }
 }
 
@@ -489,4 +492,173 @@ fn units_go_whole_into_gaps_and_breaks_do_not_use_the_budget() {
             (at(5, 9, 30), at(5, 9, 55)),
         ]
     );
+}
+
+#[test]
+fn the_longest_part_splits_a_task_that_may_not_be_split() {
+    let mut s = settings();
+    s.buffer = mins(10);
+    let mut long = task("long", 120);
+    long.max_part = Some(mins(45));
+    let mut short = task("short", 30);
+    short.max_part = Some(mins(45));
+
+    let p = plan(&[long, short], &[], &s, at(4, 8, 0));
+
+    // The parts follow each other in the same gap, the buffer between them.
+    assert_eq!(
+        blocks(&p, "long"),
+        vec![
+            (at(4, 9, 0), at(4, 9, 45)),
+            (at(4, 9, 55), at(4, 10, 40)),
+            (at(4, 10, 50), at(4, 11, 20)),
+        ]
+    );
+    assert_eq!(blocks(&p, "short"), vec![(at(4, 11, 30), at(4, 12, 0))]);
+    assert_eq!(outcome(&p, "long"), Outcome::Scheduled);
+}
+
+#[test]
+fn the_longest_part_leaves_a_rest_that_can_still_be_a_part() {
+    let mut a = task("a", 50);
+    a.split = Split::Yes { min_part: mins(15) };
+    a.max_part = Some(mins(45));
+    // 25 minutes with parts of at most 20: the shortest part drops to 10.
+    let mut b = task("b", 25);
+    b.max_part = Some(mins(20));
+
+    let p = plan(&[a, b], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "a"),
+        vec![(at(4, 9, 0), at(4, 9, 35)), (at(4, 9, 35), at(4, 9, 50))]
+    );
+    assert_eq!(
+        blocks(&p, "b"),
+        vec![(at(4, 9, 50), at(4, 10, 5)), (at(4, 10, 5), at(4, 10, 15))]
+    );
+}
+
+#[test]
+fn the_longest_part_is_ignored_with_a_rhythm_or_travel() {
+    let mut units = task("units", 50);
+    units.rhythm = Some(pomodoro());
+    units.max_part = Some(mins(15));
+    let mut errand = task("errand", 60);
+    errand.travel = Travel {
+        before: mins(10),
+        after: mins(10),
+        place: None,
+    };
+    errand.max_part = Some(mins(15));
+    errand.earliest_start = Some(at(5, 0, 0));
+
+    let p = plan(&[units, errand], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "units"),
+        vec![(at(4, 9, 0), at(4, 9, 25)), (at(4, 9, 30), at(4, 9, 55))]
+    );
+    assert_eq!(blocks(&p, "errand"), vec![(at(5, 9, 10), at(5, 10, 10))]);
+}
+
+#[test]
+fn a_window_narrows_the_working_hours() {
+    let mut afternoon = task("afternoon", 60);
+    afternoon.window = Some(window((13, 0), (15, 0)));
+    // Only 09:00 to 09:30 of 07:00 to 09:30 lies in the working hours.
+    let mut early = task("early", 60);
+    early.split = Split::Yes { min_part: mins(15) };
+    early.window = Some(window((7, 0), (9, 30)));
+
+    let p = plan(&[afternoon, early], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "afternoon"), vec![(at(4, 13, 0), at(4, 14, 0))]);
+    assert_eq!(
+        blocks(&p, "early"),
+        vec![(at(4, 9, 0), at(4, 9, 30)), (at(5, 9, 0), at(5, 9, 30))]
+    );
+}
+
+#[test]
+fn a_window_holds_the_travel_too() {
+    let mut errand = task("errand", 60);
+    errand.travel = Travel {
+        before: mins(15),
+        after: mins(15),
+        place: None,
+    };
+    errand.window = Some(window((10, 0), (11, 30)));
+
+    let p = plan(&[errand], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "errand"), vec![(at(4, 10, 15), at(4, 11, 15))]);
+}
+
+#[test]
+fn nothing_ends_after_the_latest_end() {
+    let mut whole = task("whole", 120);
+    whole.latest_end = Some(at(4, 10, 0));
+    let mut split = task("split", 120);
+    split.split = Split::Yes { min_part: mins(30) };
+    split.latest_end = Some(at(4, 10, 0));
+
+    let p = plan(&[whole, split], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "whole"), vec![]);
+    assert_eq!(outcome(&p, "whole"), Outcome::NoTime);
+    assert_eq!(blocks(&p, "split"), vec![(at(4, 9, 0), at(4, 10, 0))]);
+    assert_eq!(outcome(&p, "split"), Outcome::NoTime);
+}
+
+#[test]
+fn a_latest_end_after_the_horizon_loses_nothing_yet() {
+    let mut later = task("later", 60);
+    later.latest_end = Some(at(20, 0, 0));
+    let all = busy(at(4, 0, 0), at(20, 0, 0));
+
+    let p = plan(&[later], &[all], &settings(), at(4, 8, 0));
+
+    assert_eq!(outcome(&p, "later"), Outcome::Deferred);
+}
+
+#[test]
+fn the_latest_end_counts_the_travel() {
+    let mut errand = task("errand", 60);
+    errand.travel = Travel {
+        before: mins(15),
+        after: mins(15),
+        place: None,
+    };
+
+    errand.latest_end = Some(at(4, 10, 30));
+    let p = plan(&[errand.clone()], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "errand"), vec![(at(4, 9, 15), at(4, 10, 15))]);
+
+    errand.latest_end = Some(at(4, 10, 25));
+    let p = plan(&[errand], &[], &settings(), at(4, 8, 0));
+    assert_eq!(blocks(&p, "errand"), vec![]);
+}
+
+#[test]
+fn priority_does_not_push_a_task_past_its_latest_end() {
+    let mut important = task("important", 240);
+    important.priority = Some(1);
+    // Due on Friday, but it must be done by 13:00 today; once without a
+    // due date at all.
+    let mut today = task("today", 120);
+    today.priority = Some(9);
+    today.due = Some(at(8, 17, 0));
+    today.latest_end = Some(at(4, 13, 0));
+    let undated = Task {
+        due: None,
+        ..today.clone()
+    };
+
+    for t in [today, undated] {
+        let p = plan(&[important.clone(), t], &[], &settings(), at(4, 8, 0));
+        assert_eq!(blocks(&p, "today"), vec![(at(4, 9, 0), at(4, 11, 0))]);
+        assert_eq!(blocks(&p, "important"), vec![(at(4, 11, 0), at(4, 15, 0))]);
+        assert_eq!(p.conflicts().count(), 0);
+    }
 }

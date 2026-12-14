@@ -24,6 +24,27 @@
 //! break deadlines. The check combines both at a cost that does not matter
 //! for the few dozen tasks of one person (a few milliseconds).
 //!
+//! # Limits per task
+//!
+//! A task may narrow where its blocks go:
+//!
+//! - [`Task::window`] is a local wall-clock window on every day. Each day
+//!   the task may only use the part of its context's windows that lies in
+//!   it; its travel too.
+//! - [`Task::latest_end`] is a hard limit: no block ends after it, travel
+//!   included. What does not fit before it is not planned. Unlike the due
+//!   date, which a task may miss ([`Outcome::Late`]), it is never crossed;
+//!   a task not fully planned with its latest end within the horizon is
+//!   [`Outcome::NoTime`]. The deadline check protects it like a due date:
+//!   a task counts as on time only if it is fully planned before its latest
+//!   end (and its due date), and the simulation orders by whichever of the
+//!   two comes first.
+//! - [`Task::max_part`] caps every block. A task longer than it is split
+//!   even if it may not be split otherwise, with parts of at least
+//!   [`Settings::min_block`]. The shortest part allowed is then at most
+//!   half the cap, so that every length can be split. Like splitting, it is
+//!   ignored with a rhythm or travel.
+//!
 //! # Rhythms
 //!
 //! A task with a [`Rhythm`] (such as the Pomodoro technique) is planned in
@@ -132,12 +153,55 @@ pub struct Task {
     pub rhythm: Option<Rhythm>,
     /// Travel time around each block, see the crate documentation.
     pub travel: Travel,
+    /// No block is longer than this: a longer task is split, even with
+    /// [`Split::No`]. Ignored with a [`rhythm`](Task::rhythm) or
+    /// [`travel`](Task::travel). See the crate documentation.
+    pub max_part: Option<SignedDuration>,
+    /// No block, travel included, ends after this. Unlike [`Task::due`] a
+    /// hard limit: what does not fit before it is not planned.
+    pub latest_end: Option<Timestamp>,
+    /// Only within this local wall-clock window on each day, intersected
+    /// with the working hours of the context. Travel lies within it too.
+    pub window: Option<Window>,
 }
 
 impl Task {
     /// The rhythm the task is worked in: none with travel.
     pub(crate) fn worked_in(&self) -> Option<Rhythm> {
         self.rhythm.filter(|_| self.travel.is_none())
+    }
+
+    /// The longest block the task may have: [`Task::max_part`], unless it
+    /// is ignored (rhythm, travel) or not positive.
+    pub(crate) fn part_limit(&self) -> Option<SignedDuration> {
+        self.max_part
+            .filter(|max| max.is_positive() && self.travel.is_none() && self.rhythm.is_none())
+    }
+
+    /// How the task is split, with [`Task::max_part`] applied: a task
+    /// longer than it is split even with [`Split::No`] (parts then at
+    /// least `min_block` long), and the shortest part allowed is at most
+    /// half of it, so that every length can be split.
+    pub(crate) fn split_with(&self, min_block: SignedDuration) -> Split {
+        let Some(max) = self.part_limit().filter(|max| self.duration > *max) else {
+            return self.split;
+        };
+        let min_part = match self.split {
+            Split::No => min_block,
+            Split::Yes { min_part } => min_part,
+        };
+        Split::Yes {
+            min_part: min_part.min(max / 2),
+        }
+    }
+
+    /// The deadline the deadline check works with: the earlier of the due
+    /// date and the [latest end](Task::latest_end).
+    pub(crate) fn deadline(&self) -> Option<Timestamp> {
+        match (self.due, self.latest_end) {
+            (Some(due), Some(latest)) => Some(due.min(latest)),
+            (due, latest) => due.or(latest),
+        }
     }
 }
 
@@ -314,10 +378,11 @@ pub enum Outcome {
     /// Fully planned, but it ends after its due date. A conflict.
     Late,
     /// Not (fully) planned although its due date is within the horizon or
-    /// passed. A conflict.
+    /// passed, or its [latest end](Task::latest_end) is within the
+    /// horizon. A conflict.
     NoTime,
     /// Not (fully) planned, but nothing is lost yet: no due date, or one
-    /// after the horizon.
+    /// after the horizon, and no latest end within the horizon.
     Deferred,
 }
 
@@ -457,7 +522,10 @@ fn outcome(
             (Some(due), Some(finish)) if !overdue && finish > due => Outcome::Late,
             _ => Outcome::Scheduled,
         }
-    } else if task.due.is_some_and(|due| overdue || due <= end) {
+    } else if overdue
+        || task.due.is_some_and(|due| due <= end)
+        || task.latest_end.is_some_and(|latest| latest <= end)
+    {
         Outcome::NoTime
     } else {
         Outcome::Deferred
@@ -483,9 +551,9 @@ fn order_key(task: &Task, now: Timestamp) -> (bool, u8, bool, Option<Timestamp>,
     )
 }
 
-/// A due date still ahead, which the deadline check protects.
+/// A due date or latest end still ahead, which the deadline check protects.
 fn has_open_deadline(task: &Task, now: Timestamp) -> bool {
-    task.due.is_some_and(|due| due > now)
+    task.deadline().is_some_and(|deadline| deadline > now)
 }
 
 fn meets_due(task: &Task, blocks: &[(Timestamp, Timestamp)]) -> bool {
@@ -508,7 +576,7 @@ fn on_time_edf(state: &State, tasks: &[Task], candidates: &[usize], now: Timesta
     let mut order = candidates.to_vec();
     order.sort_by(|&a, &b| {
         let (ta, tb) = (&tasks[a], &tasks[b]);
-        (ta.due, order_key(ta, now)).cmp(&(tb.due, order_key(tb, now)))
+        (ta.deadline(), order_key(ta, now)).cmp(&(tb.deadline(), order_key(tb, now)))
     });
     let mut sim = state.clone();
     let mut on_time = Vec::new();

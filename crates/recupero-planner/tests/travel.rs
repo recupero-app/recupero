@@ -59,6 +59,9 @@ fn task(uid: &str, minutes: i64) -> Task {
         split: Split::No,
         rhythm: None,
         travel: Travel::NONE,
+        max_part: None,
+        latest_end: None,
+        window: None,
     }
 }
 
