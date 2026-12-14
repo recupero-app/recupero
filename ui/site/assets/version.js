@@ -16,14 +16,14 @@
 	   line for each, when the worker last confirmed its version (null if
 	   unknown), and whether the two differ. */
 	function lines(data) {
-		const ui = known(data && data.ui);
+		const web = known(data && data.web);
 		const worker = known(data && data.worker);
 		const at = worker ? known(data.worker_reported_at) : null;
 		return {
-			ui: t('version_ui', { version: ui || t('version_unknown') }),
+			web: t('version_web', { version: web || t('version_unknown') }),
 			worker: t('version_worker', { version: worker || t('version_unknown') }),
 			reported: at ? { iso: at, text: t('version_reported', { time: RC.time(at) }) } : null,
-			differ: Boolean(ui && worker && ui !== worker),
+			differ: Boolean(web && worker && web !== worker),
 		};
 	}
 
@@ -31,7 +31,7 @@
 		if (!sidebar || !data) return;
 		const shown = lines(data);
 		const box = RC.el('p', { id: ID, class: 'rc-version' }, [
-			RC.el('span', { text: shown.ui }),
+			RC.el('span', { text: shown.web }),
 			RC.el('span', { text: shown.worker }),
 			shown.reported ? RC.el('time', { class: 'rc-version-at', datetime: shown.reported.iso, text: shown.reported.text }) : null,
 			shown.differ ? RC.el('span', { class: 'rc-version-differ', text: t('version_differ') }) : null,

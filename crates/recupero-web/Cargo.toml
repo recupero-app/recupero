@@ -1,5 +1,5 @@
 [package]
-name = "recupero-ui"
+name = "recupero-web"
 description = "Configuration UI for the Recupero worker: serves the pages and a JSON API, edits instance.json"
 version.workspace = true
 edition.workspace = true

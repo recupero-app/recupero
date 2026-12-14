@@ -10,7 +10,7 @@
 //     Run in ui/ after `npm ci` and scripts/assemble.sh.
 //
 //   node scripts/sbom.mjs merge <crate SBOM> <front-end SBOM>
-//     Prints the SBOM of the whole image: the SBOM of the recupero-ui crate
+//     Prints the SBOM of the whole image: the SBOM of the recupero-web crate
 //     (cargo-cyclonedx) with the front end added as dependencies of it.
 
 import { randomUUID } from 'node:crypto';

@@ -529,7 +529,7 @@ async fn versions(State(app): State<Arc<App>>) -> Response {
         .ok()
         .flatten();
     ok_json(&json!({
-        "ui": VERSION,
+        "web": VERSION,
         "worker": worker.as_ref().map(|w| &w.version),
         "worker_reported_at": worker.as_ref().map(|w| &w.reported_at),
     }))

@@ -2,7 +2,7 @@
 # Assembles the site of the configuration UI: the renderer markdown-pages.js
 # and the libraries it loads, from node_modules (installed with `npm ci` from
 # package-lock.json), plus the content of site/. The Dockerfile runs it; the
-# result is served by recupero-ui from memory.
+# result is served by recupero-web from memory.
 #
 #   scripts/assemble.sh <output directory>
 set -eu

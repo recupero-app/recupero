@@ -208,9 +208,10 @@ events into your calendar. It replans when something changes. What works:
 
 ## Configuration UI
 
-`recupero-ui` (image `ghcr.io/recupero-app/recupero-ui`) edits
-`instance.json` in the browser and shows what the worker is doing. It runs
-next to the worker, in a container of its own; Recupero works without it.
+`recupero-web` (image `ghcr.io/recupero-app/recupero-web`) is Recupero's
+web interface. Its configuration pages edit `instance.json` in the browser
+and show what the worker is doing. It runs next to the worker, in a
+container of its own; Recupero works without it.
 
 - **Pages:** status, accounts (with a connection test), task lists and
   calendars, contexts and working hours, planning (with rhythms), travel
@@ -242,8 +243,8 @@ next to the worker, in a container of its own; Recupero works without it.
   are reported as such.
 - **Login:** a token and a TOTP code (authenticator app), then a session
   cookie (`HttpOnly`, `SameSite=Strict`, `Secure` with
-  `RECUPERO_UI_SECURE_COOKIE`). Give them as files
-  (`RECUPERO_UI_TOKEN_FILE`, `RECUPERO_UI_TOTP_FILE`, the TOTP secret in
+  `RECUPERO_WEB_SECURE_COOKIE`). Give them as files
+  (`RECUPERO_WEB_TOKEN_FILE`, `RECUPERO_WEB_TOTP_FILE`, the TOTP secret in
   base32), or the UI makes them at its first start, prints them once to its
   log and keeps them in its state volume (`/state/login.json`; delete it to
   start over). Each code works once, also across restarts: the last one
@@ -252,7 +253,7 @@ next to the worker, in a container of its own; Recupero works without it.
   after five, that client waits a minute, twice as long after each further
   failure, up to an hour. All clients together may fail 100 times, then
   once per 36 seconds. So one client guessing cannot lock you out.
-  `RECUPERO_UI_AUTH=none` turns the login off, only for a UI behind
+  `RECUPERO_WEB_AUTH=none` turns the login off, only for a UI behind
   something that already checks access.
 - **Security:** a strict Content Security Policy (everything from the UI
   itself, nothing inline, no frames), CSRF token and origin check on every
@@ -266,10 +267,10 @@ next to the worker, in a container of its own; Recupero works without it.
   default `localhost`, `127.0.0.1` and `[::1]` with its port), against DNS
   rebinding; see [below](#allowed-hosts-of-the-configuration-ui).
 - **Behind a reverse proxy:** put the public name on the list of allowed
-  hosts (`RECUPERO_UI_ALLOWED_HOSTS`). The UI accepts a change only if the
+  hosts (`RECUPERO_WEB_ALLOWED_HOSTS`). The UI accepts a change only if the
   `Origin` of the request is an allowed host, and refuses everything else
-  with 403. Set `RECUPERO_UI_SECURE_COOKIE` when the proxy serves HTTPS.
-  Set `RECUPERO_UI_TRUSTED_PROXIES` (`--trusted-proxy`) to the proxy's
+  with 403. Set `RECUPERO_WEB_SECURE_COOKIE` when the proxy serves HTTPS.
+  Set `RECUPERO_WEB_TRUSTED_PROXIES` (`--trusted-proxy`) to the proxy's
   address or network, such as `172.16.0.0/12`, so that failed logins count
   per client: only then does the UI read the client from
   `X-Forwarded-For`, and only from requests the proxy sends. Without it,
@@ -338,7 +339,7 @@ built.
 | --- | --- | --- | --- | --- |
 | 8080 | Worker health check (`GET /healthz`) | `RECUPERO_HEALTH_ADDR` | `0.0.0.0:8080` | no, used inside the container |
 | 8081 | Worker internal API for the UI | `RECUPERO_API_ADDR` | `127.0.0.1:8081` | never |
-| 8082 | Configuration UI | `RECUPERO_UI_ADDR` | `127.0.0.1:8082` (image: `0.0.0.0:8082`) | on the host's loopback in the example; behind a reverse proxy with HTTPS otherwise |
+| 8082 | Configuration UI | `RECUPERO_WEB_ADDR` | `127.0.0.1:8082` (image: `0.0.0.0:8082`) | on the host's loopback in the example; behind a reverse proxy with HTTPS otherwise |
 
 Each port can be changed and mapped freely; these defaults keep them apart.
 
@@ -354,7 +355,7 @@ at its own server so that the worker sends the credentials there. With
 
 - **Default:** `localhost`, `127.0.0.1` and `[::1]`, each with the port of
   `--addr` (8082 by default). Open the UI as `http://localhost:8082`.
-- **Your own list:** `--allowed-hosts` or `RECUPERO_UI_ALLOWED_HOSTS`, a
+- **Your own list:** `--allowed-hosts` or `RECUPERO_WEB_ALLOWED_HOSTS`, a
   comma-separated list that replaces the default. An entry is a name or IP
   address, with or without a port: `ui.example.org` allows it on any port,
   `192.168.1.20:8082` only on that port. List the names you type in the
@@ -363,11 +364,11 @@ at its own server so that the worker sends the credentials there. With
 - **Changes** need the same: their `Origin` must be an allowed host too,
   besides the session's CSRF token.
 - **Behind a reverse proxy**, list the public name the browser uses, for
-  example `RECUPERO_UI_ALLOWED_HOSTS=ui.example.org`. If the proxy passes
+  example `RECUPERO_WEB_ALLOWED_HOSTS=ui.example.org`. If the proxy passes
   that name on as `Host` (nginx: `proxy_set_header Host $host;`, Caddy and
   Traefik do so by default), that is all. If it rewrites `Host` to the
   upstream address, list that address too, such as
-  `ui.example.org,recupero-ui:8082`.
+  `ui.example.org,recupero-web:8082`.
 
 ## Development
 
@@ -472,17 +473,17 @@ build assembles them; for a local run, assemble them yourself (Node 26):
 (cd ui && npm ci --ignore-scripts)
 sh ui/scripts/assemble.sh /tmp/recupero-site
 cargo run -p recupero -- worker &
-RECUPERO_UI_SITE_DIR=/tmp/recupero-site RECUPERO_CONFIG_DIR=config \
-  RECUPERO_UI_STATE_DIR=/tmp/recupero-ui-state cargo run -p recupero-ui -- serve
-docker build --target ui --tag recupero-ui .
+RECUPERO_WEB_SITE_DIR=/tmp/recupero-site RECUPERO_CONFIG_DIR=config \
+  RECUPERO_WEB_STATE_DIR=/tmp/recupero-web-state cargo run -p recupero-web -- serve
+docker build --target web --tag recupero-web .
 ```
 
-`cargo test -p recupero-ui` tests the UI's HTTP layer with a temporary
-configuration. `scripts/ci-ui-sandbox.sh` starts a worker and the UI
+`cargo test -p recupero-web` tests the UI's HTTP layer with a temporary
+configuration. `scripts/ci-web-sandbox.sh` starts a worker and the UI
 against the sandbox (with `writing.dry_run`) and runs
-`cargo test -p recupero-ui --features sandbox-tests --test sandbox`
+`cargo test -p recupero-web --features sandbox-tests --test sandbox`
 against them: login, connection test, preview, saving, conflicts and
-backups. It needs the variables above and `RECUPERO_UI_SITE_DIR`.
+backups. It needs the variables above and `RECUPERO_WEB_SITE_DIR`.
 
 ## Contributing and support
 

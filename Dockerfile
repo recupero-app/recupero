@@ -3,7 +3,7 @@
 # Two images come out of this file:
 #
 # - the worker (the last stage, built by default): `docker build .`
-# - the configuration UI: `docker build --target ui .`
+# - the web interface (recupero-web): `docker build --target web .`
 
 # The site of the UI: markdown-pages.js and its libraries, pinned in
 # ui/package-lock.json, plus the pages in ui/site. Platform-independent, so
@@ -19,12 +19,12 @@ RUN scripts/assemble.sh /out/site
 
 # The front-end part of the UI image's SBOM, from the same install as the
 # site; the release and edge workflows merge it with the SBOM of the
-# recupero-ui crate. `docker build --target ui-sbom --output <directory> .`
+# recupero-web crate. `docker build --target web-sbom --output <directory> .`
 # writes it as site.cdx.json.
 FROM site AS site-sbom
 RUN node scripts/sbom.mjs site /out/site > /out/site.cdx.json
 
-FROM scratch AS ui-sbom
+FROM scratch AS web-sbom
 COPY --from=site-sbom /out/site.cdx.json /
 
 # The build stage runs on the build machine and cross-compiles for the target
@@ -65,31 +65,31 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
     && host="$(rustc -vV | sed -n 's/^host: //p')" \
     && if [ "$target" = "$host" ]; then linker=cc; else linker=rust-lld; \
          t="$(echo "$target" | tr - _)"; export "CC_$t=clang" "AR_$t=llvm-ar"; fi \
-    && cargo build --release --locked --bin recupero --bin recupero-ui --target "$target" \
+    && cargo build --release --locked --bin recupero --bin recupero-web --target "$target" \
          --config "target.$target.linker='$linker'" \
     && install -D "target/$target/release/recupero" /out/recupero \
-    && install -D "target/$target/release/recupero-ui" /out/recupero-ui \
+    && install -D "target/$target/release/recupero-web" /out/recupero-web \
     && mkdir -p /out/root/config /out/root/data /out/root/status /out/root/run/secrets \
-         /out/ui-root/config /out/ui-root/state
+         /out/web-root/config /out/web-root/state
 
-# The configuration UI: its binary and the site, nothing else.
-FROM scratch AS ui
-LABEL org.opencontainers.image.title="Recupero UI" \
-      org.opencontainers.image.description="Configuration UI of Recupero, the self-hosted calendar assistant" \
+# The web interface: its binary and the site, nothing else.
+FROM scratch AS web
+LABEL org.opencontainers.image.title="Recupero Web" \
+      org.opencontainers.image.description="Web interface of Recupero, the self-hosted calendar assistant" \
       org.opencontainers.image.source="https://github.com/recupero-app/recupero" \
       org.opencontainers.image.licenses="MIT"
-COPY --from=build /out/recupero-ui /recupero-ui
+COPY --from=build /out/recupero-web /recupero-web
 COPY --from=site /out/site /site
 # Owned by the unprivileged user, so that fresh named volumes are writable.
-COPY --from=build --chown=65532:65532 /out/ui-root/ /
+COPY --from=build --chown=65532:65532 /out/web-root/ /
 USER 65532:65532
 # /config holds instance.json and its backups, /state the generated login.
 VOLUME ["/config", "/state"]
-ENV RECUPERO_UI_ADDR=0.0.0.0:8082
+ENV RECUPERO_WEB_ADDR=0.0.0.0:8082
 EXPOSE 8082
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD ["/recupero-ui", "healthcheck"]
-ENTRYPOINT ["/recupero-ui"]
+    CMD ["/recupero-web", "healthcheck"]
+ENTRYPOINT ["/recupero-web"]
 CMD ["serve"]
 
 # The worker. The binary is statically linked and brings its own time zone
