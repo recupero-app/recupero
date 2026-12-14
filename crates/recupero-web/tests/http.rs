@@ -53,6 +53,7 @@ fn start_full(
     )
     .unwrap();
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
+    fs::write(dir.path().join("api-key"), "k".repeat(64)).unwrap();
     let secret = random(20);
     fs::write(dir.path().join("totp"), base32(&secret)).unwrap();
     // Bound first, so that the default allowed hosts carry the real port.
@@ -66,6 +67,7 @@ fn start_full(
         site_dir: site,
         // Nothing listens there.
         worker_url: "http://127.0.0.1:9".to_owned(),
+        api_key_file: dir.path().join("api-key"),
         login: login.then(|| {
             (
                 Some(dir.path().join("token")),

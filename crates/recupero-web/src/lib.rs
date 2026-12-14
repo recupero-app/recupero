@@ -27,6 +27,8 @@ pub struct Options {
     pub state_dir: PathBuf,
     pub site_dir: PathBuf,
     pub worker_url: String,
+    /// The file with the worker's API key.
+    pub api_key_file: PathBuf,
     /// `None`: no login at all.
     pub login: Option<(Option<PathBuf>, Option<PathBuf>)>,
     pub secure_cookie: bool,
@@ -59,7 +61,7 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
     Ok(Arc::new(app::App {
         auth: auth::Auth::new(mode, options.secure_cookie),
         store: store::Store::new(&options.config_dir),
-        worker: worker::Worker::new(&options.worker_url)?,
+        worker: worker::Worker::new(&options.worker_url, &options.api_key_file)?,
         site,
         hosts,
         trusted_proxies: options.trusted_proxies.clone(),

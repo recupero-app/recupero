@@ -1,6 +1,6 @@
 //! A minimal synchronous HTTP/1.1 server for the internal API: one request
 //! per connection, a body only with `Content-Length`, bounded sizes and
-//! time-outs. No TLS and no authentication; see [`crate::api`].
+//! time-outs. No TLS; [`crate::api`] checks the `Authorization` header.
 //!
 //! Reading a request has a total deadline, not only one per read: a client
 //! that trickles its bytes would otherwise hold one of the few connection
@@ -37,7 +37,20 @@ pub struct Request {
     pub method: String,
     /// The path without the query.
     pub path: String,
+    /// The headers in the order sent: names in lower case, values without
+    /// surrounding white space.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Request {
+    /// The value of the first header called `name` (in lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 pub struct Response {
@@ -238,6 +251,7 @@ fn read_request(stream: &TcpStream, deadlines: Deadlines) -> Result<Request, u16
     let path = target.split('?').next().unwrap_or_default().to_owned();
 
     let mut length = 0usize;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for _ in 0..=MAX_HEADERS {
         let header = read_line(&mut reader)?;
         if header.is_empty() {
@@ -247,6 +261,7 @@ fn read_request(stream: &TcpStream, deadlines: Deadlines) -> Result<Request, u16
             return Ok(Request {
                 method: method.to_owned(),
                 path,
+                headers,
                 body,
             });
         }
@@ -255,12 +270,17 @@ fn read_request(stream: &TcpStream, deadlines: Deadlines) -> Result<Request, u16
         if name == "transfer-encoding" {
             return Err(411);
         }
+        // Two of them would leave it open which one counts.
+        if name == "authorization" && headers.iter().any(|(n, _)| *n == name) {
+            return Err(400);
+        }
         if name == "content-length" {
             length = value.trim().parse().map_err(|_| 400u16)?;
             if length > MAX_BODY {
                 return Err(413);
             }
         }
+        headers.push((name, value.trim().to_owned()));
     }
     Err(431)
 }
@@ -270,6 +290,7 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
@@ -289,9 +310,15 @@ fn reason(status: u16) -> &'static str {
 /// caller drops, and so closes, the connection.
 fn write_response(stream: &TcpStream, response: &Response, deadline: Duration) -> io::Result<()> {
     let mut stream = Deadline::after(stream, deadline);
+    // RFC 9110 asks a 401 to name the scheme it wants.
+    let challenge = if response.status == 401 {
+        "WWW-Authenticate: Bearer\r\n"
+    } else {
+        ""
+    };
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{challenge}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         response.status,
         reason(response.status),
         response.content_type,
@@ -330,6 +357,30 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
         assert!(
             response.ends_with("[\"POST\",\"/v1/x\",\"body\"]\n"),
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn keeps_the_headers_with_lower_case_names() {
+        // Arrange
+        let addr = serve("127.0.0.1:0".parse().unwrap(), "test", |r: Request| {
+            Response::json(
+                200,
+                &(r.header("if-match"), r.header("x-none"), r.headers.len()),
+            )
+        })
+        .unwrap();
+
+        // Act
+        let response = send(
+            addr,
+            b"PUT /v1/x HTTP/1.1\r\nHost: a\r\nIf-Match:  \"etag-1\" \r\n\r\n",
+        );
+
+        // Assert
+        assert!(
+            response.ends_with("[\"\\\"etag-1\\\"\",null,2]\n"),
             "{response}"
         );
     }

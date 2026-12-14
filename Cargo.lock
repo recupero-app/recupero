@@ -735,6 +735,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "getrandom 0.4.4",
  "jiff",
  "notify",
  "recupero-caldav",

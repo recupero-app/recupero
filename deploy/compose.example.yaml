@@ -39,9 +39,10 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      # The internal API for the UI, on the `worker-api` network only. It
-      # has no login of its own: never publish this port, and attach no
-      # other service to that network.
+      # The internal API for the UI, on the `worker-api` network only.
+      # Every request needs the key the worker keeps in the `api-key`
+      # volume. Still, never publish this port, and attach no other service
+      # to that network.
       RECUPERO_API_ADDR: 0.0.0.0:8081
     volumes:
       # The configuration: written by the UI (or you), only read by the
@@ -51,6 +52,10 @@ services:
       - data:/data
       # status.json, written by the worker, for monitoring.
       - status:/status
+      # The key of the internal API: made by the worker at the first start
+      # (/api-key/key), read by the UI. To change it, delete the file and
+      # restart the worker; the UI then reads the new one.
+      - api-key:/api-key
       # The secret files, one per secret the configuration names. A
       # directory rather than Compose secrets: a new secret needs no change
       # here, and a missing one does not keep the stack from starting.
@@ -92,6 +97,8 @@ services:
       - ./config:/config
       # The generated login; only the UI reads it.
       - web-state:/state
+      # The worker's API key, read-only.
+      - api-key:/api-key:ro
     networks:
       # The worker's internal API; the UI needs no other outbound access.
       - worker-api
@@ -108,4 +115,5 @@ networks:
 volumes:
   data:
   status:
+  api-key:
   web-state:

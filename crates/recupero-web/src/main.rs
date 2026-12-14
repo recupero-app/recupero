@@ -20,7 +20,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Serve the configuration UI
-    Serve(ServeArgs),
+    // Boxed: its many options would make every command as large.
+    Serve(Box<ServeArgs>),
     /// Ask a running UI whether it is healthy; for container health checks
     Healthcheck(AddrArgs),
 }
@@ -60,6 +61,11 @@ struct ServeArgs {
         default_value = "http://127.0.0.1:8081"
     )]
     worker_url: String,
+    /// File with the key of the worker's internal API, which the worker
+    /// makes; read-only for the UI
+    #[arg(long, env = "RECUPERO_API_KEY_FILE",
+          default_value = recupero_config::api_key::DEFAULT_API_KEY_FILE)]
+    api_key_file: PathBuf,
     /// How to log in; `none` only behind something that checks access
     #[arg(long, env = "RECUPERO_WEB_AUTH", value_enum, default_value = "totp")]
     auth: AuthMode,
@@ -94,6 +100,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         state_dir: args.state_dir,
         site_dir: args.site_dir,
         worker_url: args.worker_url,
+        api_key_file: args.api_key_file,
         login: (args.auth == AuthMode::Totp).then_some((args.token_file, args.totp_file)),
         secure_cookie: args.secure_cookie,
         allowed_hosts: args.allowed_hosts,
@@ -158,7 +165,7 @@ fn healthcheck(mut addr: SocketAddr) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Serve(args) => serve(args),
+        Command::Serve(args) => serve(*args),
         Command::Healthcheck(args) => healthcheck(args.addr).map_err(|e| format!("unhealthy: {e}")),
     };
     match result {

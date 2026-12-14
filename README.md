@@ -292,10 +292,19 @@ The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
 status, the current plan with titles, the categories in use on the server,
 the connection test, the preview and its temporary calendar. The
 documents are described in
-`crates/recupero-config/src/api.rs`. **It has no login**: it listens on
-`127.0.0.1:8081` by default (`RECUPERO_API_ADDR`, `off` to turn it off);
-in Compose it listens on a network of its own (`internal`, no route out)
-that only the UI joins, and is never published.
+`crates/recupero-config/src/api.rs`. It listens on `127.0.0.1:8081` by
+default (`RECUPERO_API_ADDR`, `off` to turn it off); in Compose it listens
+on a network of its own (`internal`, no route out) that only the UI joins,
+and is never published.
+
+**Every request needs the worker's key** as `Authorization: Bearer <key>`,
+compared in constant time; a request without it gets 401. At its first start the worker
+makes a random 256-bit key in `RECUPERO_API_KEY_FILE` (default
+`/api-key/key`, a volume of its own, readable by UID 65532 only); the UI
+mounts that volume read-only and reads the same variable. The key is
+never logged. To change it, delete the file and restart the worker: the
+UI reads the file again when the worker refuses the old key. The health
+check (8080) needs no key.
 
 ### Connection test and preview
 
@@ -333,12 +342,11 @@ point an account to another URL, and the worker then uses its secret
 there. Saving is limited to logged-in users and leaves a backup of every
 earlier version (see the history page).
 
-**Later, with more than one tenant:** the internal API has no login of
-its own and trusts everything on its network. Before one worker serves
-several users, the UI and the worker will authenticate each other (a
-shared secret per UI instance or mutual TLS), and each request will carry
-the tenant whose accounts and secrets it may use. This is planned, not
-built.
+**Later, with more than one tenant:** the internal API has one key and
+trusts every request that carries it. Before one worker serves several
+users, each UI instance will need a key of its own, and each request will
+carry the tenant whose accounts and secrets it may use. This is planned,
+not built.
 
 ### Ports
 
