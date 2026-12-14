@@ -60,6 +60,9 @@ fn task(uid: &str, minutes: i64) -> Task {
         split: Split::Yes { min_part: mins(30) },
         rhythm: None,
         travel: Travel::NONE,
+        max_part: None,
+        latest_end: None,
+        window: None,
     }
 }
 
@@ -346,4 +349,91 @@ fn units_of_a_rhythm_stay_where_they_are() {
     let p = replan(&[a], &[], &long, &[], &s, at(4, 8, 0), FREEZE);
     assert_eq!(p.blocks.len(), 3);
     assert!(p.blocks.iter().all(|b| b.existing.is_none()));
+}
+
+#[test]
+fn a_block_after_the_latest_end_moves() {
+    let existing = [block("a", at(5, 14, 0), at(5, 15, 0))];
+    let mut a = task("a", 60);
+    a.latest_end = Some(at(5, 12, 0));
+
+    let p = run(&[a], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "a"), [(at(4, 9, 0), at(4, 10, 0), None)]);
+}
+
+#[test]
+fn a_frozen_block_after_the_latest_end_is_dropped() {
+    // Frozen (it starts within 30 minutes), but it would end after 10:30.
+    let existing = [block("a", at(4, 10, 0), at(4, 11, 0))];
+    let mut a = task("a", 60);
+    a.latest_end = Some(at(4, 10, 30));
+
+    let p = run(&[a], &[], &existing, at(4, 9, 50));
+
+    assert_eq!(blocks(&p, "a"), []);
+    assert_eq!(outcome(&p, "a"), Outcome::NoTime);
+}
+
+#[test]
+fn a_frozen_block_before_the_latest_end_stays() {
+    let existing = [block("a", at(4, 10, 0), at(4, 11, 0))];
+    let mut a = task("a", 60);
+    a.latest_end = Some(at(4, 11, 0));
+
+    let p = run(&[a], &[], &existing, at(4, 9, 50));
+
+    assert_eq!(blocks(&p, "a"), [(at(4, 10, 0), at(4, 11, 0), Some(0))]);
+}
+
+#[test]
+fn a_block_longer_than_the_longest_part_moves() {
+    let existing = [block("a", at(4, 14, 0), at(4, 16, 0))];
+    let mut a = task("a", 120);
+    a.max_part = Some(mins(60));
+
+    let p = run(&[a], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "a"),
+        [
+            (at(4, 9, 0), at(4, 10, 0), None),
+            (at(4, 10, 0), at(4, 11, 0), None),
+        ]
+    );
+}
+
+#[test]
+fn blocks_within_the_longest_part_stay_even_if_the_task_may_not_be_split() {
+    let existing = [
+        block("a", at(4, 14, 0), at(4, 15, 0)),
+        block("a", at(5, 14, 0), at(5, 15, 0)),
+    ];
+    let mut a = task("a", 120);
+    a.split = Split::No;
+    a.max_part = Some(mins(60));
+
+    let p = run(&[a], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "a"),
+        [
+            (at(4, 14, 0), at(4, 15, 0), Some(0)),
+            (at(5, 14, 0), at(5, 15, 0), Some(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_block_outside_the_window_moves_into_it() {
+    let existing = [block("a", at(4, 9, 0), at(4, 10, 0))];
+    let mut a = task("a", 60);
+    a.window = Some(Window {
+        start: time(13, 0, 0, 0),
+        end: time(17, 0, 0, 0),
+    });
+
+    let p = run(&[a], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "a"), [(at(4, 13, 0), at(4, 14, 0), None)]);
 }

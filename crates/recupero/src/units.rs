@@ -307,6 +307,9 @@ fn planner_task(
         split,
         rhythm,
         travel,
+        max_part: None,
+        latest_end: None,
+        window: None,
     }
 }
 
