@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{ChecklistItem, DateValue, Task, TaskStatus};
-use recupero_config::{CategoryRule, Instance, Planning};
+use recupero_caldav::{ChecklistItem, DateValue, RhythmChoice, Task, TaskStatus};
+use recupero_config::{CategoryRule, Instance, Planning, Rhythm};
 use recupero_planner::{self as planner, Leg, Split, Travel};
 
 use crate::blocks::short_hash;
@@ -167,7 +167,10 @@ pub fn units(
     };
 
     let mut out = Vec::new();
-    for &(source, task) in tasks.iter().filter(|(_, t)| t.is_open()) {
+    for &(source, task) in tasks
+        .iter()
+        .filter(|(_, t)| t.is_open() && !t.controls.excluded())
+    {
         let rule = rule_for(planning, task);
         let own = task.estimate.map(|e| e.duration);
         let estimate = match children.get(task.uid.as_str()) {
@@ -257,17 +260,83 @@ fn planner_task(
     at: Option<&Located>,
 ) -> planner::Task {
     let planning = &instance.planning;
-    let split = if rule.and_then(|r| r.split).unwrap_or(planning.split.enabled) {
-        Split::Yes {
-            min_part: minutes(planning.split.min_part_minutes),
-        }
-    } else {
-        Split::No
+    let settled = settle(planning, source, task, rule, at);
+    let controls = &task.controls;
+    // X-RECUPERO-DAY: only on that day, from its start (or DTSTART, if
+    // later) to the next midnight.
+    let earliest_start = match (task.start.map(|d| start(d, tz)), controls.day) {
+        (Some(from), Some(day)) => Some(from.max(midnight(tz, day))),
+        (from, day) => from.or_else(|| day.map(|d| midnight(tz, d))),
     };
-    let context = planning
-        .contexts
-        .iter()
-        .position(|c| matches(&task.categories, &c.task_categories))
+    planner::Task {
+        uid: task.uid.clone(),
+        context: settled.context,
+        duration: SignedDuration::ZERO,
+        due: task.due.map(|d| due(d, tz)),
+        earliest_start,
+        priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
+        split: settled
+            .split
+            .map_or(Split::No, |min_part| Split::Yes { min_part }),
+        rhythm: settled.rhythm.map(|r| planner::Rhythm {
+            work: minutes(r.work_minutes),
+            short_break: minutes(r.break_minutes),
+            long_break: minutes(r.long_break_minutes.unwrap_or(0)),
+            long_break_after: r.long_break_after.unwrap_or(0),
+        }),
+        travel: settled.travel,
+        max_part: controls.max_part,
+        latest_end: controls
+            .day
+            .map(|d| midnight(tz, d.tomorrow().unwrap_or(d))),
+        window: controls.window.map(|w| planner::Window {
+            start: w.start,
+            end: w.end,
+        }),
+    }
+}
+
+/// How a to-do is planned, after its controls, its category rule, its
+/// context and the defaults have had their say, in that order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled<'a> {
+    /// Index into the contexts.
+    pub context: usize,
+    /// The shortest part if the to-do may be split, else `None`.
+    pub split: Option<SignedDuration>,
+    pub rhythm: Option<&'a Rhythm>,
+    pub travel: Travel,
+}
+
+/// How a to-do is planned, see [`Settled`]. A control that names a context
+/// or rhythm that is not configured has no say.
+fn settle<'a>(
+    planning: &'a Planning,
+    source: &str,
+    task: &Task,
+    rule: Option<&'a CategoryRule>,
+    at: Option<&Located>,
+) -> Settled<'a> {
+    let controls = &task.controls;
+    let split = controls
+        .split
+        .or_else(|| rule.and_then(|r| r.split))
+        .unwrap_or(planning.split.enabled)
+        .then(|| {
+            controls
+                .min_part
+                .unwrap_or_else(|| minutes(planning.split.min_part_minutes))
+        });
+    let context = controls
+        .context
+        .as_deref()
+        .and_then(|id| planning.contexts.iter().position(|c| c.id.as_str() == id))
+        .or_else(|| {
+            planning
+                .contexts
+                .iter()
+                .position(|c| matches(&task.categories, &c.task_categories))
+        })
         .or_else(|| {
             planning
                 .contexts
@@ -275,42 +344,93 @@ fn planner_task(
                 .position(|c| c.task_sources.iter().any(|s| s.as_str() == source))
         })
         .unwrap_or_else(|| default_context(planning));
-    let rhythm = rule
-        .and_then(|r| r.rhythm.as_ref())
-        .or_else(|| {
-            planning
-                .contexts
-                .get(context)
-                .and_then(|c| c.rhythm.as_ref())
-        })
-        .and_then(|id| planning.rhythms.iter().find(|r| r.id == *id))
-        .map(|r| planner::Rhythm {
-            work: minutes(r.work_minutes),
-            short_break: minutes(r.break_minutes),
-            long_break: minutes(r.long_break_minutes.unwrap_or(0)),
-            long_break_after: r.long_break_after.unwrap_or(0),
-        });
-    // An errand: one block per trip, without a rhythm.
-    let travel = errand_travel(planning, at);
-    let (split, rhythm) = if travel.is_none() {
-        (split, rhythm)
-    } else {
-        (Split::No, None)
+    let find = |id: &str| planning.rhythms.iter().find(|r| r.id.as_str() == id);
+    let rhythm = match &controls.rhythm {
+        Some(RhythmChoice::Off) => None,
+        Some(RhythmChoice::Id(id)) if find(id).is_some() => find(id),
+        _ => rule
+            .and_then(|r| r.rhythm.as_ref())
+            .or_else(|| {
+                planning
+                    .contexts
+                    .get(context)
+                    .and_then(|c| c.rhythm.as_ref())
+            })
+            .and_then(|id| find(id.as_str())),
     };
-    planner::Task {
-        uid: task.uid.clone(),
-        context,
-        duration: SignedDuration::ZERO,
-        due: task.due.map(|d| due(d, tz)),
-        earliest_start: task.start.map(|d| start(d, tz)),
-        priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
-        split,
-        rhythm,
-        travel,
-        max_part: None,
-        latest_end: None,
-        window: None,
+    let travel = match (controls.travel_time, at) {
+        (Some(each_way), Some(at)) if planning.travel.enabled => planner::errand(
+            &at.place,
+            &planner::FixedTimes::new(each_way, &[]),
+            legs(planning),
+        ),
+        _ => errand_travel(planning, at),
+    };
+    // An errand: one block per trip, without a rhythm.
+    if travel.is_none() {
+        Settled {
+            context,
+            split,
+            rhythm,
+            travel,
+        }
+    } else {
+        Settled {
+            context,
+            split: None,
+            rhythm: None,
+            travel,
+        }
     }
+}
+
+/// How each open to-do is planned, by `UID`, see [`Settled`]; for the API.
+#[must_use]
+pub fn settled<'a>(
+    planning: &'a Planning,
+    tasks: &[(&str, &'a Task)],
+) -> BTreeMap<String, Settled<'a>> {
+    let by_uid: BTreeMap<&str, &Task> = tasks.iter().map(|&(_, t)| (t.uid.as_str(), t)).collect();
+    tasks
+        .iter()
+        .filter(|(_, t)| t.is_open())
+        .map(|&(source, task)| {
+            let at = whereabouts(task, &by_uid);
+            (
+                task.uid.clone(),
+                settle(
+                    planning,
+                    source,
+                    task,
+                    rule_for(planning, task),
+                    at.as_ref(),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// What is wrong with a to-do's controls: values that cannot be read, and
+/// a context or rhythm that is not configured.
+#[must_use]
+pub fn control_warnings(planning: &Planning, task: &Task) -> Vec<String> {
+    let controls = &task.controls;
+    let mut out: Vec<String> = controls
+        .invalid
+        .iter()
+        .map(|name| format!("{name}: invalid value"))
+        .collect();
+    if let Some(id) = &controls.context
+        && !planning.contexts.iter().any(|c| c.id.as_str() == id)
+    {
+        out.push(format!("{}: no such context", recupero_caldav::CONTEXT));
+    }
+    if let Some(RhythmChoice::Id(id)) = &controls.rhythm
+        && !planning.rhythms.iter().any(|r| r.id.as_str() == id)
+    {
+        out.push(format!("{}: no such rhythm", recupero_caldav::RHYTHM));
+    }
+    out
 }
 
 /// Where an event or to-do is.
@@ -525,7 +645,7 @@ pub fn minutes(m: u32) -> SignedDuration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use recupero_caldav::{Estimate, EstimateSource};
+    use recupero_caldav::{Controls, Estimate, EstimateSource};
     use recupero_config::parse;
 
     const CONFIG: &str = r#"{
@@ -576,6 +696,7 @@ mod tests {
             categories: Vec::new(),
             color: None,
             list_color: None,
+            controls: Controls::default(),
         }
     }
 
@@ -806,6 +927,174 @@ mod tests {
         assert_eq!(rhythm(0).long_break_after, 4);
         assert_eq!(rhythm(1).work, mins(90));
         assert_eq!(rhythm(1).long_break_after, 0);
+    }
+
+    const TWO_CONTEXTS: &str = r#"{
+        "schema_version": 2, "timezone": "Europe/Berlin",
+        "planning": {
+            "min_block_minutes": 15,
+            "split": {"enabled": true, "min_part_minutes": 30},
+            "contexts": [
+                {"id": "work", "default": true, "rhythm": "deep",
+                 "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}]}}},
+                {"id": "home", "task_categories": ["Home"],
+                 "hours": {"sat": {"windows": [{"start": "10:00", "end": "16:00"}]}}}
+            ],
+            "categories": [{"name": "Focus", "rhythm": "pomodoro", "split": false}],
+            "rhythms": [
+                {"id": "pomodoro", "work_minutes": 25, "break_minutes": 5},
+                {"id": "deep", "work_minutes": 90, "break_minutes": 20}
+            ],
+            "travel": {"enabled": true, "default_minutes": 15,
+                       "places": [{"location": "Station", "minutes": 40}]}
+        }
+    }"#;
+
+    fn planned(tasks: &[Task]) -> Vec<planner::Task> {
+        let instance = parse(TWO_CONTEXTS.as_bytes()).unwrap();
+        let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
+        units(
+            &instance,
+            &TimeZone::UTC,
+            &refs,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .into_iter()
+        .map(|u| u.task)
+        .collect()
+    }
+
+    #[test]
+    fn an_excluded_task_is_not_planned() {
+        let mut out = task("out", Some(60));
+        out.controls.exclude = Some(true);
+        let mut kept = task("kept", Some(60));
+        kept.controls.exclude = Some(false);
+        let got: Vec<String> = planned(&[out, kept]).into_iter().map(|t| t.uid).collect();
+        assert_eq!(got, ["kept"]);
+    }
+
+    #[test]
+    fn controls_beat_category_rule_context_and_defaults() {
+        let mut plain = task("plain", Some(60));
+        plain.categories = vec!["Focus".into(), "Home".into()];
+        let mut tuned = plain.clone();
+        tuned.uid = "tuned".into();
+        tuned.controls.context = Some("work".into());
+        tuned.controls.split = Some(true);
+        tuned.controls.min_part = Some(mins(45));
+        tuned.controls.rhythm = Some(RhythmChoice::Id("deep".into()));
+        let mut off = plain.clone();
+        off.uid = "off".into();
+        off.controls.rhythm = Some(RhythmChoice::Off);
+        let got = planned(&[plain, tuned, off]);
+
+        assert_eq!(got[0].context, 1, "Home category");
+        assert_eq!(got[0].split, Split::No, "the rule says no");
+        assert_eq!(got[0].rhythm.unwrap().work, mins(25));
+
+        assert_eq!(got[1].context, 0);
+        assert_eq!(got[1].split, Split::Yes { min_part: mins(45) });
+        assert_eq!(got[1].rhythm.unwrap().work, mins(90));
+
+        assert_eq!(got[2].rhythm, None);
+    }
+
+    #[test]
+    fn unknown_ids_in_controls_have_no_say_and_are_warned_about() {
+        let instance = parse(TWO_CONTEXTS.as_bytes()).unwrap();
+        let mut t = task("t", Some(60));
+        t.categories = vec!["Home".into()];
+        t.controls.context = Some("nope".into());
+        t.controls.rhythm = Some(RhythmChoice::Id("nope".into()));
+        t.controls.invalid = vec![recupero_caldav::SPLIT];
+        let got = planned(std::slice::from_ref(&t));
+        assert_eq!(got[0].context, 1);
+        assert_eq!(got[0].rhythm, None, "the home context has no rhythm");
+        assert_eq!(
+            control_warnings(&instance.planning, &t),
+            [
+                "X-RECUPERO-SPLIT: invalid value",
+                "X-RECUPERO-CONTEXT: no such context",
+                "X-RECUPERO-RHYTHM: no such rhythm",
+            ]
+        );
+    }
+
+    #[test]
+    fn travel_time_control_beats_places_and_default() {
+        let mut station = task("s", Some(30));
+        station.location = Some("Station".into());
+        let mut quick = station.clone();
+        quick.uid = "q".into();
+        quick.controls.travel_time = Some(mins(5));
+        let mut none = station.clone();
+        none.uid = "n".into();
+        none.controls.travel_time = Some(SignedDuration::ZERO);
+        none.controls.rhythm = Some(RhythmChoice::Id("deep".into()));
+        let mut nowhere = task("w", Some(30));
+        nowhere.controls.travel_time = Some(mins(5));
+        let got = planned(&[station, quick, none, nowhere]);
+        assert_eq!(
+            (got[0].travel.before, got[0].travel.after),
+            (mins(40), mins(40))
+        );
+        assert_eq!(
+            (got[1].travel.before, got[1].travel.after),
+            (mins(5), mins(5))
+        );
+        assert_eq!(got[1].split, Split::No, "an errand is one block per trip");
+        assert!(got[2].travel.is_none());
+        assert_eq!(
+            got[2].rhythm.unwrap().work,
+            mins(90),
+            "no errand, so a rhythm"
+        );
+        assert!(got[3].travel.is_none(), "no place, no travel");
+    }
+
+    #[test]
+    fn day_window_and_longest_part_reach_the_planner() {
+        use jiff::civil::{date, time};
+        let mut on_day = task("d", Some(120));
+        on_day.controls.day = Some(date(2027, 1, 5));
+        on_day.controls.max_part = Some(mins(45));
+        on_day.controls.window = Some(recupero_caldav::DailyWindow {
+            start: time(9, 0, 0, 0),
+            end: time(12, 30, 0, 0),
+        });
+        let mut later = on_day.clone();
+        later.uid = "l".into();
+        later.start = Some(DateValue::Instant("2027-01-05T14:00:00Z".parse().unwrap()));
+        let plain = task("p", Some(30));
+        let got = planned(&[on_day, later, plain]);
+        let midnight: Timestamp = "2027-01-05T00:00:00Z".parse().unwrap();
+        let next: Timestamp = "2027-01-06T00:00:00Z".parse().unwrap();
+        assert_eq!(got[0].earliest_start, Some(midnight));
+        assert_eq!(got[0].latest_end, Some(next));
+        assert_eq!(got[0].max_part, Some(mins(45)));
+        assert_eq!(
+            got[0].window,
+            Some(planner::Window {
+                start: time(9, 0, 0, 0),
+                end: time(12, 30, 0, 0),
+            })
+        );
+        assert_eq!(
+            got[1].earliest_start,
+            Some("2027-01-05T14:00:00Z".parse().unwrap()),
+            "a later DTSTART wins"
+        );
+        assert_eq!(
+            (
+                got[2].earliest_start,
+                got[2].latest_end,
+                got[2].max_part,
+                got[2].window
+            ),
+            (None, None, None, None)
+        );
     }
 
     #[test]

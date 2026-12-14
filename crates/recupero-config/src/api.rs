@@ -15,10 +15,19 @@
 //! | `POST /v1/caldav-test`       | [`CaldavTest`]       | [`CaldavResult`]  |
 //! | `POST /v1/preview`           | [`PreviewRequest`]   | [`PlanView`]      |
 //! | `DELETE /v1/preview/<id>`    |                      | `204`             |
+//! | `GET /v1/tasks`              |                      | [`TaskList`]      |
+//! | `PUT /v1/tasks/<uid>/controls` | [`ControlsChange`] | [`TaskEntry`]     |
 //!
 //! Errors are answered with a 4xx or 5xx status and an [`ApiError`]. More
 //! than [`CALDAV_TESTS_PER_MINUTE`] connection tests within a minute are
 //! answered with 429; one preview runs at a time, others get 409.
+//!
+//! A change of controls needs `If-Match` with the to-do's `ETag` from
+//! [`TaskList`] (428 without); if the to-do changed since, it is answered
+//! with 409. `<uid>` is percent-encoded. The worker changes only the
+//! to-do's `X-RECUPERO-*` controls and its `LAST-MODIFIED`, and only on
+//! such a request; more than [`CONTROL_CHANGES_PER_MINUTE`] within a minute
+//! are answered with 429.
 //!
 //! [`Status`]: crate::Status
 
@@ -254,3 +263,178 @@ pub struct PreviewCalendar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+/// The open to-dos with their controls (`GET /v1/tasks`), as last read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskList {
+    pub tasks: Vec<TaskEntry>,
+}
+
+/// One open to-do: what identifies it, the standard fields that steer its
+/// planning (read only: they are changed in the task app), its controls as
+/// set and how it is planned in the end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEntry {
+    pub uid: String,
+    /// Id of the task source it was read from.
+    pub source: String,
+    pub title: String,
+    /// `ETag` to send as `If-Match` when changing the controls; none if
+    /// the server sent none, and then they cannot be changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    /// `UID` of the parent to-do, for a subtask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// `DUE`, as RFC 3339 (UTC) or a date (`YYYY-MM-DD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    /// `DTSTART`, in the same forms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    /// The to-do's own estimate in whole minutes, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_minutes: Option<u32>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    pub controls: TaskControls,
+    pub effective: EffectiveControls,
+    /// Controls that have no say: unreadable values, unknown ids.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// The `X-RECUPERO-*` controls of a to-do, as set; absent: not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskControls {
+    /// `true`: not planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<bool>,
+    /// Id of the context to plan it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_part_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_part_minutes: Option<u32>,
+    /// Id of a rhythm, or [`RHYTHM_NONE`] for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<String>,
+    /// Travel time each way; `0`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_minutes: Option<u32>,
+    /// The only day to plan it on, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+    /// The time of day to plan it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowControl>,
+}
+
+/// [`TaskControls::rhythm`] for no rhythm at all. Upper case, so it never
+/// is the id of a rhythm.
+pub const RHYTHM_NONE: &str = "NONE";
+
+/// A time of day, `HH:MM` to `HH:MM`, the end after the start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowControl {
+    pub start: String,
+    pub end: String,
+}
+
+/// How a to-do is planned after its controls, category rule, context and
+/// the defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveControls {
+    pub excluded: bool,
+    pub context: String,
+    pub split: bool,
+    /// The shortest part, when it may be split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_part_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<String>,
+    /// Travel time before and after each block; `0` without travel.
+    pub travel_before_minutes: u32,
+    pub travel_after_minutes: u32,
+}
+
+/// Changes the controls of a to-do (`PUT /v1/tasks/<uid>/controls` with
+/// `If-Match: <etag>`): a field with a value sets that control, `null`
+/// removes it, an absent field leaves it as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlsChange {
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub exclude: Change<bool>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub context: Change<String>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub split: Change<bool>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub min_part_minutes: Change<u32>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub max_part_minutes: Change<u32>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub rhythm: Change<String>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub travel_minutes: Change<u32>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub day: Change<String>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub window: Change<WindowControl>,
+}
+
+/// One field of a [`ControlsChange`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Change<T> {
+    /// The field is absent: the control stays as it is.
+    #[default]
+    Keep,
+    /// `null`: the control is removed.
+    Remove,
+    Set(T),
+}
+
+impl<T> Change<T> {
+    #[must_use]
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Change::Keep)
+    }
+
+    /// The value set, if one is.
+    #[must_use]
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Change::Set(v) => Some(v),
+            Change::Keep | Change::Remove => None,
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Change<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<T>::deserialize(deserializer).map(|v| v.map_or(Change::Remove, Change::Set))
+    }
+}
+
+impl<T: Serialize> Serialize for Change<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Change::Keep | Change::Remove => serializer.serialize_none(),
+            Change::Set(v) => v.serialize(serializer),
+        }
+    }
+}
+
+/// Changes of controls allowed per minute.
+pub const CONTROL_CHANGES_PER_MINUTE: usize = 30;
+
+/// The longest part, shortest part and travel time a control may set.
+pub const MAX_CONTROL_MINUTES: u32 = 24 * 60;

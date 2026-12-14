@@ -866,7 +866,7 @@ mod tests {
     use super::*;
     use jiff::SignedDuration;
     use jiff::civil::{Date, date};
-    use recupero_caldav::{DateValue, Estimate, EstimateSource, TaskStatus};
+    use recupero_caldav::{Controls, DateValue, Estimate, EstimateSource, TaskStatus};
     use recupero_config::parse;
     use recupero_planner::Split;
 
@@ -943,6 +943,7 @@ mod tests {
             categories: Vec::new(),
             color: None,
             list_color: None,
+            controls: Controls::default(),
         }
     }
 

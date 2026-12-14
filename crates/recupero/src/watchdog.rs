@@ -29,6 +29,8 @@ pub struct Watch {
     burst: Option<(Instant, Instant)>,
     last_change: Option<Instant>,
     last_plan: Option<Instant>,
+    /// A to-do was changed through the API since the last planning.
+    edited: bool,
 }
 
 fn seconds(s: u32) -> Duration {
@@ -68,6 +70,7 @@ impl Watch {
     pub fn plan_due(&self, generation: u64, now: Instant, sync: &SyncSettings) -> bool {
         let debounce = seconds(sync.debounce_seconds);
         self.generation != Some(generation)
+            || self.edited
             || self
                 .burst
                 .is_some_and(|(first, last)| now >= last + debounce || now >= first + BURST_LIMIT)
@@ -83,10 +86,18 @@ impl Watch {
         }
         self.generation = Some(generation);
         self.last_plan = Some(now);
+        self.edited = false;
         self.burst = retry.then_some((now, now));
         if retry {
             self.next_poll = Some(now + seconds(sync.debounce_seconds));
         }
+    }
+
+    /// Records that a to-do was changed through the API: check and plan at
+    /// once, without waiting for the debounce time.
+    pub fn edited(&mut self, now: Instant) {
+        self.next_poll = Some(now);
+        self.edited = true;
     }
 
     /// How long to sleep before the next check, at most `limit`.
@@ -190,5 +201,23 @@ mod tests {
         assert!(w.plan_due(1, t0 + s(10 + 900), &sync));
         // A new configuration plans at once.
         assert!(w.plan_due(2, t0 + s(11), &sync));
+    }
+
+    #[test]
+    fn an_edit_through_the_api_is_read_and_planned_at_once() {
+        let t0 = Instant::now();
+        let sync = sync();
+        let mut w = Watch::default();
+        w.polled(false, t0, &sync, true);
+        w.planned(1, t0, false, &sync);
+        let t1 = t0 + s(5);
+        assert!(!w.poll_due(1, t1));
+        w.edited(t1);
+        assert!(w.poll_due(1, t1));
+        assert_eq!(w.wait(t1, s(60)), s(0));
+        w.polled(true, t1, &sync, true);
+        assert!(w.plan_due(1, t1, &sync), "no debounce after an edit");
+        w.planned(1, t1, false, &sync);
+        assert!(!w.plan_due(1, t1, &sync));
     }
 }

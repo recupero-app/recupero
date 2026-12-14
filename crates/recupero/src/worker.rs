@@ -50,6 +50,8 @@ pub struct Options {
 
 enum Message {
     Changed,
+    /// A to-do was changed through the API.
+    Edited,
     Shutdown,
 }
 
@@ -77,6 +79,12 @@ pub fn run(options: &Options) -> Result<(), String> {
             let _ = tx.send(Message::Shutdown);
         })
         .map_err(|e| format!("cannot install signal handler: {e}"))?;
+    }
+    {
+        let tx = tx.clone();
+        shared.set_waker(move || {
+            let _ = tx.send(Message::Edited);
+        });
     }
 
     // File events make reloads prompt; the poll below is what guarantees
@@ -123,6 +131,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
                 let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
                 shared.take_categories(&syncer, &scheduler);
+                shared.take_tasks(&instance, &syncer);
                 let working = in_working_hours(&settings(&instance), Timestamp::now());
                 watch.polled(
                     tasks_changed || calendars_changed,
@@ -153,20 +162,33 @@ pub fn run(options: &Options) -> Result<(), String> {
         } else {
             options.poll_interval
         };
-        match rx.recv_timeout(wait) {
-            Ok(Message::Changed) => {
-                if !settle(&rx) {
-                    break;
-                }
-                loader.check();
-            }
-            Err(RecvTimeoutError::Timeout) => loader.check(),
-            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+        if !receive(&rx, wait, &mut watch, &mut loader) {
+            break;
         }
     }
     shared.expire_previews(true);
     eprintln!("recupero worker stopping");
     Ok(())
+}
+
+/// Waits up to `wait` for a message and acts on it. Returns `false` on
+/// shutdown.
+fn receive(rx: &Receiver<Message>, wait: Duration, watch: &mut Watch, loader: &mut Loader) -> bool {
+    match rx.recv_timeout(wait) {
+        Ok(Message::Changed) => {
+            let Some(edited) = settle(rx) else {
+                return false;
+            };
+            if edited {
+                watch.edited(Instant::now());
+            }
+            loader.check();
+        }
+        Ok(Message::Edited) => watch.edited(Instant::now()),
+        Err(RecvTimeoutError::Timeout) => loader.check(),
+        Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return false,
+    }
+    true
 }
 
 /// Preview calendars of a run that was killed are not known to this one:
@@ -213,17 +235,20 @@ fn watch(dir: &Path, tx: Sender<Message>) -> notify::Result<notify::RecommendedW
 }
 
 /// Waits until no further change arrives for [`DEBOUNCE`], so that a file
-/// written in several steps is read once. Returns `false` on shutdown.
-fn settle(rx: &Receiver<Message>) -> bool {
+/// written in several steps is read once. Returns whether a to-do was
+/// changed through the API meanwhile; `None` on shutdown.
+fn settle(rx: &Receiver<Message>) -> Option<bool> {
     let deadline = Instant::now() + DEBOUNCE_LIMIT;
+    let mut edited = false;
     while Instant::now() < deadline {
         match rx.recv_timeout(DEBOUNCE) {
             Ok(Message::Changed) => {}
+            Ok(Message::Edited) => edited = true,
             Err(RecvTimeoutError::Timeout) => break,
-            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return false,
+            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
-    true
+    Some(edited)
 }
 
 /// What the last look at `instance.json` found.
@@ -596,6 +621,6 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Message::Changed)
         ));
-        assert!(settle(&rx));
+        assert_eq!(settle(&rx), Some(false));
     }
 }

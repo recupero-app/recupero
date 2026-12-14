@@ -1,5 +1,7 @@
 use jiff::{SignedDuration, Timestamp, civil};
 
+use crate::controls::Controls;
+
 /// A to-do read from a task list (an iCalendar `VTODO`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
@@ -48,6 +50,8 @@ pub struct Task {
     /// the to-do: [`parse_task`](crate::parse_task) leaves it `None` for
     /// whoever reads the list to fill in.
     pub list_color: Option<String>,
+    /// Recupero's `X-RECUPERO-*` controls, see [`Controls`].
+    pub controls: Controls,
 }
 
 impl Task {
@@ -173,6 +177,7 @@ mod tests {
             categories: Vec::new(),
             color: None,
             list_color: None,
+            controls: Controls::default(),
         };
         task.checklist()
             .into_iter()

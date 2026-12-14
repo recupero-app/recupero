@@ -218,7 +218,7 @@ mod tests {
     use super::*;
     use jiff::civil::{Date, date, time};
     use jiff::{SignedDuration, Timestamp};
-    use recupero_caldav::EventStatus;
+    use recupero_caldav::{Controls, EventStatus};
     use recupero_config::parse;
     use recupero_planner::Block;
 
@@ -534,6 +534,7 @@ mod tests {
             categories: Vec::new(),
             color: None,
             list_color: None,
+            controls: Controls::default(),
         }
     }
 
