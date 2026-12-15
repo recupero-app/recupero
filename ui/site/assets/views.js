@@ -52,6 +52,10 @@
 			if (p.conflicts.length) {
 				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
 			}
+			const deferred = view ? deferredTasks(view) : [];
+			if (deferred.length) {
+				out.push(el('h3', { text: t('deferred_tasks') }), el('ul', { class: 'rc-deferred' }, deferred.map((d) => el('li', { text: d.title + ' – ' + t(d.reason, { minutes: d.minutes }) }))));
+			}
 			if (writes) {
 				out.push(el('h3', { text: t('writes') + ': ' + writes.calendar }));
 				out.push(el('p', { text: t('writes_counts', { created: writes.created, updated: writes.updated, deleted: writes.deleted, blocks: writes.block_count, fixed: writes.fixed_count }) }));
@@ -83,6 +87,19 @@
 		}
 		root.replaceChildren(...out);
 	};
+
+	/* The tasks of a plan that are deferred, with the key of their reason:
+	   partly planned, or not at all. The plan does not say whether one
+	   that is not planned at all starts after the horizon or finds no
+	   free time in it. */
+	function deferredTasks(view) {
+		return view.tasks.filter((task) => task.outcome === 'deferred').map((task) => ({
+			title: task.title || task.task,
+			reason: task.planned_minutes > 0 ? 'deferred_partly' : 'deferred_unplanned',
+			minutes: task.planned_minutes,
+		}));
+	}
+	views.deferredTasks = deferredTasks;
 
 	function blockTitle(b) {
 		if (b.travel) return t(b.travel === 'to' ? 'travel_to' : 'travel_back') + ': ' + b.title;

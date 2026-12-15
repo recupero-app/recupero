@@ -1,6 +1,7 @@
 // Checks the week grid in views.js without a browser: its hour range holds
 // the context windows of the days shown, an hour before and after, as well
-// as their entries, and each context keeps its colour.
+// as their entries, and each context keeps its colour. Also the deferred
+// tasks that the status page lists with their reason.
 //
 //   npm test   (in ui/; needs Node.js only)
 'use strict';
@@ -143,4 +144,56 @@ test('without an instance contexts are coloured in the order of the plan', () =>
 
 	// Assert
 	assert.deepStrictEqual(entries.map((e) => e.cls), ['rc-block rc-ctx-0', 'rc-block rc-ctx-1', 'rc-block rc-ctx-0']);
+});
+
+// The deferred tasks of the status page.
+const task = (title, outcome, minutes) => ({ task: title.toLowerCase(), title: title, outcome: outcome, overdue: false, planned_minutes: minutes });
+
+test('only deferred tasks are listed, in the order of the plan', () => {
+	// Arrange
+	const view = { tasks: [task('Done', 'scheduled', 60), task('Report', 'deferred', 0), task('Late', 'late', 30), task('Tax', 'no_time', 0), task('Garden', 'deferred', 0)] };
+
+	// Act
+	const deferred = RC.views.deferredTasks(view);
+
+	// Assert
+	assert.deepStrictEqual(deferred.map((d) => d.title), ['Report', 'Garden']);
+});
+
+test('a deferred task is partly planned or not planned at all', () => {
+	// Arrange
+	const view = { tasks: [task('Report', 'deferred', 0), task('Move', 'deferred', 90)] };
+
+	// Act
+	const deferred = RC.views.deferredTasks(view);
+
+	// Assert
+	assert.deepStrictEqual(deferred, [
+		{ title: 'Report', reason: 'deferred_unplanned', minutes: 0 },
+		{ title: 'Move', reason: 'deferred_partly', minutes: 90 },
+	]);
+});
+
+test('a deferred task without a title is named by its UID', () => {
+	// Arrange
+	const view = { tasks: [{ task: 'uid-1', title: '', outcome: 'deferred', overdue: false, planned_minutes: 0 }] };
+
+	// Act
+	const [deferred] = RC.views.deferredTasks(view);
+
+	// Assert
+	assert.strictEqual(deferred.title, 'uid-1');
+});
+
+test('every reason of a deferred task has a text', () => {
+	// Arrange
+	const texts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'i18n', 'en.json'), 'utf8'));
+	const view = { tasks: [task('Report', 'deferred', 0), task('Move', 'deferred', 90)] };
+
+	// Act
+	const reasons = RC.views.deferredTasks(view).map((d) => d.reason).concat('deferred_tasks');
+
+	// Assert
+	reasons.forEach((key) => assert.ok(typeof texts[key] === 'string' && texts[key].length > 0, key));
+	assert.match(texts.deferred_partly, /\{minutes\}/);
 });
