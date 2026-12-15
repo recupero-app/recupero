@@ -201,6 +201,22 @@ events into your calendar. It replans when something changes. What works:
     done are deleted too.
   - `writing.dry_run` plans and reports what would be written, but writes
     nothing. `status.json` reports what was written under `plan.writes`.
+- **Push notifications** (`notifications.ntfy`, off unless `enabled`): the
+  worker publishes to an [ntfy](https://ntfy.sh) server, as JSON to its
+  root URL with `topic`, and with `Authorization: Bearer` if `token` names
+  a secret file. Events, each with a switch in `events`: a to-do with no
+  time before its due date (`no_time`, on), one planned to end late
+  (`late`, on), one without a due date put off past the horizon
+  (`deferred`, off), the other conflicts (`other_conflicts`, off), errors
+  reading the task lists or calendars (twice in a row) or writing the
+  blocks, and when they are over (`errors`, on), and a block starting
+  within `block_soon_minutes` (`block_soon`, off, default 5). Each is told
+  once when it starts, not on every planning run; new ones of a kind are
+  sent as one message. What was told is kept in `notifications.json` in
+  the data directory, so a restart repeats nothing. With
+  `include_titles: false` a message names no task. Messages are sent in
+  the background and never hold up planning; one that fails is logged and
+  dropped. Only the worker talks to ntfy.
 - `recupero schema instance` and `recupero schema status` print the JSON
   Schemas, which are also checked in under [`schema/`](schema/).
 - [`deploy/`](deploy/) holds an example configuration and an example Compose
@@ -239,7 +255,7 @@ two.
   of `/api` and never writes later.
 - **Pages:** status, accounts (with a connection test), task lists and
   calendars, contexts and working hours, planning (with rhythms), travel
-  time, category rules, sync and writing, a JSON page for the whole file, a
+  time, category rules, notifications, sync and writing, a JSON page for the whole file, a
   history of backups, a preview, and the login. Changes on several pages
   are kept as a draft in the browser until they are saved.
 - **Task lists and calendars** are chosen from a list: the connection test

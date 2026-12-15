@@ -22,6 +22,7 @@
 		travel: { hints: 'help_travel', apply: true, docs: '?page=configuration#travel-time' },
 		categories: { hints: 'help_categories', apply: true, docs: '?page=configuration#category-rules' },
 		sync: { hints: 'help_sync', apply: true, docs: '?page=configuration#sync' },
+		notifications: { hints: 'help_notifications', apply: true, docs: '?page=configuration#notifications' },
 		preview: { hints: 'help_preview', docs: '?page=ui#preview' },
 		json: { hints: 'help_json', docs: '?page=ui#saving-and-backups' },
 		history: { hints: 'help_history', docs: '?page=ui#saving-and-backups' },

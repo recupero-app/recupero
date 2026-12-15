@@ -20,6 +20,10 @@
         "$ref": "#/$defs/Calendar"
       }
     },
+    "notifications": {
+      "description": "Push notifications about the plan.",
+      "$ref": "#/$defs/Notifications"
+    },
     "planning": {
       "description": "How tasks are planned into free time.",
       "$ref": "#/$defs/Planning",
@@ -46,10 +50,10 @@
       }
     },
     "schema_version": {
-      "description": "Format version of this document: 1 to 3.",
+      "description": "Format version of this document: 1 to 4.",
       "type": "integer",
       "format": "uint32",
-      "maximum": 3,
+      "maximum": 4,
       "minimum": 1
     },
     "sync": {
@@ -344,6 +348,139 @@
       "description": "Stable identifier of a list entry. The worker uses it to tell which\nentries a reload added, changed or removed.",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+    },
+    "Notifications": {
+      "description": "Push notifications about the plan. Off unless a channel is set up and\nenabled.",
+      "type": "object",
+      "properties": {
+        "ntfy": {
+          "description": "Notifications through an ntfy server (<https://ntfy.sh>).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ntfy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Ntfy": {
+      "description": "An ntfy server and topic the worker publishes to.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Send notifications.",
+          "type": "boolean",
+          "default": false
+        },
+        "events": {
+          "description": "Which events notify.",
+          "$ref": "#/$defs/NtfyEvents",
+          "default": {
+            "block_soon": false,
+            "block_soon_minutes": 5,
+            "deferred": false,
+            "errors": true,
+            "late": true,
+            "no_time": true,
+            "other_conflicts": false
+          }
+        },
+        "include_titles": {
+          "description": "Put the titles of tasks and blocks into the notifications. Off:\nthey name the kind of problem only.",
+          "type": "boolean",
+          "default": true
+        },
+        "priority": {
+          "description": "Priority of the notifications; errors are sent one level higher.",
+          "$ref": "#/$defs/NtfyPriority",
+          "default": "default"
+        },
+        "token": {
+          "description": "Access token, sent as `Authorization: Bearer`. Leave out for a\ntopic that needs none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "topic": {
+          "description": "Topic to publish to.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "url": {
+          "description": "Base URL of the ntfy server, for example `http://ntfy:80` or\n`https://ntfy.sh`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "topic"
+      ]
+    },
+    "NtfyEvents": {
+      "description": "Which events notify. Each one notifies once when it starts, not on\nevery planning run.",
+      "type": "object",
+      "properties": {
+        "block_soon": {
+          "description": "A block starts within `block_soon_minutes`.",
+          "type": "boolean",
+          "default": false
+        },
+        "block_soon_minutes": {
+          "description": "Minutes before a block's start for `block_soon`.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "maximum": 120,
+          "minimum": 1
+        },
+        "deferred": {
+          "description": "A task without a due date is put off past the planning horizon.",
+          "type": "boolean",
+          "default": false
+        },
+        "errors": {
+          "description": "Reading the task lists or calendars or writing the blocks fails,\nand when it works again.",
+          "type": "boolean",
+          "default": true
+        },
+        "late": {
+          "description": "A task is planned, but ends after its due date.",
+          "type": "boolean",
+          "default": true
+        },
+        "no_time": {
+          "description": "A task with a due date finds no time before it.",
+          "type": "boolean",
+          "default": true
+        },
+        "other_conflicts": {
+          "description": "The other conflicts: a block moved by hand overlaps a busy time or\ntravel time, or a block was changed on the server while Recupero\nwrote it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "NtfyPriority": {
+      "description": "Priority of an ntfy message.",
+      "type": "string",
+      "enum": [
+        "min",
+        "low",
+        "default",
+        "high",
+        "urgent"
+      ]
     },
     "Planning": {
       "description": "How Recupero plans tasks into free time.",

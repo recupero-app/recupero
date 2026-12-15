@@ -62,6 +62,12 @@ impl Scheduler {
         }
     }
 
+    /// Why the busy times may be incomplete, as of the last read of the
+    /// calendars.
+    pub fn calendar_error(&self) -> Option<String> {
+        self.calendars.error()
+    }
+
     /// The last plan with titles, for the internal API.
     pub fn view(&self) -> Option<&PlanView> {
         self.view.as_ref()

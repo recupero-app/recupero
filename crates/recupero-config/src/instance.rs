@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConfigError;
+use crate::notifications::Notifications;
 use crate::planning::Planning;
 use crate::secret::SecretRef;
 
@@ -16,7 +17,8 @@ use crate::secret::SecretRef;
 /// - 2: rhythms (`planning.rhythms`, `rhythm` in contexts and category
 ///   rules) and `writing.delete_past_blocks`.
 /// - 3: travel time (`planning.travel`).
-pub const SCHEMA_VERSION: u32 = 3;
+/// - 4: push notifications (`notifications`).
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// File name of the configuration inside the configuration directory.
 pub const INSTANCE_FILE_NAME: &str = "instance.json";
@@ -25,8 +27,8 @@ pub const INSTANCE_FILE_NAME: &str = "instance.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
-    /// Format version of this document: 1 to 3.
-    #[schemars(range(min = 1, max = 3))]
+    /// Format version of this document: 1 to 4.
+    #[schemars(range(min = 1, max = 4))]
     pub schema_version: u32,
     /// IANA time zone used for scheduling, for example `Europe/Berlin`.
     pub timezone: String,
@@ -48,6 +50,9 @@ pub struct Instance {
     /// How the plan is written to the target calendar.
     #[serde(default)]
     pub writing: WritingSettings,
+    /// Push notifications about the plan.
+    #[serde(default, skip_serializing_if = "Notifications::is_empty")]
+    pub notifications: Notifications,
 }
 
 /// Smallest allowed [`SyncSettings::interval_seconds`] and
@@ -430,7 +435,18 @@ impl Instance {
             }
         }
 
-        self.planning.validate(&calendars, &task_sources)
+        self.planning.validate(&calendars, &task_sources)?;
+        self.notifications.validate()
+    }
+
+    /// Every secret the configuration uses: the accounts' passwords and,
+    /// if notifications through ntfy are on, its token.
+    pub fn secrets(&self) -> impl Iterator<Item = &SecretRef> {
+        self.accounts.iter().map(Account::secret).chain(
+            self.notifications
+                .active_ntfy()
+                .and_then(|n| n.token.as_ref()),
+        )
     }
 }
 

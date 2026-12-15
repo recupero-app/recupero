@@ -7,6 +7,7 @@
 		{ "title": "Planning", "page": "planning" },
 		{ "title": "Travel time", "page": "travel" },
 		{ "title": "Category rules", "page": "categories" },
+		{ "title": "Notifications", "page": "notifications" },
 		{ "title": "Sync & writing", "page": "sync" },
 		{ "title": "Preview", "page": "preview" },
 		{ "title": "JSON", "page": "json" },
