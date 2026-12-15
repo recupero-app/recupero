@@ -936,3 +936,73 @@ fn a_change_of_controls_is_checked_before_it_reaches_the_worker() {
         "nothing reached the worker"
     );
 }
+
+#[test]
+fn resetting_a_to_do_and_rescheduling_a_block_go_to_the_worker() {
+    // Arrange
+    let (ui, seen) = start_with_worker(vec![(200, r#"{"deleted":2}"#, None), (204, "", None)]);
+    let (cookie, csrf) = ui.login();
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+    ];
+
+    // Act: UIDs with characters that must stay in one path segment.
+    let (reset, _, body) = ui.send("POST", "/api/tasks/t%401%2F%20x/reset", &headers, None);
+    let (deleted, _, _) = ui.send("DELETE", "/api/blocks/recupero-ab%2Fc-1", &headers, None);
+
+    // Assert
+    assert_eq!((reset, deleted), (200, 204));
+    assert_eq!(body["deleted"], 2);
+    let lines: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.line.clone())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "POST /v1/tasks/t%401%2F%20x/reset HTTP/1.1",
+            "DELETE /v1/blocks/recupero-ab%2Fc-1 HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn a_reset_or_reschedule_is_checked_before_it_reaches_the_worker() {
+    // Arrange
+    let (ui, seen) = start_with_worker(Vec::new());
+    let (cookie, csrf) = ui.login();
+    let all = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+    ];
+    let foreign = [all[0], all[1], ("Origin", "http://evil.example")];
+    let long = "u".repeat(2000);
+
+    for (method, path) in [
+        ("POST", "/api/tasks/t%401/reset".to_owned()),
+        ("DELETE", "/api/blocks/recupero-1".to_owned()),
+    ] {
+        // Act and assert
+        assert_eq!(ui.send(method, &path, &all[1..], None).0, 401, "{path}");
+        assert_eq!(
+            ui.send(method, &path, &[all[0], all[2]], None).0,
+            403,
+            "{path}"
+        );
+        assert_eq!(ui.send(method, &path, &foreign, None).0, 403, "{path}");
+        assert_eq!(ui.send("GET", &path, &all, None).0, 405, "{path}");
+    }
+    let long_reset = format!("/api/tasks/{long}/reset");
+    let long_block = format!("/api/blocks/{long}");
+    assert_eq!(ui.send("POST", &long_reset, &all, None).0, 404);
+    assert_eq!(ui.send("DELETE", &long_block, &all, None).0, 404);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing reached the worker"
+    );
+}

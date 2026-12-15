@@ -183,6 +183,28 @@ impl Ledger {
         write_atomic(path, &json)
     }
 
+    /// Where to start reading the target calendar at `now`, so that
+    /// [`reconcile_within`] sees which of the blocks that count as
+    /// [spent](Ledger::spent) were deleted: the start of the earliest block
+    /// that has begun, at most `lookback` back.
+    #[must_use]
+    pub fn read_from(&self, now: Timestamp, lookback: SignedDuration) -> Timestamp {
+        let limit = now.checked_sub(lookback).unwrap_or(now);
+        self.blocks
+            .iter()
+            .filter(|b| b.start < now)
+            .map(|b| b.start.max(limit))
+            .fold(now, Timestamp::min)
+    }
+
+    /// The blocks of the to-do `task` (its checklist items and trips
+    /// included) that have begun at `now`.
+    pub fn begun(&self, task: &str, now: Timestamp) -> impl Iterator<Item = &LedgerBlock> {
+        self.blocks
+            .iter()
+            .filter(move |b| b.task == task && b.start < now)
+    }
+
     /// Time spent per unit: the blocks that have ended.
     #[must_use]
     pub fn spent(&self, now: Timestamp) -> BTreeMap<UnitKey, SignedDuration> {
@@ -351,12 +373,39 @@ impl Reconciled {
 /// - Blocks that have ended are not checked; those of units neither open
 ///   nor to be purged, and avoided times that have passed or whose unit is
 ///   not open, are dropped.
+#[cfg(test)]
 pub fn reconcile(
     ledger: &mut Ledger,
     events: &[&Event],
     open: &BTreeSet<UnitKey>,
     purge: &BTreeSet<UnitKey>,
     now: Timestamp,
+) -> Reconciled {
+    reconcile_within(ledger, events, open, purge, now, &Reach::default())
+}
+
+/// How far [`reconcile_within`] can tell that a block is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Start of the range the target calendar was read for. The blocks
+    /// that have ended are checked from here on; none: not at all.
+    pub from: Option<Timestamp>,
+    /// Hrefs of blocks deleted through the API: gone, however long ago
+    /// they lay.
+    pub gone: BTreeSet<String>,
+}
+
+/// [`reconcile`], with the blocks that have ended checked within `reach`:
+/// one deleted or cancelled by hand leaves the ledger, so its time no
+/// longer counts as spent and its unit is planned anew. A block that has
+/// ended needs no avoided time.
+pub fn reconcile_within(
+    ledger: &mut Ledger,
+    events: &[&Event],
+    open: &BTreeSet<UnitKey>,
+    purge: &BTreeSet<UnitKey>,
+    now: Timestamp,
+    reach: &Reach,
 ) -> Reconciled {
     let tz = TimeZone::UTC;
     let mut by_href: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
@@ -366,11 +415,25 @@ pub fn reconcile(
     let mut found = Reconciled::default();
     let mut avoid = Vec::new();
     ledger.blocks.retain_mut(|b| {
+        let gone = reach.gone.contains(&b.href);
+        let events = if gone {
+            None
+        } else {
+            by_href.get(b.href.as_str())
+        };
         if b.end <= now {
             let key = b.key();
-            return open.contains(&key) || purge.contains(&key);
+            if !open.contains(&key) && !purge.contains(&key) {
+                return false;
+            }
+            let checked = gone || reach.from.is_some_and(|from| b.start >= from);
+            if checked && ended_block_deleted(events) {
+                found.deleted += 1;
+                return false;
+            }
+            return true;
         }
-        let Some(events) = by_href.get(b.href.as_str()) else {
+        let Some(events) = events else {
             found.deleted += 1;
             avoid.push((b.key(), b.start, b.end));
             return false;
@@ -419,18 +482,35 @@ pub fn reconcile(
         .avoid
         .retain(|a| a.end > now && open.contains(&a.key()));
 
-    found.adopted = adopt(ledger, &by_href, now);
+    found.adopted = adopt(ledger, &by_href, &reach.gone, now);
     found
 }
 
-/// Takes the events with the marker that are not in the ledger into it.
-/// Returns how many.
-fn adopt(ledger: &mut Ledger, by_href: &BTreeMap<&str, Vec<&Event>>, now: Timestamp) -> usize {
+/// Whether a block that has ended was deleted or cancelled, given the
+/// events at its href. One whose marker the user removed still counts.
+fn ended_block_deleted(events: Option<&Vec<&Event>>) -> bool {
+    events.is_none_or(|events| {
+        events
+            .iter()
+            .find(|e| e.recupero_task.is_some())
+            .is_some_and(|e| e.status == EventStatus::Cancelled)
+    })
+}
+
+/// Takes the events with the marker that are not in the ledger into it,
+/// except those at the hrefs in `gone`, deleted through the API but
+/// perhaps still in the last read. Returns how many.
+fn adopt(
+    ledger: &mut Ledger,
+    by_href: &BTreeMap<&str, Vec<&Event>>,
+    gone: &BTreeSet<String>,
+    now: Timestamp,
+) -> usize {
     let tz = TimeZone::UTC;
     let mut adopted = 0;
     let known: BTreeSet<String> = ledger.blocks.iter().map(|b| b.href.clone()).collect();
     for (href, events) in by_href {
-        if known.contains(*href) {
+        if known.contains(*href) || gone.contains(*href) {
             continue;
         }
         let Some(event) = events.iter().find(|e| {
@@ -1185,6 +1265,120 @@ mod tests {
             l.spent(ts(9, 0))[&UnitKey::task("a")],
             SignedDuration::from_hours(1)
         );
+    }
+
+    fn reach(from: Timestamp) -> Reach {
+        Reach {
+            from: Some(from),
+            gone: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn past_blocks_deleted_within_the_read_range_no_longer_count() {
+        let deleted = block("a", 1, ts(9, 0), ts(10, 0));
+        let cancelled = block("b", 2, ts(10, 0), ts(11, 0));
+        let mut cancelled_event = event_of(&cancelled);
+        cancelled_event.status = EventStatus::Cancelled;
+        let kept = block("c", 3, ts(11, 0), ts(12, 0));
+        let kept_event = event_of(&kept);
+        let released = block("d", 4, ts(12, 0), ts(13, 0));
+        let mut released_event = event_of(&released);
+        released_event.recupero_task = None;
+        let mut l = ledger(vec![deleted, cancelled, kept, released]);
+        let open = keys(&["a", "b", "c", "d"]);
+
+        let found = reconcile_within(
+            &mut l,
+            &[&cancelled_event, &kept_event, &released_event],
+            &open,
+            &none(),
+            ts(18, 0),
+            &reach(ts(8, 0)),
+        );
+
+        assert_eq!(found.deleted, 2);
+        let left: Vec<&str> = l.blocks.iter().map(|b| b.task.as_str()).collect();
+        // A block whose marker was removed still counts as done.
+        assert_eq!(left, ["c", "d"]);
+        // Past time needs no avoiding.
+        assert_eq!(l.avoid, []);
+        let spent = l.spent(ts(18, 0));
+        assert!(!spent.contains_key(&UnitKey::task("a")));
+        assert!(!spent.contains_key(&UnitKey::task("b")));
+        assert_eq!(spent[&UnitKey::task("c")], SignedDuration::from_hours(1));
+    }
+
+    #[test]
+    fn past_blocks_before_the_read_range_go_only_when_deleted_through_the_api() {
+        let early = block("a", 1, ts(7, 0), ts(8, 0));
+        let api = block("b", 2, ts(7, 0), ts(8, 0));
+        let mut l = ledger(vec![early, api.clone()]);
+        let open = keys(&["a", "b"]);
+        let mut reach = reach(ts(9, 0));
+        reach.gone.insert(api.href.clone());
+
+        let found = reconcile_within(&mut l, &[], &open, &none(), ts(18, 0), &reach);
+
+        assert_eq!(found.deleted, 1);
+        let left: Vec<&str> = l.blocks.iter().map(|b| b.task.as_str()).collect();
+        assert_eq!(left, ["a"]);
+    }
+
+    #[test]
+    fn a_future_block_deleted_through_the_api_is_avoided_even_if_still_read() {
+        let b = block("a", 1, ts(14, 0), ts(15, 0));
+        let e = event_of(&b);
+        let mut l = ledger(vec![b.clone()]);
+        let reach = Reach {
+            from: Some(ts(8, 0)),
+            gone: BTreeSet::from([b.href.clone()]),
+        };
+
+        let found = reconcile_within(&mut l, &[&e], &keys(&["a"]), &none(), ts(9, 0), &reach);
+
+        assert_eq!(found.deleted, 1);
+        assert_eq!(l.blocks, []);
+        assert_eq!(l.avoid.len(), 1);
+        // The event, still in the last read, is not taken back in.
+        assert_eq!(found.adopted, 0);
+    }
+
+    #[test]
+    fn calendars_are_read_from_the_earliest_block_that_has_begun() {
+        let l = ledger(vec![
+            block("a", 1, ts(9, 0), ts(10, 0)),
+            block("b", 2, ts(17, 0), ts(18, 0)),
+            block("c", 3, ts(22, 0), ts(23, 0)),
+        ]);
+        let day = SignedDuration::from_hours(24);
+
+        assert_eq!(l.read_from(ts(17, 30), day), ts(9, 0));
+        assert_eq!(
+            l.read_from(ts(17, 30), SignedDuration::from_hours(2)),
+            ts(15, 30)
+        );
+        assert_eq!(l.read_from(ts(8, 0), day), ts(8, 0));
+        assert_eq!(ledger(vec![]).read_from(ts(8, 0), day), ts(8, 0));
+    }
+
+    #[test]
+    fn the_blocks_of_a_task_that_have_begun() {
+        let mut item = block("a", 2, ts(10, 0), ts(11, 0));
+        item.item = Some("k".into());
+        let l = ledger(vec![
+            block("a", 1, ts(8, 0), ts(9, 0)),
+            item,
+            block("a", 3, ts(12, 0), ts(13, 0)),
+            block("b", 4, ts(8, 0), ts(9, 0)),
+        ]);
+
+        let begun: Vec<u64> = l
+            .begun("a", ts(10, 30))
+            .map(|b| b.uid.rsplit('-').next().unwrap().parse().unwrap())
+            .collect();
+
+        assert_eq!(begun, [1, 2]);
     }
 
     #[test]

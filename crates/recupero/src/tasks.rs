@@ -101,6 +101,7 @@ fn entry(planning: &Planning, source: &str, task: &Task, settled: &Settled<'_>) 
             travel_after_minutes: units_minutes(settled.travel.after),
         },
         warnings: control_warnings(planning, task),
+        blocks: Vec::new(),
     }
 }
 

@@ -17,6 +17,8 @@
 //! | `DELETE /v1/preview/<id>`    |                      | `204`             |
 //! | `GET /v1/tasks`              |                      | [`TaskList`]      |
 //! | `PUT /v1/tasks/<uid>/controls` | [`ControlsChange`] | [`TaskEntry`]     |
+//! | `POST /v1/tasks/<uid>/reset` |                    | [`BlocksDeleted`] |
+//! | `DELETE /v1/blocks/<uid>`  |                      | `204`             |
 //!
 //! Errors are answered with a 4xx or 5xx status and an [`ApiError`]. More
 //! than [`CALDAV_TESTS_PER_MINUTE`] connection tests within a minute are
@@ -28,6 +30,14 @@
 //! to-do's `X-RECUPERO-*` controls and its `LAST-MODIFIED`, and only on
 //! such a request; more than [`CONTROL_CHANGES_PER_MINUTE`] within a minute
 //! are answered with 429.
+//!
+//! Rescheduling is deleting: `DELETE /v1/blocks/<uid>` deletes one of
+//! Recupero's blocks ([`TaskBlock`]) from the target calendar, so its time
+//! is planned anew; `POST /v1/tasks/<uid>/reset` deletes every block of
+//! the open to-do that has begun, so none of it counts as done any more.
+//! Both delete only blocks that still have the `ETag` Recupero knows (409
+//! otherwise), are refused with 409 in a dry run and count toward
+//! [`CONTROL_CHANGES_PER_MINUTE`].
 //!
 //! [`Status`]: crate::Status
 
@@ -304,6 +314,34 @@ pub struct TaskEntry {
     /// Controls that have no say: unreadable values, unknown ids.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Recupero's blocks of the to-do, past ones included while they
+    /// count as time spent on it.
+    #[serde(default)]
+    pub blocks: Vec<TaskBlock>,
+}
+
+/// One of Recupero's blocks of a to-do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBlock {
+    /// `UID` of the block, to delete it with.
+    pub uid: String,
+    /// Key of the checklist item, for a block of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// `to` or `back` for a travel block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<String>,
+    /// RFC 3339, UTC.
+    pub start: String,
+    pub end: String,
+    /// Changed by hand in the calendar.
+    pub fixed: bool,
+}
+
+/// How many blocks a reset deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlocksDeleted {
+    pub deleted: u32,
 }
 
 /// The `X-RECUPERO-*` controls of a to-do, as set; absent: not set.

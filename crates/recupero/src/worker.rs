@@ -135,6 +135,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let status = syncer.run(&instance, &heartbeat);
                 let tasks = syncer.fingerprint();
                 let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
+                scheduler.forget(shared.take_gone());
                 let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
                 let calendars = scheduler.calendar_error();
                 notifier.read(&instance, status.error.as_deref(), calendars.as_deref());
@@ -161,6 +162,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 shared.set_view(scheduler.view(), loader.sync.as_ref());
                 let write_error = status.writes.as_ref().and_then(|w| w.error.as_deref());
                 notifier.planned(&instance, scheduler.view(), write_error);
+                shared.set_ledger(scheduler.ledger());
                 loader.plan = Some(status);
                 loader.write_status();
                 watch.planned(generation, Instant::now(), retry, &instance.sync);
