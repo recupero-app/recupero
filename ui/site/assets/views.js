@@ -315,7 +315,27 @@
 			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') + (outside ? ' rc-outside' : '') }, [head, body]));
 		});
 
-		return [el('div', { class: 'rc-week-scroll' }, [grid]), legend(keys.flatMap((key) => days[key] || []))];
+		return [enlargeable(el('div', { class: 'rc-week-scroll' }, [grid])), legend(keys.flatMap((key) => days[key] || []))];
+	}
+
+	/* The week grid in the wrapper and with the button markdown-pages.js
+	   gives its tables: the button shows a copy of `box` in the library's
+	   dialog, over the whole window. Without the library, `box` alone. */
+	function enlargeable(box) {
+		const pages = window.MarkdownPages;
+		if (!pages || typeof pages.enlarge !== 'function') return box;
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		[['viewBox', '0 0 24 24'], ['width', '16'], ['height', '16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'],
+			['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']].forEach(([k, v]) => svg.setAttribute(k, v));
+		// The library's expand icon.
+		['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'].forEach((d) => {
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('d', d);
+			svg.appendChild(path);
+		});
+		const button = el('button', { type: 'button', class: 'mdp-enlarge mdp-table-expand', 'aria-label': t('preview_enlarge'), title: t('preview_enlarge'), onclick: () => pages.enlarge(box) });
+		button.appendChild(svg);
+		return el('div', { class: 'mdp-table rc-week-box' }, [box, button]);
 	}
 
 	const addDays = (key, n) => {
@@ -332,20 +352,25 @@
 		return info && info.firstDay ? info.firstDay % 7 : 1;
 	}
 
-	/* The weeks, seven days (YYYY-MM-DD) each starting on weekday
-	   `weekStart` (0 for Sunday), that hold the days from `first` to `last`. */
+	/* The pages of days (YYYY-MM-DD) that hold the days from `first` to
+	   `last`. The first starts on `first` and ends with its week, which
+	   starts on weekday `weekStart` (0 for Sunday); the past days of that
+	   week are left out, as the worker reads no calendar before now. If
+	   fewer than FIRST_PAGE_DAYS days are left of it, the first page takes
+	   the next week too. Every other page is a week. */
+	const FIRST_PAGE_DAYS = 3;
 	function weeksOf(first, last, weekStart) {
-		const weekday = new Date(first + 'T12:00:00Z').getUTCDay();
-		const weeks = [];
-		for (let start = addDays(first, -((weekday - weekStart + 7) % 7)); start <= last; start = addDays(start, 7)) {
-			weeks.push(Array.from({ length: 7 }, (_, i) => addDays(start, i)));
-		}
+		const days = (start, count) => Array.from({ length: count }, (_, i) => addDays(start, i));
+		const rest = 7 - ((new Date(first + 'T12:00:00Z').getUTCDay() - weekStart + 7) % 7);
+		const length = rest < FIRST_PAGE_DAYS && addDays(first, rest) <= last ? rest + 7 : rest;
+		const weeks = [days(first, length)];
+		for (let start = addDays(first, length); start <= last; start = addDays(start, 7)) weeks.push(days(start, 7));
 		return weeks;
 	}
 	views.weeksOf = weeksOf;
 
 	/* The planned days, from today to the end of the horizon: one week at a
-	   time, or as a list of the days with entries. More than a week starts
+	   time (the first from today on), or as a list of the days with entries. More than a week starts
 	   as the list; a switch to the other is kept while the page is open. */
 	let planMode = null;
 	function planView(view, instance) {
@@ -408,7 +433,7 @@
 			summary.hidden = mode === 'week';
 			if (mode === 'week') {
 				const keys = weeks[page];
-				label.textContent = period(keys[0], keys[6]);
+				label.textContent = period(keys[0], keys[keys.length - 1]);
 				count.textContent = t('week_of', { n: page + 1, count: weeks.length });
 				prev.disabled = page === 0;
 				next.disabled = page === weeks.length - 1;
