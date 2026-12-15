@@ -616,3 +616,57 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.match(await box.locator('.rc-day .rc-day-head').first().getAttribute('title'), /Monday 28 December/, 'the next page starts on the first day of the week');
 	});
 }
+
+// Status: deferred tasks are listed below the counts with their reason. The
+// UI under test has no worker, so its status and plan are given here.
+const statusData = {
+	config: { state: 'active', active_hash: null, missing_secrets: [], loaded_at: '2026-12-15T07:00:00Z' },
+	plan: {
+		planned_at: '2026-12-15T07:00:00Z', horizon_end: '2026-12-22T07:00:00Z',
+		scheduled_task_count: 1, conflict_count: 0, deferred_task_count: 2, overdue_task_count: 0,
+		conflicts: [], calendars: [],
+	},
+};
+const planData = {
+	planned_at: '2026-12-15T07:00:00Z', horizon_end: '2026-12-22T07:00:00Z', timezone: 'UTC',
+	blocks: [{ task: 'a', title: 'Write report', context: 'work', start: '2026-12-15T09:00:00Z', end: '2026-12-15T10:00:00Z' }],
+	busy: [],
+	tasks: [
+		{ task: 'a', title: 'Write report', outcome: 'scheduled', overdue: false, planned_minutes: 60 },
+		{ task: 'b', title: 'Sort the photos of the whole year with a rather long title that has to wrap', outcome: 'deferred', overdue: false, planned_minutes: 0 },
+		{ task: 'c', title: 'Move flat', outcome: 'deferred', overdue: false, planned_minutes: 90 },
+	],
+	conflicts: [], errors: [],
+};
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: deferred tasks on the status page`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.route('**/api/status', (route) => route.fulfill({ json: statusData }));
+		await page.route('**/api/plan', (route) => route.fulfill({ json: planData }));
+
+		for (const width of [1280, 375]) {
+			await page.setViewportSize({ width, height: 900 });
+			await page.goto(url);
+			const list = page.locator('ul.rc-deferred');
+			await list.waitFor();
+			const at = `${width}px`;
+
+			assert.equal(await page.locator('h3', { hasText: 'Deferred tasks' }).count(), 1, `${at}: a heading`);
+			const items = await list.locator('li').allTextContents();
+			assert.deepEqual(items, [
+				'Sort the photos of the whole year with a rather long title that has to wrap – not planned: no free time in the horizon, or it starts after it',
+				'Move flat – partly planned (90 min): the rest does not fit into the horizon',
+			], `${at}: deferred tasks with their reason`);
+			const m = await page.evaluate(() => ({
+				list: document.querySelector('ul.rc-deferred').getBoundingClientRect().toJSON(),
+				content: document.querySelector('.rc-content').getBoundingClientRect().toJSON(),
+				scrollWidth: document.documentElement.scrollWidth,
+				innerWidth: window.innerWidth,
+			}));
+			assert.ok(m.list.left >= m.content.left - 1 && m.list.right <= m.content.right + 1, `${at}: inside the content`);
+			assert.ok(m.scrollWidth <= m.innerWidth, `${at}: no horizontal scrolling`);
+		}
+	});
+}

@@ -148,6 +148,9 @@
 	"scheduled": "Planned tasks",
 	"conflicts": "Conflicts",
 	"deferred": "Deferred",
+	"deferred_tasks": "Deferred tasks",
+	"deferred_unplanned": "not planned: no free time in the horizon, or it starts after it",
+	"deferred_partly": "partly planned ({minutes} min): the rest does not fit into the horizon",
 	"overdue": "Overdue",
 	"next_blocks": "Next blocks",
 	"planned_days": "Planned days",
@@ -213,7 +216,7 @@
 	"help_status": [
 		"What the worker reports: the configuration in use, the last read of every task list and calendar, and the plan.",
 		"**Conflicts** are tasks the plan cannot serve: **late** ends after its due date, **no time** could not be planned (fully) before it. Longer working hours, a higher daily maximum, a smaller buffer or fewer other tasks help.",
-		"**Deferred** tasks do not fit into the horizon but have no due date within it.",
+		"**Deferred** tasks do not fit into the horizon but have no due date within it. Below the counts they are listed, partly planned or not at all.",
 		"Planned blocks stay where they are as long as they still fit; they are not pulled forward when earlier time becomes free.",
 		"A rejected instance.json is shown here with the reason; the worker keeps planning with the last valid one."
 	],
