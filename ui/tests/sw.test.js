@@ -54,6 +54,33 @@ test('answers of the API and changes are never kept', () => {
 	assert.strictEqual(shell.cacheKey(get(scope, 'POST'), scope), null);
 });
 
+test('the manifest offers PNG icons of 192 and 512 pixels, also maskable, all in the shell', () => {
+	// Arrange
+	const manifest = JSON.parse(fs.readFileSync(path.join(site, 'pwa', 'manifest.webmanifest'), 'utf8'));
+	const urls = shell.shellUrls(scope);
+	const png = manifest.icons.filter((icon) => icon.type === 'image/png');
+
+	// Act
+	const sizes = png.map((icon) => {
+		const bytes = fs.readFileSync(path.join(site, new URL(icon.src, scope).pathname));
+		assert.ok(urls.includes(new URL(icon.src, scope).href), icon.src);
+		assert.strictEqual(bytes.toString('latin1', 1, 4), 'PNG', icon.src);
+		// The IHDR chunk: width and height, big-endian, at bytes 16 and 20.
+		assert.strictEqual(bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20), icon.sizes, icon.src);
+		return (icon.purpose || 'any') + ' ' + icon.sizes;
+	});
+
+	// Assert
+	assert.deepStrictEqual(sizes.sort(), ['any 192x192', 'any 512x512', 'maskable 192x192', 'maskable 512x512']);
+});
+
+test('the apple-touch-icon is a PNG of 180 pixels', () => {
+	const html = fs.readFileSync(path.join(site, 'pwa', 'index.html'), 'utf8');
+	const href = /<link rel="apple-touch-icon" href="([^"]+)">/.exec(html)[1];
+	const bytes = fs.readFileSync(path.join(site, new URL(href, scope).pathname));
+	assert.strictEqual(bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20), '180x180');
+});
+
 test('every script and style the task page loads is in the shell', () => {
 	const html = fs.readFileSync(path.join(site, 'pwa', 'index.html'), 'utf8');
 	const refs = [...html.matchAll(/(?:src|href)="([^"#]+)"/g)].map((m) => new URL(m[1], scope).href);

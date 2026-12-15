@@ -310,13 +310,13 @@ const TASKS = [
 	{ uid: 'plants@1', source: 'todos', title: 'Water the plants', etag: '"p1"', categories: [], controls: {}, effective: EFFECTIVE, warnings: ['X-RECUPERO-RHYTHM: unknown rhythm "tea"'] },
 ];
 
-async function taskPage(browserType, answerPut) {
+async function taskPage(browserType, answerPut, tasks = TASKS) {
 	const browser = await browserType.launch();
 	const context = await browser.newContext({ serviceWorkers: 'block' });
 	const page = await context.newPage();
 	const puts = [];
 	await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
-	await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
+	await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks } }));
 	await page.route('**/api/tasks/*/controls', (route) => {
 		const request = route.request();
 		puts.push({ method: request.method(), url: request.url(), ifMatch: request.headers()['if-match'], body: request.postDataJSON() });
@@ -396,6 +396,75 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
+// Subtasks (RELATED-TO) stand below their to-do; the filter shows a
+// matching subtask with its parent.
+const FAMILY = [
+	{ uid: 'buy@1', parent: 'shed@1', source: 'todos', title: 'Buy paint', etag: '"b1"', due: '2026-12-18', categories: [], controls: {}, effective: EFFECTIVE, warnings: [] },
+	{ uid: 'shed@1', source: 'todos', title: 'Paint the shed', etag: '"s1"', due: '2026-12-30', categories: ['Home'], controls: {}, effective: EFFECTIVE, warnings: [] },
+	{ uid: 'sand@1', parent: 'shed@1', source: 'todos', title: 'Sand the walls', etag: '"w1"', categories: [], controls: {}, effective: EFFECTIVE, warnings: [] },
+	{ uid: 'paper@1', parent: 'sand@1', source: 'todos', title: 'Get sandpaper', etag: '"g1"', categories: [], controls: {}, effective: EFFECTIVE, warnings: [] },
+	TASKS[1],
+];
+
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: subtasks under their to-do`, async (t) => {
+		const { browser, page } = await taskPage(browserType, (route) => route.abort(), FAMILY);
+		t.after(() => browser.close());
+		// Each to-do's uid, with its subtasks' in brackets; "~" marks one
+		// shown only for a subtask.
+		const tree = () => page.locator('.rc-task-list').evaluate((list) => {
+			const walk = (box) => [...box.children].map((child) => {
+				const item = child.matches('details.rc-task') ? child : child.querySelector(':scope > details.rc-task');
+				const kids = child.querySelector(':scope > .rc-task-children');
+				return (item.classList.contains('rc-task-context') ? '~' : '') + item.dataset.uid + (kids ? '[' + walk(kids) + ']' : '');
+			}).join(' ');
+			return walk(list);
+		});
+
+		assert.equal(await tree(), 'shed@1[buy@1 sand@1[paper@1]] plants@1');
+		assert.equal(await page.getByRole('group', { name: 'Subtasks of Paint the shed' }).locator('details.rc-task').count(), 3);
+		const indent = await page.locator('details.rc-task[data-uid="paper@1"]').evaluate((el) => el.getBoundingClientRect().left
+			- document.querySelector('details.rc-task[data-uid="shed@1"]').getBoundingClientRect().left);
+		assert.ok(indent > 20, `a subtask's subtask is indented (${indent}px)`);
+
+		await page.getByLabel('Filter').fill('sandpaper');
+		assert.equal(await tree(), '~shed@1[~sand@1[paper@1]]');
+		assert.match(await page.locator('.rc-task-count').textContent(), /^1 of 5/);
+		await page.getByLabel('Filter').fill('home');
+		assert.equal(await tree(), 'shed@1');
+
+		await page.getByLabel('Filter').fill('');
+		await page.setViewportSize({ width: 375, height: 900 });
+		await page.locator('details.rc-task[data-uid="paper@1"] summary').click();
+		const m = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
+		assert.ok(m.scrollWidth <= m.innerWidth, '375px: no horizontal scrolling with an open subtask');
+	});
+}
+
+// Installing: the manifest's icons and the apple-touch-icon are served as
+// PNGs of the sizes they claim.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: icons for installing`, async (t) => {
+		const { browser, page } = await taskPage(browserType, (route) => route.abort());
+		t.after(() => browser.close());
+
+		const icons = await page.evaluate(async () => {
+			const link = document.querySelector('link[rel=manifest]');
+			const manifest = await (await fetch(link.href)).json();
+			const srcs = manifest.icons.map((icon) => [new URL(icon.src, link.href).href, icon.sizes, icon.type]);
+			srcs.push([document.querySelector('link[rel=apple-touch-icon]').href, '180x180', 'image/png']);
+			return Promise.all(srcs.filter(([, , type]) => type === 'image/png').map(async ([src, sizes]) => {
+				const response = await fetch(src);
+				const bitmap = await createImageBitmap(await response.blob());
+				return [response.status, response.headers.get('content-type'), bitmap.width + 'x' + bitmap.height === sizes];
+			}));
+		});
+
+		assert.equal(icons.length, 5);
+		icons.forEach((icon) => assert.deepEqual(icon, [200, 'image/png', true]));
+	});
+}
+
 // A to-do changed elsewhere: the save is refused, and the page offers to
 // read the list again instead of overwriting.
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
@@ -435,9 +504,9 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 			const keys = await caches.keys();
 			if (!keys.some((k) => k.startsWith('recupero-shell-'))) throw new Error('no shell cache');
 		});
-		const kept = await page.evaluate(async () => Promise.all(['/pwa/', '/pwa/tasks.js', '/markdown-pages.js', '/assets/app.css']
+		const kept = await page.evaluate(async () => Promise.all(['/pwa/', '/pwa/tasks.js', '/markdown-pages.js', '/assets/app.css', '/assets/icons/icon-192.png']
 			.map(async (path) => Boolean(await caches.match(new URL(path, location.href).href)))));
-		assert.deepEqual(kept, [true, true, true, true], 'page, scripts and styles kept');
+		assert.deepEqual(kept, [true, true, true, true, true], 'page, scripts, styles and icons kept');
 		// Firefox's offline emulation fails a navigation before the service
 		// worker sees it, so reading the page offline is checked in Chromium.
 		if (name === 'firefox') return;

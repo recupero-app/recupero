@@ -172,6 +172,40 @@
 		return [task.title, task.source].concat(task.categories || []).some((s) => String(s || '').toLowerCase().includes(f));
 	}
 
+	/* The to-dos as a tree: each subtask under its parent (RELATED-TO), in
+	   the order given. A subtask whose parent is not in the list, or whose
+	   parents lead back to itself, stands on its own. With a filter, a to-do
+	   is in the tree when it matches or one of its subtasks does, so a
+	   matching subtask is shown with its parent. Nodes are
+	   { task, match, children }. */
+	function tree(tasks, filter) {
+		const byUid = new Map(tasks.map((task) => [task.uid, task]));
+		const loops = (task) => {
+			const seen = new Set();
+			for (let uid = task.parent; uid && byUid.has(uid) && !seen.has(uid); uid = byUid.get(uid).parent) {
+				if (uid === task.uid) return true;
+				seen.add(uid);
+			}
+			return false;
+		};
+		const children = new Map();
+		const roots = [];
+		tasks.forEach((task) => {
+			if (task.parent && byUid.has(task.parent) && !loops(task)) {
+				if (!children.has(task.parent)) children.set(task.parent, []);
+				children.get(task.parent).push(task);
+			} else {
+				roots.push(task);
+			}
+		});
+		const node = (task) => {
+			const kids = (children.get(task.uid) || []).map(node).filter(Boolean);
+			const match = matches(task, filter);
+			return match || kids.length ? { task: task, match: match, children: kids } : null;
+		};
+		return roots.map(node).filter(Boolean);
+	}
+
 	/* The ids offered for contexts and rhythms, from the saved configuration. */
 	function choices(instance) {
 		const planning = (instance && instance.planning) || {};
@@ -321,6 +355,7 @@
 			if (at >= 0) state.tasks[at] = data;
 			state.drafts.delete(task.uid);
 			const fresh = renderTask(data, at, true);
+			fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
 			item.replaceWith(fresh);
 			RC.message(fresh.querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
 			return;
@@ -365,7 +400,9 @@
 				saveButton,
 				RC.button(t('tasks_reset'), () => {
 					state.drafts.delete(task.uid);
-					item.replaceWith(renderTask(task, n, true));
+					const fresh = renderTask(task, n, true);
+					fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
+					item.replaceWith(fresh);
 				}),
 			]),
 			out,
@@ -381,12 +418,25 @@
 		return item;
 	}
 
+	/* A to-do, and below it its subtasks. A to-do shown only for a matching
+	   subtask is marked, so the filter's hits stand out. */
+	function renderNode(node) {
+		const item = renderTask(node.task, state.tasks.indexOf(node.task), false);
+		if (!node.match) item.classList.add('rc-task-context');
+		if (!node.children.length) return item;
+		return el('div', { class: 'rc-task-group' }, [
+			item,
+			el('div', { class: 'rc-task-children', role: 'group', 'aria-label': t('tasks_subtasks_of', { title: node.task.title || node.task.uid }) },
+				node.children.map(renderNode)),
+		]);
+	}
+
 	function renderList() {
 		const list = state.root.querySelector('.rc-task-list');
 		const shown = state.tasks.filter((task) => matches(task, state.filter));
 		const count = state.root.querySelector('.rc-task-count');
 		count.textContent = t('tasks_count', { shown: shown.length, all: state.tasks.length });
-		list.replaceChildren(...shown.map((task) => renderTask(task, state.tasks.indexOf(task), false)));
+		list.replaceChildren(...tree(state.tasks, state.filter).map(renderNode));
 		if (!shown.length) list.appendChild(el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
 	}
 
@@ -439,7 +489,7 @@
 	RC.tasks = {
 		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
 		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
-		compareTasks: compareTasks, matches: matches, choices: choices, refusal: refusal,
+		compareTasks: compareTasks, matches: matches, tree: tree, choices: choices, refusal: refusal,
 		view: view,
 	};
 

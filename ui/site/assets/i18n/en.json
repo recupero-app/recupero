@@ -310,6 +310,7 @@
 	"tasks_estimate": "Estimate",
 	"tasks_categories": "Categories",
 	"tasks_parent": "Subtask of",
+	"tasks_subtasks_of": "Subtasks of {title}",
 	"tasks_source": "Task list",
 	"tasks_set_count": "{count} set",
 	"tasks_controls": "Recupero's controls",
