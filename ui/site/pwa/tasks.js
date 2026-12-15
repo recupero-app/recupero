@@ -225,6 +225,21 @@
 		}
 	}
 
+	/* ---------- blocks ---------- */
+
+	/* Where a block stands at `now` (ms): "past", "running" or "upcoming". */
+	function blockState(block, now) {
+		if (Date.parse(block.end) <= now) return 'past';
+		return Date.parse(block.start) < now ? 'running' : 'upcoming';
+	}
+
+	const BLOCK_STATES = { past: 'tasks_block_past', running: 'tasks_block_running', upcoming: 'tasks_block_upcoming' };
+
+	/* The blocks of a to-do that have begun at `now`: what a reset deletes. */
+	function begunBlocks(task, now) {
+		return (task.blocks || []).filter((block) => Date.parse(block.start) < now);
+	}
+
 	/* ---------- the view ---------- */
 
 	const state = { tasks: [], filter: '', root: null, choices: { contexts: [], rhythms: [] }, drafts: new Map() };
@@ -395,6 +410,7 @@
 			set.length ? el('p', { class: 'rc-muted rc-task-summary', text: set.join(' · ') }) : null,
 			(task.warnings || []).length ? el('ul', { class: 'rc-msg rc-warn rc-task-warnings' }, task.warnings.map((w) => el('li', { text: w }))) : null,
 			task.etag ? null : el('p', { class: 'rc-msg rc-warn', text: t('tasks_no_etag') }),
+			blocksSection(task, n, () => item, out),
 			form(task, n),
 			el('div', { class: 'rc-actions' }, [
 				saveButton,
@@ -416,6 +432,76 @@
 		item.addEventListener('input', edited);
 		item.addEventListener('change', edited);
 		return item;
+	}
+
+	/* Puts `task` anew in the place of `item`, open, with `text` below it. */
+	function refresh(task, item, text, kind) {
+		const at = state.tasks.findIndex((x) => x.uid === task.uid);
+		if (at >= 0) state.tasks[at] = task;
+		const fresh = renderTask(task, at, true);
+		fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
+		item.replaceWith(fresh);
+		RC.message(fresh.querySelector('.rc-task-out'), text, kind);
+	}
+
+	function refused(out, status, data) {
+		const key = status === 409 ? 'tasks_block_conflict' : status === 404 ? 'tasks_block_gone' : status === 429 ? 'tasks_block_too_many' : status === 0 ? 'tasks_offline' : 'tasks_block_failed';
+		out.replaceChildren(el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
+			t(key, { message: (data && data.error) || String(status) }),
+			status === 409 || status === 404 ? RC.button(t('tasks_reload'), () => load()) : null,
+		]));
+	}
+
+	/* Reschedules one block: the worker deletes it from the calendar, so
+	   its time is planned anew. Asks first. */
+	async function reschedule(task, block, item, out) {
+		if (!window.confirm(t('tasks_reschedule_confirm', { time: RC.time(block.start) }))) return;
+		RC.message(out, t('tasks_deleting'));
+		const { status, data } = await RC.api('DELETE', '/api/blocks/' + encodeURIComponent(block.uid));
+		if (status !== 204) return refused(out, status, data);
+		const rest = Object.assign({}, task, { blocks: (task.blocks || []).filter((b) => b.uid !== block.uid) });
+		refresh(rest, item, t('tasks_rescheduled'), 'ok');
+	}
+
+	/* Resets a to-do: the worker deletes its blocks that have begun, so
+	   none of it counts as done and it is planned anew in full. Asks first. */
+	async function resetProgress(task, item, out) {
+		const begun = begunBlocks(task, Date.now());
+		if (!window.confirm(t('tasks_reset_progress_confirm', { count: begun.length }))) return;
+		RC.message(out, t('tasks_deleting'));
+		const { status, data } = await RC.api('POST', '/api/tasks/' + encodeURIComponent(task.uid) + '/reset');
+		if (status !== 200 || !data) return refused(out, status, data);
+		const gone = new Set(begun.map((b) => b.uid));
+		const rest = Object.assign({}, task, { blocks: (task.blocks || []).filter((b) => !gone.has(b.uid)) });
+		refresh(rest, item, t('tasks_progress_reset', { count: data.deleted }), 'ok');
+	}
+
+	/* The to-do's blocks, each with Reschedule, and Reset progress for
+	   those that have begun. `itemOf` gives the to-do's element. */
+	function blocksSection(task, n, itemOf, out) {
+		const blocks = task.blocks || [];
+		if (!blocks.length) return null;
+		const now = Date.now();
+		const id = 'rc-t' + n + '-blocks';
+		const rows = blocks.map((block) => {
+			const where = blockState(block, now);
+			return el('li', { class: 'rc-task-block', 'data-block': block.uid }, [
+				el('span', { class: 'rc-task-block-time', text: RC.time(block.start) + ' – ' + new Date(block.end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+				el('span', { class: 'rc-task-badge', text: t(BLOCK_STATES[where]) }),
+				block.travel ? el('span', { class: 'rc-task-badge', text: t('tasks_block_travel') }) : null,
+				block.fixed ? el('span', { class: 'rc-task-badge', text: t('tasks_block_fixed') }) : null,
+				RC.button(t('tasks_reschedule'), () => reschedule(task, block, itemOf(), out)),
+			]);
+		});
+		const begun = begunBlocks(task, now);
+		return el('section', { class: 'rc-task-blocks', 'aria-labelledby': id }, [
+			el('span', { class: 'rc-task-label', id: id, text: t('tasks_blocks') }),
+			el('ul', {}, rows),
+			begun.length ? el('div', { class: 'rc-actions' }, [
+				RC.button(t('tasks_reset_progress'), () => resetProgress(task, itemOf(), out)),
+				el('small', { class: 'rc-muted', text: t('tasks_reset_progress_hint') }),
+			]) : null,
+		]);
 	}
 
 	/* A to-do, and below it its subtasks. A to-do shown only for a matching
@@ -490,6 +576,7 @@
 		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
 		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
 		compareTasks: compareTasks, matches: matches, tree: tree, choices: choices, refusal: refusal,
+		blockState: blockState, begunBlocks: begunBlocks,
 		view: view,
 	};
 

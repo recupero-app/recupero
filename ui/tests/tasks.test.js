@@ -196,3 +196,22 @@ test('every text the task area uses exists', () => {
 	keys.forEach((key) => assert.ok(key in texts, key));
 	['yes', 'saving', 'applied_same', 'worker_unreachable', 'help_tasks'].forEach((key) => assert.ok(key in texts, key));
 });
+
+test('blocks are done, running or planned, and a reset takes those that have begun', () => {
+	// Arrange
+	const now = Date.parse('2026-12-15T12:00:00Z');
+	const blocks = [
+		{ uid: 'a', start: '2026-12-14T09:00:00Z', end: '2026-12-14T10:00:00Z' },
+		{ uid: 'b', start: '2026-12-15T11:30:00Z', end: '2026-12-15T12:30:00Z' },
+		{ uid: 'c', start: '2026-12-16T09:00:00Z', end: '2026-12-16T10:00:00Z' },
+	];
+
+	// Act
+	const states = blocks.map((block) => T.blockState(block, now));
+	const begun = T.begunBlocks({ blocks: blocks }, now).map((block) => block.uid);
+
+	// Assert
+	assert.deepStrictEqual(states, ['past', 'running', 'upcoming']);
+	assert.deepStrictEqual(begun, ['a', 'b']);
+	assert.deepStrictEqual(T.begunBlocks({}, now), []);
+});
