@@ -549,3 +549,70 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(await page.locator('[data-rc-error]').count(), 0, 'no errors left');
 	});
 }
+
+// Preview: the week starts today, not on the first day of the week, and
+// scrolls sideways in its box, the time column sticking to its left edge;
+// the button of markdown-pages.js enlarges it. The worker is stood in for by
+// a made-up plan; the clock is set to Saturday, 19 December 2026, and the
+// week starts on Monday (en-GB), so the first page holds today to the
+// Sunday after next.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: preview week from today, scrolling and enlarged`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage({ locale: 'en-GB', timezoneId: 'UTC', viewport: { width: 1280, height: 900 } });
+		await page.clock.setFixedTime(new Date('2026-12-19T09:00:00Z'));
+		const block = (day, from, to, title) => ({ task: title, title, context: 'work', start: `${day}T${from}:00Z`, end: `${day}T${to}:00Z` });
+		await page.route('**/api/preview', (route) => route.fulfill({ json: {
+			planned_at: '2026-12-19T09:00:00Z', horizon_end: '2027-01-02T00:00:00Z', timezone: 'UTC',
+			blocks: [block('2026-12-19', '10:00', '11:30', 'Write the quarterly report'), block('2026-12-22', '09:00', '10:00', 'Review')],
+			busy: [], tasks: [], conflicts: [], errors: [],
+		} }));
+
+		await page.goto(`${url}?page=preview`);
+		await page.getByRole('button', { name: 'Plan with this configuration' }).click();
+		await page.getByRole('button', { name: 'Week', exact: true }).click();
+		const box = page.locator('.rc-week-scroll');
+		await box.waitFor();
+
+		const heads = await box.locator('.rc-day .rc-day-head').evaluateAll((els) => els.map((el) => el.title));
+		assert.equal(heads.length, 9, 'today, Sunday and the next week');
+		assert.match(heads[0], /Saturday 19 December/, 'starts today');
+		assert.match(heads[8], /Sunday 27 December/, 'ends with the next week');
+		assert.ok(await box.locator('.rc-day').first().evaluate((el) => el.classList.contains('rc-today')), 'today first');
+
+		const m = await box.evaluate((el) => ({
+			scrollWidth: el.scrollWidth,
+			clientWidth: el.clientWidth,
+			day: el.querySelector('.rc-day').getBoundingClientRect().width,
+			page: document.documentElement.scrollWidth - window.innerWidth,
+		}));
+		assert.ok(m.day >= 159, `a day is ${m.day}px wide, not squeezed`);
+		assert.ok(m.scrollWidth > m.clientWidth, 'the week scrolls sideways');
+		assert.ok(m.page <= 0, 'the page itself does not');
+
+		const stuck = await box.evaluate((el) => {
+			el.scrollLeft = 400;
+			return el.querySelector('.rc-hours').getBoundingClientRect().left - el.getBoundingClientRect().left;
+		});
+		assert.ok(stuck >= 0 && stuck <= 2, `time column sticks to the left edge (${stuck}px)`);
+
+		const enlarge = page.getByRole('button', { name: 'Enlarge calendar' });
+		await enlarge.focus();
+		await page.keyboard.press('Enter');
+		const dialog = page.locator('dialog.mdp-enlarge-dialog');
+		assert.ok(await dialog.evaluate((el) => el.open), 'dialog open');
+		assert.equal(await dialog.locator('.rc-week .rc-day').count(), 9, 'a copy of the week in it');
+		const wide = await dialog.locator('.mdp-enlarge-box').evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(wide >= 1280 - 40, `the copy fills the window (${wide}px)`);
+		await page.keyboard.press('Escape');
+		assert.ok(!(await dialog.evaluate((el) => el.open)), 'Escape closes it');
+		assert.ok(await enlarge.evaluate((el) => el === document.activeElement), 'focus back on the button');
+
+		await page.setViewportSize({ width: 375, height: 800 });
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '375px: only the week scrolls sideways');
+
+		await page.getByRole('button', { name: 'Next week' }).click();
+		assert.match(await box.locator('.rc-day .rc-day-head').first().getAttribute('title'), /Monday 28 December/, 'the next page starts on the first day of the week');
+	});
+}

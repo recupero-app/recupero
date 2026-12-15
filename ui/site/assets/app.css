@@ -377,7 +377,15 @@ time { font-family: var(--mono); font-size: 0.9em; }
 .rc-hours { flex: 0 0 2.75rem; position: sticky; left: 0; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
 .rc-hours-body { position: relative; }
 .rc-hours-body span { position: absolute; right: 0.4rem; margin-top: 2px; font-family: var(--mono); font-size: 0.7rem; color: var(--muted); }
-.rc-day { flex: 1 0 7rem; position: relative; border-left: 1px solid var(--border); }
+/* Days keep room for their titles; a week wider than the content scrolls sideways. */
+.rc-day { flex: 1 0 10rem; position: relative; border-left: 1px solid var(--border); }
+/* The enlarge button of markdown-pages.js sits top right, above the day heads. */
+.rc-week-box { margin-bottom: 0; }
+.rc-week-box > .mdp-table-expand { z-index: 3; }
+/* Enlarged, the copy fills the window and scrolls itself, so its time column and day heads still stick. */
+.mdp-enlarge-box:has(> .mdp-enlarge-content > .rc-week-scroll) { width: calc(100vw - 2rem); }
+.mdp-enlarge-content:has(> .rc-week-scroll) { overflow: hidden; }
+.mdp-enlarge-content > .rc-week-scroll { max-height: calc(100vh - 6rem); margin: 0; }
 .rc-day-head { position: sticky; top: 0; z-index: 1; height: 3.1rem; text-align: center; padding: 0.3rem 0.25rem; font-size: 0.78rem; color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
 .rc-day-head b { display: block; margin: 0.05rem auto 0; font-size: 1.05rem; line-height: 1.6rem; width: 1.7rem; color: var(--text); }
 .rc-today .rc-day-head b { background: var(--primary); color: var(--on-primary); border-radius: 50%; }

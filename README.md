@@ -276,7 +276,10 @@ two.
   worker uses them on the UI's behalf.
 - **Preview:** the worker plans with the edited configuration, saved or
   not, and writes nothing; its accounts must be saved as they are. The UI
-  draws the result as a calendar with the blocks' titles. Optionally (off
+  draws the result as a calendar with the blocks' titles, a week at a
+  time or as a list. The first week starts today, the others on the first
+  day of the week of the browser's language; a week wider than the page
+  scrolls sideways and can be enlarged over the whole window. Optionally (off
   by default) the worker also writes the
   blocks to a temporary calendar on the server (`MKCALENDAR`), deleted
   after 30 minutes or when discarded; servers that cannot create calendars

@@ -177,6 +177,7 @@
 	"preview_list": "List",
 	"preview_days": "{count} days",
 	"preview_nothing": "Nothing planned and nothing busy in this period.",
+	"preview_enlarge": "Enlarge calendar",
 	"week_previous": "Previous week",
 	"week_next": "Next week",
 	"week_of": "week {n} of {count}",
