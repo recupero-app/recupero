@@ -295,3 +295,160 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(new URL(await link.evaluate((a) => a.href)).pathname, '/pwa/');
 	});
 }
+
+// The task area with an account and two to-dos. The answers of /api/config
+// and /api/tasks are made up here, as the UI under test has no worker; a
+// save is caught before it would reach one. Service workers are off, so
+// that every request is seen.
+const CONFIG = {
+	schema_version: 3, exists: true, hash: 'h1', text: '{}', error: null,
+	instance: { schema_version: 3, timezone: 'UTC', accounts: [{ id: 'home' }], planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } },
+};
+const EFFECTIVE = { excluded: false, context: 'work', split: true, min_part_minutes: 30, travel_before_minutes: 0, travel_after_minutes: 0 };
+const TASKS = [
+	{ uid: 'write@1', source: 'todos', title: 'Write the quarterly report with a rather long title that has to wrap on a phone', etag: '"v1"', due: '2026-12-20', priority: 1, estimate_minutes: 120, categories: ['Work'], controls: { context: 'work', min_part_minutes: 30 }, effective: EFFECTIVE, warnings: [] },
+	{ uid: 'plants@1', source: 'todos', title: 'Water the plants', etag: '"p1"', categories: [], controls: {}, effective: EFFECTIVE, warnings: ['X-RECUPERO-RHYTHM: unknown rhythm "tea"'] },
+];
+
+async function taskPage(browserType, answerPut) {
+	const browser = await browserType.launch();
+	const context = await browser.newContext({ serviceWorkers: 'block' });
+	const page = await context.newPage();
+	const puts = [];
+	await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
+	await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
+	await page.route('**/api/tasks/*/controls', (route) => {
+		const request = route.request();
+		puts.push({ method: request.method(), url: request.url(), ifMatch: request.headers()['if-match'], body: request.postDataJSON() });
+		return answerPut(route, request);
+	});
+	await page.goto(new URL('pwa/', url).href);
+	await page.locator('details.rc-task').nth(1).waitFor();
+	return { browser, page, puts };
+}
+
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: task list and controls`, async (t) => {
+		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: false } });
+		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ json: saved }));
+		t.after(() => browser.close());
+
+		// The list: soonest due first, a help button, the switch to Settings.
+		const titles = await page.locator('details.rc-task .rc-task-title').allTextContents();
+		assert.deepEqual(titles, [TASKS[0].title, TASKS[1].title]);
+		assert.ok(await page.locator('h1 + button.rc-help-toggle').isVisible(), 'help next to the heading');
+		assert.equal(new URL(await page.locator('#sidebar a.rc-switch').evaluate((a) => a.href)).pathname, '/');
+		assert.match(await page.locator('details.rc-task').nth(0).locator('summary').textContent(), /2 set/);
+
+		// Open, every field has a name, nothing is wider than the window.
+		const first = page.locator('details.rc-task').nth(0);
+		await first.locator('summary').click();
+		for (const width of [1280, 800, 375]) {
+			await page.setViewportSize({ width, height: 900 });
+			const m = await page.evaluate(() => ({
+				scrollWidth: document.documentElement.scrollWidth,
+				innerWidth: window.innerWidth,
+				unnamed: [...document.querySelectorAll('details.rc-task[open] input, details.rc-task[open] select')]
+					.filter((el) => !(el.labels && el.labels.length) && !el.getAttribute('aria-label')).length,
+				outside: [...document.querySelectorAll('details.rc-task[open] input, details.rc-task[open] select')]
+					.filter((el) => el.getBoundingClientRect().right > document.querySelector('details.rc-task[open]').getBoundingClientRect().right + 1).length,
+			}));
+			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
+			assert.equal(m.unnamed, 0, `${width}px: every field has a name`);
+			assert.equal(m.outside, 0, `${width}px: fields inside the to-do`);
+		}
+		assert.equal(await first.getByLabel('Shortest part').inputValue(), '30 min');
+		assert.match(await first.locator('.rc-task-fields').textContent(), /Not set \(now: work\)/);
+
+		// Editing writes nothing; a wrong value is refused here.
+		await first.getByLabel('Splitting').selectOption('false');
+		await first.getByLabel('Shortest part').fill('soon');
+		await page.waitForTimeout(300);
+		assert.equal(puts.length, 0, 'nothing written while editing');
+		assert.match(await first.locator('.rc-task-out').textContent(), /Not saved yet/);
+		await first.getByRole('button', { name: 'Save' }).click();
+		assert.equal(await first.getByLabel('Shortest part').getAttribute('aria-invalid'), 'true');
+		assert.equal(puts.length, 0, 'an invalid value is not sent');
+
+		// Save: only what changed, with the ETag the list gave.
+		await first.getByLabel('Shortest part').fill('PT45M');
+		await first.getByRole('button', { name: 'Save' }).click();
+		const again = page.locator('details.rc-task').nth(0);
+		await again.locator('.rc-task-out .rc-ok').waitFor();
+		assert.equal(puts.length, 1);
+		assert.equal(puts[0].method, 'PUT');
+		assert.equal(new URL(puts[0].url).pathname, '/api/tasks/write%401/controls');
+		assert.equal(puts[0].ifMatch, '"v1"');
+		assert.deepEqual(puts[0].body, { split: false, min_part_minutes: 45 });
+		assert.equal(await again.getByLabel('Shortest part').inputValue(), '45 min');
+		assert.match(await again.locator('summary').textContent(), /3 set/);
+
+		// The filter keeps what is not saved yet.
+		const second = page.locator('details.rc-task[data-uid="plants@1"]');
+		await second.locator('summary').click();
+		await second.getByLabel('Travel time each way').fill('20 min');
+		await page.getByLabel('Filter').fill('plants');
+		assert.equal(await page.locator('details.rc-task').count(), 1);
+		await page.getByLabel('Filter').fill('');
+		assert.equal(await page.locator('details.rc-task[data-uid="plants@1"]').getByLabel('Travel time each way').inputValue(), '20 min');
+		assert.match(await page.locator('details.rc-task[data-uid="plants@1"] .rc-task-warnings').textContent(), /unknown rhythm/);
+		assert.equal(puts.length, 1, 'still only the one save');
+	});
+}
+
+// A to-do changed elsewhere: the save is refused, and the page offers to
+// read the list again instead of overwriting.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: a stale to-do is not overwritten`, async (t) => {
+		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ status: 409, json: { error: 'the to-do was changed meanwhile; read it again' } }));
+		t.after(() => browser.close());
+		const first = page.locator('details.rc-task').nth(0);
+		await first.locator('summary').click();
+
+		await first.getByLabel('Planning').selectOption('true');
+		await first.getByRole('button', { name: 'Save' }).click();
+		const alert = first.getByRole('alert');
+		await alert.waitFor();
+
+		assert.match(await alert.textContent(), /changed elsewhere meanwhile/);
+		assert.ok(await alert.getByRole('button', { name: 'Reload' }).isVisible());
+		assert.equal(puts.length, 1);
+		assert.deepEqual(puts[0].body, { exclude: true });
+	});
+}
+
+// Offline: the service worker keeps the shell, so the task area opens and
+// says that it is offline; it reads nothing from a kept copy.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: the task area opens offline`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		await context.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
+		await context.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
+		await page.goto(new URL('pwa/', url).href);
+		await page.locator('details.rc-task').nth(1).waitFor();
+		await page.evaluate(async () => {
+			await navigator.serviceWorker.ready;
+			// Installed: the shell is kept.
+			const keys = await caches.keys();
+			if (!keys.some((k) => k.startsWith('recupero-shell-'))) throw new Error('no shell cache');
+		});
+		const kept = await page.evaluate(async () => Promise.all(['/pwa/', '/pwa/tasks.js', '/markdown-pages.js', '/assets/app.css']
+			.map(async (path) => Boolean(await caches.match(new URL(path, location.href).href)))));
+		assert.deepEqual(kept, [true, true, true, true], 'page, scripts and styles kept');
+		// Firefox's offline emulation fails a navigation before the service
+		// worker sees it, so reading the page offline is checked in Chromium.
+		if (name === 'firefox') return;
+
+		await context.setOffline(true);
+		await page.reload();
+		const message = page.locator('.rc-task-message .rc-msg');
+		await message.waitFor();
+
+		assert.match(await message.textContent(), /Offline/);
+		assert.equal(await page.locator('details.rc-task').count(), 0, 'no to-dos from a kept copy');
+		assert.ok(await page.locator('#sidebar nav a').first().isVisible(), 'the shell is there');
+	});
+}

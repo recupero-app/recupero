@@ -80,3 +80,19 @@ test('the bold markers of every hint are paired', () => {
 		assert.strictEqual((hint.match(/\*\*/g) || []).length % 2, 0, hint);
 	}));
 });
+
+test('every page of the task area has hints, its own, and a link into the documentation', () => {
+	const taskMenu = JSON.parse(fs.readFileSync(path.join(site, 'pwa', 'menu.json'), 'utf8')).main;
+	taskMenu.map((item) => (item.page === undefined ? '' : item.page)).forEach((page) => {
+		// Act
+		const content = help.content(page, 'tasks');
+
+		// Assert
+		assert.ok(content && content.hints.length >= 2, 'hints for task page "' + page + '"');
+		assert.notDeepStrictEqual(content.hints, help.content(page).hints, 'not the configuration\'s');
+		assert.ok(!content.hints.includes(texts.help_apply), 'no Apply in the task area');
+		content.hints.forEach((hint) => assert.ok(hint.length > 20 && hint.length <= 300, hint));
+		assert.match(content.docs, /^https:\/\/recupero-app\.github\.io\/docs\/\?page=ui#tasks$/);
+	});
+	Object.values(help.taskPages).forEach((spec) => assert.ok(Array.isArray(texts[spec.hints]), spec.hints));
+});

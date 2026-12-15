@@ -214,12 +214,29 @@ and show what the worker is doing. It runs next to the worker, in a
 container of its own; Recupero works without it.
 
 It has two areas behind one login: the configuration pages described
-below, and the area for fine-tuning single tasks under `/pwa/` (from
-`ui/site/pwa/`, a placeholder page for now). After the login a visit starts
-in the task area, or on the configuration pages as long as no CalDAV
-account is saved. *Tasks* in the sidebar and *Settings* in the task area
-switch between the two.
+below, and the task area under `/pwa/` (from `ui/site/pwa/`) for
+fine-tuning single to-dos. After the login a visit starts in the task area,
+or on the configuration pages as long as no CalDAV account is saved.
+*Tasks* in the sidebar and *Settings* in the task area switch between the
+two.
 
+- **Task area:** lists the open to-dos as the worker last read them (the
+  soonest due first, with a filter) and shows and changes Recupero's
+  controls of each (`X-RECUPERO-*`: not planned, context, splitting,
+  shortest part, longest block, rhythm, travel time, only on one day, time
+  of day). A control that is not set says what applies instead. Durations
+  are shown as `1 h 30 min` and typed as that, `90`, `1:30` or the
+  iCalendar form the worker stores (`PT1H30M`). A to-do changes only when
+  its *Save* is pressed: the browser sends only the changed controls with
+  the to-do's `ETag` as `If-Match` to recupero-web, which passes them on
+  to the worker (`PUT /api/tasks/<uid>/controls`, read with
+  `GET /api/tasks`). The worker reads the to-do fresh, changes only those
+  properties and `LAST-MODIFIED`, and refuses with 409 if it was changed
+  meanwhile; the page then offers to read the list again. The browser never
+  talks to CalDAV and never sees a password. The task area is a PWA: a
+  service worker (`ui/site/pwa/sw.js`) keeps the app shell, so it opens
+  without a network and says it is offline there; it never keeps an answer
+  of `/api` and never writes later.
 - **Pages:** status, accounts (with a connection test), task lists and
   calendars, contexts and working hours, planning (with rhythms), travel
   time, category rules, sync and writing, a JSON page for the whole file, a
@@ -290,7 +307,9 @@ switch between the two.
 
 The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
 status, the current plan with titles, the categories in use on the server,
-the connection test, the preview and its temporary calendar. The
+the connection test, the preview and its temporary calendar, and the open
+to-dos with their controls (`/v1/tasks`, changed with
+`PUT /v1/tasks/<uid>/controls` and `If-Match`). The
 documents are described in
 `crates/recupero-config/src/api.rs`. It listens on `127.0.0.1:8081` by
 default (`RECUPERO_API_ADDR`, `off` to turn it off); in Compose it listens
@@ -499,6 +518,17 @@ against the sandbox (with `writing.dry_run`) and runs
 `cargo test -p recupero-web --features sandbox-tests --test sandbox`
 against them: login, connection test, preview, saving, conflicts and
 backups. It needs the variables above and `RECUPERO_WEB_SITE_DIR`.
+
+The scripts have unit tests that need Node only (`npm test` in `ui/`). The
+layout test drives the configuration and the task area in Chromium and
+Firefox against a running recupero-web without a login; it makes up the
+answers of the worker it needs:
+
+```sh
+(cd ui && npm test)
+docker run -d -p 127.0.0.1:8082:8082 -e RECUPERO_WEB_AUTH=none recupero-web
+(cd ui && npx playwright install chromium firefox && RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout)
+```
 
 ## Contributing and support
 

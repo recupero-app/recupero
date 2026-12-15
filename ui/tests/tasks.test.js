@@ -1,0 +1,148 @@
+// Checks the task area's logic (pwa/tasks.js) without a browser: durations
+// read and shown both ways, the form's fields to controls and back, the
+// body of a save holding only what changed, and the messages of refusals.
+// tests/layout.test.mjs checks the page itself in browsers.
+//
+//   npm test   (in ui/; needs Node.js only)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const { test } = require('node:test');
+
+const site = path.join(__dirname, '..', 'site');
+const texts = JSON.parse(fs.readFileSync(path.join(site, 'assets', 'i18n', 'en.json'), 'utf8'));
+global.window = global;
+global.addEventListener = () => {};
+global.RC = {
+	t: (key, vars) => String(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? String(vars[n]) : m)),
+	el: () => ({}),
+	onPage() {},
+};
+require('vm').runInThisContext(fs.readFileSync(path.join(site, 'pwa', 'tasks.js'), 'utf8'), { filename: 'tasks.js' });
+const T = RC.tasks;
+
+test('minutes are shown as people read them and as iCalendar durations', () => {
+	const cases = [[0, '0 min', 'PT0M'], [5, '5 min', 'PT5M'], [60, '1 h', 'PT1H'], [90, '1 h 30 min', 'PT1H30M'], [1440, '24 h', 'PT24H']];
+	cases.forEach(([minutes, human, ical]) => {
+		assert.strictEqual(T.formatMinutes(minutes), human);
+		assert.strictEqual(T.icalDuration(minutes), ical);
+	});
+});
+
+test('a duration is read from iCalendar, human and short forms', () => {
+	const cases = {
+		PT30M: 30, pt1h30m: 90, PT1H: 60, PT90M: 90, P1D: 1440, PT0M: 0, PT120S: 2, P1DT1H: 1500,
+		'90': 90, '1:30': 90, '0:05': 5, '45 min': 45, '45m': 45, '1 h 30 min': 90, '1h30m': 90, '2h': 120, '2 hours': 120, ' 15 minutes ': 15,
+	};
+	Object.entries(cases).forEach(([text, minutes]) => assert.strictEqual(T.parseDuration(text), minutes, text));
+});
+
+test('an empty duration is none, anything else that is not one is invalid', () => {
+	assert.strictEqual(T.parseDuration(''), null);
+	assert.strictEqual(T.parseDuration('   '), null);
+	['P', 'PT', 'PT30S', 'PT1.5H', '-PT5M', '1:75', 'abc', '1,5 h', 'h', '30 sec'].forEach((text) => {
+		assert.ok(Number.isNaN(T.parseDuration(text)), text);
+	});
+});
+
+test('controls read into the form and back are unchanged', () => {
+	// Arrange
+	const controls = {
+		exclude: false, context: 'work', split: true, min_part_minutes: 30, max_part_minutes: 90,
+		rhythm: 'NONE', travel_minutes: 0, day: '2026-12-24', window: { start: '14:00', end: '17:30' },
+	};
+
+	// Act
+	const fields = T.fieldsOf(controls);
+	const read = T.readFields(fields);
+
+	// Assert
+	assert.strictEqual(fields.min_part_minutes, '30 min');
+	assert.strictEqual(fields.max_part_minutes, '1 h 30 min');
+	assert.deepStrictEqual(read, { controls: controls, errors: {} });
+});
+
+test('nothing set reads as no controls', () => {
+	assert.deepStrictEqual(T.readFields(T.fieldsOf({})), { controls: {}, errors: {} });
+	assert.deepStrictEqual(T.readFields(T.fieldsOf(undefined)), { controls: {}, errors: {} });
+});
+
+test('fields are checked as the worker checks them', () => {
+	const base = T.fieldsOf({});
+	const errors = (changes) => T.readFields(Object.assign({}, base, changes)).errors;
+
+	assert.deepStrictEqual(errors({ min_part_minutes: '0' }), { min_part_minutes: 'tasks_bad_part' });
+	assert.deepStrictEqual(errors({ max_part_minutes: 'PT25H' }), { max_part_minutes: 'tasks_bad_part' });
+	assert.deepStrictEqual(errors({ travel_minutes: '0' }), {});
+	assert.deepStrictEqual(errors({ travel_minutes: '1441' }), { travel_minutes: 'tasks_bad_travel' });
+	assert.deepStrictEqual(errors({ min_part_minutes: 'soon' }), { min_part_minutes: 'tasks_bad_duration' });
+	assert.deepStrictEqual(errors({ min_part_minutes: '2 h', max_part_minutes: '1 h' }), { min_part_minutes: 'tasks_min_above_max' });
+	assert.deepStrictEqual(errors({ day: '2026-02-30' }), { day: 'tasks_bad_day' });
+	assert.deepStrictEqual(errors({ window_start: '14:00' }), { window_start: 'tasks_bad_window' });
+	assert.deepStrictEqual(errors({ window_start: '17:00', window_end: '14:00' }), { window_start: 'tasks_bad_window' });
+	assert.deepStrictEqual(errors({ window_start: '09:00', window_end: '09:00' }), { window_start: 'tasks_bad_window' });
+});
+
+test('a save sends only what changed: new values set, cleared ones null', () => {
+	// Arrange
+	const before = { split: true, context: 'work', window: { start: '09:00', end: '12:00' }, min_part_minutes: 30 };
+	const after = { split: false, context: 'work', window: { start: '09:00', end: '13:00' }, day: '2026-12-24' };
+
+	// Act
+	const body = T.changes(before, after);
+
+	// Assert
+	assert.deepStrictEqual(body, { split: false, min_part_minutes: null, day: '2026-12-24', window: { start: '09:00', end: '13:00' } });
+	assert.deepStrictEqual(T.changes(before, before), {});
+});
+
+test('the summary names every control that is set', () => {
+	const all = T.summary({
+		exclude: true, context: 'work', split: false, min_part_minutes: 15, max_part_minutes: 60,
+		rhythm: 'pomodoro', travel_minutes: 20, day: '2026-12-24', window: { start: '14:00', end: '17:00' },
+	});
+	assert.deepStrictEqual(all, [
+		'not planned', 'context work', 'never split', 'shortest part 15 min', 'longest block 1 h',
+		'rhythm pomodoro', 'travel 20 min each way', 'only on 2026-12-24', 'between 14:00 and 17:00',
+	]);
+	assert.deepStrictEqual(T.summary({ rhythm: 'NONE', travel_minutes: 0 }), ['no rhythm', 'travel 0 min each way']);
+	assert.deepStrictEqual(T.summary({}), []);
+});
+
+test('to-dos with a due date come first, the soonest first, then by title', () => {
+	const tasks = [{ title: 'b' }, { title: 'late', due: '2027-01-02' }, { title: 'a' }, { title: 'soon', due: '2026-12-20T09:00:00Z' }];
+	assert.deepStrictEqual(tasks.sort(T.compareTasks).map((x) => x.title), ['soon', 'late', 'a', 'b']);
+});
+
+test('the filter looks at title, categories and task list, without regard to case', () => {
+	const task = { title: 'Write report', source: 'todos', categories: ['Work'] };
+	['', 'REPORT', 'work', 'todo'].forEach((f) => assert.ok(T.matches(task, f), f));
+	assert.ok(!T.matches(task, 'garden'));
+});
+
+test('contexts and rhythms are offered from the saved configuration', () => {
+	const instance = { planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } };
+	assert.deepStrictEqual(T.choices(instance), { contexts: ['work', 'home'], rhythms: ['pomodoro'] });
+	assert.deepStrictEqual(T.choices(null), { contexts: [], rhythms: [] });
+	assert.deepStrictEqual(T.choices({ planning: { contexts: {} } }), { contexts: [], rhythms: [] });
+});
+
+test('every refusal of a save has a message', () => {
+	assert.strictEqual(T.refusal(409), 'tasks_conflict');
+	assert.strictEqual(T.refusal(428), 'tasks_conflict');
+	assert.strictEqual(T.refusal(429), 'tasks_too_many');
+	assert.strictEqual(T.refusal(404), 'tasks_gone');
+	assert.strictEqual(T.refusal(0), 'tasks_offline');
+	[0, 400, 404, 409, 422, 428, 429, 500, 502, 503].forEach((status) => {
+		assert.strictEqual(typeof texts[T.refusal(status)], 'string', String(status));
+	});
+});
+
+test('every text the task area uses exists', () => {
+	const source = fs.readFileSync(path.join(site, 'pwa', 'tasks.js'), 'utf8');
+	const keys = new Set([...source.matchAll(/'(tasks_[a-z_]+)'/g)].map((m) => m[1]));
+	assert.ok(keys.size > 40, 'texts found');
+	keys.forEach((key) => assert.ok(key in texts, key));
+	['yes', 'saving', 'applied_same', 'worker_unreachable', 'help_tasks'].forEach((key) => assert.ok(key in texts, key));
+});

@@ -96,37 +96,88 @@ impl Worker {
 
     /// Sends one request to `/v1<path>`; blocks.
     pub fn call(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Answer, String> {
+        self.call_if_match(method, path, body, None)
+            .map(|reply| (reply.status, reply.body))
+    }
+
+    /// Like [`Worker::call`], with `If-Match` sent along if given, and
+    /// with the `ETag` of the answer, if it has one. `PUT` too.
+    pub fn call_if_match(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        if_match: Option<&str>,
+    ) -> Result<Reply, String> {
         let url = format!("{}{}{path}", self.base, recupero_config::api::API_PREFIX);
-        if !matches!(method, "GET" | "DELETE" | "POST") {
+        if !matches!(method, "GET" | "DELETE" | "POST" | "PUT") {
             return Err(format!("unsupported method {method}"));
         }
-        let mut response = self.authorized(|authorization| match method {
-            "GET" => self
+        let mut response = self.authorized(|authorization| match (method, if_match) {
+            ("PUT", Some(if_match)) => self
                 .agent
-                .get(&url)
+                .put(&url)
                 .header("Authorization", authorization)
-                .call(),
-            "DELETE" => self
+                .header("Content-Type", "application/json")
+                .header("If-Match", if_match)
+                .send(body.unwrap_or_default()),
+            ("PUT", None) => self
                 .agent
-                .delete(&url)
-                .header("Authorization", authorization)
-                .call(),
-            _ => self
-                .agent
-                .post(&url)
+                .put(&url)
                 .header("Authorization", authorization)
                 .header("Content-Type", "application/json")
                 .send(body.unwrap_or_default()),
+            (method, _) => self.send_plain(method, &url, authorization, body),
         })?;
         let status = response.status().as_u16();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let body = response
             .body_mut()
             .with_config()
             .limit(MAX_ANSWER)
             .read_to_vec()
             .map_err(|e| format!("cannot read the worker's answer: {e}"))?;
-        Ok((status, body))
+        Ok(Reply { status, body, etag })
     }
+
+    fn send_plain(
+        &self,
+        method: &str,
+        url: &str,
+        authorization: &str,
+        body: Option<&[u8]>,
+    ) -> Result<Response<Body>, ureq::Error> {
+        match method {
+            "GET" => self
+                .agent
+                .get(url)
+                .header("Authorization", authorization)
+                .call(),
+            "DELETE" => self
+                .agent
+                .delete(url)
+                .header("Authorization", authorization)
+                .call(),
+            _ => self
+                .agent
+                .post(url)
+                .header("Authorization", authorization)
+                .header("Content-Type", "application/json")
+                .send(body.unwrap_or_default()),
+        }
+    }
+}
+
+/// An answer with its `ETag`, if it has one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
 }
 
 /// The part of the worker's status the UI shows below its menu: its
@@ -205,6 +256,8 @@ mod tests {
     struct FakeWorker {
         accepted: Arc<Mutex<String>>,
         seen: Arc<Mutex<Vec<String>>>,
+        /// Request line, `If-Match` (empty if none) and body of every request.
+        requests: Arc<Mutex<Vec<(String, String, String)>>>,
         url: String,
     }
 
@@ -213,13 +266,20 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(Mutex::new(KEY.to_owned()));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let (key, log) = (Arc::clone(&accepted), Arc::clone(&seen));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (key, log, all) = (
+            Arc::clone(&accepted),
+            Arc::clone(&seen),
+            Arc::clone(&requests),
+        );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                let (mut authorization, mut length) = (String::new(), 0);
+                let (mut authorization, mut if_match, mut length) =
+                    (String::new(), String::new(), 0);
                 let mut reader = BufReader::new(&stream);
-                reader.read_line(&mut String::new()).unwrap();
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
@@ -229,11 +289,20 @@ mod tests {
                     if name.eq_ignore_ascii_case("authorization") {
                         value.trim().clone_into(&mut authorization);
                     }
+                    if name.eq_ignore_ascii_case("if-match") {
+                        value.trim().clone_into(&mut if_match);
+                    }
                     if name.eq_ignore_ascii_case("content-length") {
                         length = value.trim().parse().unwrap();
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
+                let mut content = vec![0; length];
+                reader.read_exact(&mut content).unwrap();
+                all.lock().unwrap().push((
+                    request_line.trim_end().to_owned(),
+                    if_match,
+                    String::from_utf8(content).unwrap(),
+                ));
                 let ok = authorization == bearer(&key.lock().unwrap());
                 log.lock().unwrap().push(authorization);
                 let (status, body) = if ok {
@@ -243,7 +312,7 @@ mod tests {
                 };
                 write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nETag: \"w1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -252,6 +321,7 @@ mod tests {
         FakeWorker {
             accepted,
             seen,
+            requests,
             url: format!("http://{addr}"),
         }
     }
@@ -285,6 +355,41 @@ mod tests {
         assert_eq!(get, (200, br#"{"categories":[]}"#.to_vec()));
         assert_eq!(post.0, 200);
         assert_eq!(*worker.seen.lock().unwrap(), vec![bearer(KEY), bearer(KEY)]);
+    }
+
+    #[test]
+    fn a_put_carries_if_match_and_its_answer_the_etag() {
+        // Arrange
+        let worker = fake_worker(200, r#"{"uid":"t@1"}"#);
+        let (_dir, _, client) = client(&worker, KEY);
+
+        // Act
+        let reply = client
+            .call_if_match(
+                "PUT",
+                "/tasks/t%401/controls",
+                Some(br#"{"split":true}"#),
+                Some("\"v1\""),
+            )
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            reply,
+            Reply {
+                status: 200,
+                body: br#"{"uid":"t@1"}"#.to_vec(),
+                etag: Some("\"w1\"".to_owned()),
+            }
+        );
+        assert_eq!(
+            *worker.requests.lock().unwrap(),
+            vec![(
+                "PUT /v1/tasks/t%401/controls HTTP/1.1".to_owned(),
+                "\"v1\"".to_owned(),
+                r#"{"split":true}"#.to_owned(),
+            )]
+        );
     }
 
     #[test]

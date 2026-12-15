@@ -10,9 +10,9 @@
 	const t = RC.t;
 	const DOCS = 'https://recupero-app.github.io/docs/';
 
-	/* Per page (the `page` parameter, '' for the status page): its hints,
-	   whether it has forms with Apply, and the part of the documentation
-	   that explains it. */
+	/* Per page of the configuration (the `page` parameter, '' for the
+	   status page): its hints, whether it has forms with Apply, and the part
+	   of the documentation that explains it. */
 	const PAGES = {
 		'': { hints: 'help_status', docs: '?page=configuration#conflicts' },
 		accounts: { hints: 'help_accounts', apply: true, docs: '?page=ui#connection-test' },
@@ -28,10 +28,15 @@
 		login: { hints: 'help_login', docs: '?page=ui#login' },
 	};
 
+	/* The pages of the task area (pwa/), the same way. */
+	const TASK_PAGES = {
+		'': { hints: 'help_tasks', docs: '?page=ui#tasks' },
+	};
+
 	/* The hints of a page as a list of texts, with the note on Apply last
 	   on pages with forms; null for a page without hints. */
-	function content(page) {
-		const spec = PAGES[page];
+	function content(page, area) {
+		const spec = (area === 'tasks' ? TASK_PAGES : PAGES)[page];
 		if (!spec) return null;
 		const own = RC.texts[spec.hints];
 		const hints = (Array.isArray(own) ? own : []).concat(spec.apply ? [t('help_apply')] : []);
@@ -44,8 +49,8 @@
 		return String(text).split(/\*\*(.+?)\*\*/).map((part, i) => (i % 2 ? RC.el('b', { text: part }) : part)).filter((part) => part !== '');
 	}
 
-	function render(main, page) {
-		const help = content(page);
+	function render(main, page, area) {
+		const help = content(page, area);
 		const heading = main.querySelector('h1');
 		if (!help || !heading || main.querySelector('.rc-help-toggle')) return;
 		const id = 'rc-help';
@@ -76,7 +81,7 @@
 		title.after(box);
 	}
 
-	RC.help = { pages: PAGES, content: content, hintNodes: hintNodes, render: render };
+	RC.help = { pages: PAGES, taskPages: TASK_PAGES, content: content, hintNodes: hintNodes, render: render };
 
-	RC.onPage((main) => render(main, new URLSearchParams(window.location.search).get('page') || ''));
+	RC.onPage((main) => render(main, new URLSearchParams(window.location.search).get('page') || '', RC.area));
 })();
