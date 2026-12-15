@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "timezone": "Europe/Berlin",
   "accounts": [
     {
@@ -74,5 +74,24 @@
       ]
     }
   },
-  "writing": { "dry_run": false, "delete_past_blocks": false }
+  "writing": { "dry_run": false, "delete_past_blocks": false },
+  "notifications": {
+    "ntfy": {
+      "enabled": false,
+      "url": "http://ntfy:80",
+      "topic": "recupero",
+      "token": { "secret_file": "ntfy-token" },
+      "priority": "default",
+      "include_titles": true,
+      "events": {
+        "no_time": true,
+        "late": true,
+        "deferred": false,
+        "other_conflicts": false,
+        "errors": true,
+        "block_soon": false,
+        "block_soon_minutes": 5
+      }
+    }
+  }
 }

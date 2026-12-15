@@ -26,6 +26,7 @@ pub struct ConfigDiff {
     pub sync_changed: bool,
     pub planning_changed: bool,
     pub writing_changed: bool,
+    pub notifications_changed: bool,
     pub accounts: Changes,
     pub task_sources: Changes,
     pub calendars: Changes,
@@ -38,6 +39,7 @@ impl ConfigDiff {
             && !self.sync_changed
             && !self.planning_changed
             && !self.writing_changed
+            && !self.notifications_changed
             && self.accounts.is_empty()
             && self.task_sources.is_empty()
             && self.calendars.is_empty()
@@ -92,6 +94,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
             sync_changed: true,
             planning_changed: true,
             writing_changed: true,
+            notifications_changed: true,
             accounts: changes(&[], &new.accounts),
             task_sources: changes(&[], &new.task_sources),
             calendars: changes(&[], &new.calendars),
@@ -102,6 +105,7 @@ pub fn diff(old: Option<&Instance>, new: &Instance) -> ConfigDiff {
         sync_changed: old.sync != new.sync,
         planning_changed: old.planning != new.planning,
         writing_changed: old.writing != new.writing,
+        notifications_changed: old.notifications != new.notifications,
         accounts: changes(&old.accounts, &new.accounts),
         task_sources: changes(&old.task_sources, &new.task_sources),
         calendars: changes(&old.calendars, &new.calendars),

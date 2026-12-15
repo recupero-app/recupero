@@ -6,6 +6,7 @@ mod blocks;
 mod calendars;
 mod health;
 mod http;
+mod ntfy;
 mod schedule;
 mod sync;
 mod tasks;

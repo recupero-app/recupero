@@ -118,6 +118,38 @@ console.log('hours ok');
 	console.log('edits ok');
 }
 
+// Notifications: nothing is written until switched on; then server and topic
+// are needed, the token is optional, and defaults typed in stay out.
+{
+	const s = C.specs.notifications[0];
+	const form = fakeForm(s.fields);
+	const field = (name) => form.querySelectorAll('[name="' + name + '"]')[0];
+	RC.config.instance = { schema_version: 4, timezone: 'UTC' };
+	C.fillForm(form, s, {});
+	const untouched = {};
+	assert.ok(C.readForm(form, s, untouched));
+	assert.deepStrictEqual(untouched, {});
+	field('send_notifications').checked = true;
+	assert.ok(!C.readForm(form, s, {}), 'server and topic needed once on');
+	field('server_url').value = 'http://ntfy:80';
+	field('topic').value = 'a/b';
+	assert.ok(!C.readForm(form, s, {}), 'topic without slash');
+	field('topic').value = 'recupero';
+	const on = {};
+	assert.ok(C.readForm(form, s, on));
+	assert.deepStrictEqual(on, { enabled: true, url: 'http://ntfy:80', topic: 'recupero' });
+	field('token_secret_file').value = 'ntfy-token';
+	field('block_starts_soon').checked = true;
+	field('minutes_before_a_block').value = '10';
+	const more = {};
+	assert.ok(C.readForm(form, s, more));
+	assert.deepStrictEqual(more.token, { secret_file: 'ntfy-token' });
+	assert.deepStrictEqual(more.events, { block_soon: true, block_soon_minutes: 10 });
+	field('server_url').value = 'https://user:pw@ntfy.sh';
+	assert.ok(!C.readForm(form, s, {}), 'no user name in the server URL');
+	console.log('notifications ok');
+}
+
 // A connection test names a saved, unchanged account by id; anything else
 // needs a password typed for the test, and never pairs a URL with a secret file.
 {

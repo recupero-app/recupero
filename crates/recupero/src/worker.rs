@@ -26,6 +26,7 @@ use recupero_config::{
 use crate::api::{self, Shared};
 use crate::api_key;
 use crate::health::{self, Heartbeat};
+use crate::ntfy::Notifier;
 use crate::schedule::{Scheduler, in_working_hours, settings};
 use crate::sync::Syncer;
 use crate::watchdog::Watch;
@@ -55,6 +56,10 @@ enum Message {
     Shutdown,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the worker's main loop, best read in one piece"
+)]
 pub fn run(options: &Options) -> Result<(), String> {
     eprintln!(
         "recupero worker {} starting (config: {}, data: {}, status: {})",
@@ -110,6 +115,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     loader.check();
     let mut syncer = Syncer::new(&options.secrets_dir);
     let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
+    let mut notifier = Notifier::new(&options.secrets_dir, &options.data_dir);
     let mut watch = Watch::default();
     let mut tasks_seen: Option<u64> = None;
     let mut swept = false;
@@ -130,6 +136,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let tasks = syncer.fingerprint();
                 let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
                 let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
+                let calendars = scheduler.calendar_error();
+                notifier.read(&instance, status.error.as_deref(), calendars.as_deref());
                 shared.take_categories(&syncer, &scheduler);
                 shared.take_tasks(&instance, &syncer);
                 let working = in_working_hours(&settings(&instance), Timestamp::now());
@@ -151,6 +159,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let (status, _) = scheduler.plan(&instance, &syncer.tasks(), Timestamp::now());
                 let retry = status.writes.as_ref().is_some_and(|w| w.conflicts > 0);
                 shared.set_view(scheduler.view(), loader.sync.as_ref());
+                let write_error = status.writes.as_ref().and_then(|w| w.error.as_deref());
+                notifier.planned(&instance, scheduler.view(), write_error);
                 loader.plan = Some(status);
                 loader.write_status();
                 watch.planned(generation, Instant::now(), retry, &instance.sync);
@@ -162,6 +172,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         } else {
             options.poll_interval
         };
+        let instance = loader.active.as_ref().map(|a| &a.instance);
+        let wait = notifier.wait(instance, scheduler.view(), wait);
         if !receive(&rx, wait, &mut watch, &mut loader) {
             break;
         }
@@ -338,14 +350,8 @@ impl Loader {
         // Only a count: the names are in status.json (config.missing_secrets),
         // so nothing that points at a secret ends up in the log.
         let missing = instance
-            .accounts
-            .iter()
-            .filter(|account| {
-                !self
-                    .secrets_dir
-                    .join(&account.secret().secret_file)
-                    .is_file()
-            })
+            .secrets()
+            .filter(|secret| !self.secrets_dir.join(&secret.secret_file).is_file())
             .count();
         if missing > 0 {
             eprintln!(
@@ -407,8 +413,8 @@ impl Loader {
         let mut missing: Vec<String> = self
             .active
             .iter()
-            .flat_map(|a| &a.instance.accounts)
-            .map(|account| account.secret().secret_file.clone())
+            .flat_map(|a| a.instance.secrets())
+            .map(|secret| secret.secret_file.clone())
             .filter(|name| !self.secrets_dir.join(name).is_file())
             .collect();
         missing.sort();
@@ -459,6 +465,9 @@ fn describe(changes: &ConfigDiff) -> String {
     }
     if changes.planning_changed {
         out.push("planning settings set".to_owned());
+    }
+    if changes.notifications_changed {
+        out.push("notification settings set".to_owned());
     }
     list(&mut out, "accounts", &changes.accounts);
     list(&mut out, "task sources", &changes.task_sources);

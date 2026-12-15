@@ -18,6 +18,8 @@
 	"required": "Required.",
 	"must_be_id": "1 to 63 characters: a–z, 0–9, '_' and '-', starting with a letter or digit.",
 	"must_be_url": "Must start with https:// or http://.",
+	"must_be_server_url": "Enter the server's address, starting with http:// or https://, without user name, query or #.",
+	"must_be_topic": "1 to 64 characters: letters A–Z and a–z, digits, _ and -.",
 	"must_be_file": "A plain file name: letters, digits, '.', '_' and '-', not starting with '.'.",
 	"must_be_path": "The calendar's path on the account's server, starting with '/', such as /dav.php/calendars/alex/default/. Pick it from the list, or type it.",
 	"must_be_path_not_url": "This URL is not on the account's server. Enter the calendar's path on the account's server, starting with '/', or pick it from the list.",
@@ -260,6 +262,12 @@
 		"Each check asks every task list and calendar for its change token and fetches only what changed. The **quiet interval** applies outside the working hours of every context and after an hour without changes.",
 		"**Debounce**: the worker waits this long after the last change, so a series of edits leads to one replanning.",
 		"**Dry run** plans and reports but writes nothing. **Delete past blocks** also deletes the past blocks of done tasks; otherwise they stay as a record."
+	],
+	"help_notifications": [
+		"Create a topic in your ntfy app and enter the same **Server URL** and **Topic** here. A topic is like a password: anyone who knows it can read it, unless the server needs a token.",
+		"A **token** is never typed here: put it into a file in the secrets folder and enter the file's name.",
+		"**Errors** are told once when reading the task lists or calendars fails twice in a row, or writing fails, and again when it works.",
+		"Without **task titles in messages**, a message says only what happened and how often."
 	],
 	"help_preview": [
 		"Plans with the configuration as edited here, saved or not, and writes nothing to your calendar.",

@@ -111,7 +111,7 @@
 		}
 	}
 
-	RC.emptyInstance = () => ({ schema_version: 3, timezone: defaultTimezone() });
+	RC.emptyInstance = () => ({ schema_version: 4, timezone: defaultTimezone() });
 
 	RC.loadConfig = async function () {
 		const { status, data } = await RC.api('GET', '/api/config');

@@ -48,7 +48,7 @@ fn schema_version_is_checked_first() {
 
     // A newer document is reported as such, even if it has unknown fields.
     let error = error_after(|v| {
-        v["schema_version"] = json!(4);
+        v["schema_version"] = json!(5);
         v["future_field"] = json!(true);
     });
     assert_eq!(error.path.as_deref(), Some("/schema_version"));
@@ -660,4 +660,77 @@ fn the_target_collection_is_found_under_any_id_and_account() {
 
     // Assert
     assert_eq!(found, ["main", "same-account", "same-server"]);
+}
+
+#[test]
+fn notifications_are_off_unless_enabled() {
+    let instance = parse(EXAMPLE.as_bytes()).unwrap();
+    let ntfy = instance.notifications.ntfy.as_ref().unwrap();
+    assert!(!ntfy.enabled);
+    assert_eq!(instance.notifications.active_ntfy(), None);
+    assert!(instance.secrets().all(|s| s.secret_file != "ntfy-token"));
+
+    let mut value = example();
+    value["notifications"]["ntfy"]["enabled"] = json!(true);
+    let instance = parse_value(&value).unwrap();
+    assert!(instance.notifications.active_ntfy().is_some());
+    assert!(instance.secrets().any(|s| s.secret_file == "ntfy-token"));
+
+    let minimal = parse(br#"{"schema_version": 4, "timezone": "UTC"}"#).unwrap();
+    assert!(minimal.notifications.is_empty());
+    let written = serde_json::to_value(&minimal).unwrap();
+    assert_eq!(written.get("notifications"), None);
+}
+
+#[test]
+fn ntfy_defaults_tell_only_problems_with_titles() {
+    let instance = parse(
+        br#"{"schema_version": 4, "timezone": "UTC",
+             "notifications": {"ntfy": {"url": "https://ntfy.sh", "topic": "t"}}}"#,
+    )
+    .unwrap();
+    let ntfy = instance.notifications.ntfy.unwrap();
+    let e = &ntfy.events;
+    assert!(!ntfy.enabled && ntfy.include_titles && ntfy.token.is_none());
+    assert_eq!(ntfy.priority.level(), 3);
+    assert!(e.no_time && e.late && e.errors);
+    assert!(!e.deferred && !e.other_conflicts && !e.block_soon);
+    assert_eq!(e.block_soon_minutes, 5);
+}
+
+#[test]
+fn notification_errors_point_at_the_value() {
+    let cases: [(&str, Change); 9] = [
+        ("/notifications/ntfy/url", |v| {
+            v["notifications"]["ntfy"]["url"] = json!("ntfy:80");
+        }),
+        ("/notifications/ntfy/url", |v| {
+            v["notifications"]["ntfy"]["url"] = json!("https://user:pw@ntfy.sh");
+        }),
+        ("/notifications/ntfy/url", |v| {
+            v["notifications"]["ntfy"]["url"] = json!("https://ntfy.sh/?auth=x");
+        }),
+        ("/notifications/ntfy/url", |v| {
+            v["notifications"]["ntfy"]["url"] = json!("https:///topic");
+        }),
+        ("/notifications/ntfy/topic", |v| {
+            v["notifications"]["ntfy"]["topic"] = json!("a/b");
+        }),
+        ("/notifications/ntfy/topic", |v| {
+            v["notifications"]["ntfy"]["topic"] = json!("");
+        }),
+        ("/notifications/ntfy/token/secret_file", |v| {
+            v["notifications"]["ntfy"]["token"]["secret_file"] = json!("../token");
+        }),
+        ("/notifications/ntfy/events/block_soon_minutes", |v| {
+            v["notifications"]["ntfy"]["events"]["block_soon_minutes"] = json!(0);
+        }),
+        ("/notifications/ntfy/priority", |v| {
+            v["notifications"]["ntfy"]["priority"] = json!("max");
+        }),
+    ];
+    for (path, change) in cases {
+        let error = error_after(change);
+        assert_eq!(error.path.as_deref(), Some(path), "{error}");
+    }
 }

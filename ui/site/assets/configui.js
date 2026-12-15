@@ -180,6 +180,7 @@
 				case 'bool': return !!raw;
 				case 'list': return list(raw);
 				case 'secret':
+					if (raw === '') return undefined;
 					if (!FILE.test(raw)) throw t('must_be_file');
 					return { secret_file: raw };
 				case 'hours':
@@ -203,6 +204,10 @@
 	const checkId = (v) => (ID.test(v) ? null : t('must_be_id'));
 	const checkUrl = (v) => (/^https?:\/\/\S+$/.test(v) ? null : t('must_be_url'));
 	const checkPath = (v) => (v.startsWith('/') ? null : t(/^https?:\/\//i.test(v) ? 'must_be_path_not_url' : 'must_be_path'));
+	const checkTopic = (v) => (/^[A-Za-z0-9_-]{1,64}$/.test(v) ? null : t('must_be_topic'));
+	const checkServer = (v) => (/^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/.test(v) ? null : t('must_be_server_url'));
+	// ntfy's server and topic are needed once notifications are on.
+	const whenSending = (form) => FIELD.read(form, { name: 'send_notifications' }) === true;
 
 	/* A collection is a path on the account's server. Someone who pastes
 	   the calendar's whole URL means its path, if the URL is on the
@@ -347,6 +352,24 @@
 				int('priority', 'priority', 1, 9),
 				{ name: 'split', key: 'split', type: 'optbool' },
 				{ name: 'rhythm', key: 'rhythm', check: checkId, options: () => ids('planning.rhythms') },
+			],
+		}],
+		notifications: [{
+			object: 'notifications.ntfy',
+			fields: [
+				{ name: 'send_notifications', key: 'enabled', type: 'bool', fallback: false },
+				{ name: 'server_url', key: 'url', check: checkServer, requiredIf: whenSending },
+				{ name: 'topic', key: 'topic', check: checkTopic, requiredIf: whenSending },
+				{ name: 'token_secret_file', key: 'token', type: 'secret' },
+				{ name: 'priority', key: 'priority', type: 'choice', fallback: 'default' },
+				{ name: 'task_titles_in_messages', key: 'include_titles', type: 'bool', fallback: true },
+				{ name: 'no_time', key: 'events.no_time', type: 'bool', fallback: true },
+				{ name: 'late', key: 'events.late', type: 'bool', fallback: true },
+				{ name: 'put_off', key: 'events.deferred', type: 'bool', fallback: false },
+				{ name: 'other_conflicts', key: 'events.other_conflicts', type: 'bool', fallback: false },
+				{ name: 'errors', key: 'events.errors', type: 'bool', fallback: true },
+				{ name: 'block_starts_soon', key: 'events.block_soon', type: 'bool', fallback: false },
+				int('minutes_before_a_block', 'events.block_soon_minutes', 1, 120, { fallback: 5 }),
 			],
 		}],
 		sync: [{
@@ -1070,7 +1093,8 @@
 		section.fields.forEach((f) => {
 			try {
 				const raw = FIELD.read(form, f);
-				let value = FIELD.parse(f, raw);
+				const needed = !f.required && f.requiredIf && f.requiredIf(form);
+				let value = FIELD.parse(needed ? Object.assign({}, f, { required: true }) : f, raw);
 				const before = getPath(target, f.key);
 				if (String(raw) === String(FIELD.show(f, target)) && !(f.always && before === undefined)) value = before;
 				if (section.list && value !== undefined) {

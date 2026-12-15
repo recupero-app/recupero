@@ -10,6 +10,7 @@ mod diff;
 mod error;
 mod fs;
 mod instance;
+mod notifications;
 mod planning;
 mod schema;
 mod secret;
@@ -24,6 +25,7 @@ pub use instance::{
     MAX_SYNC_INTERVAL, MIN_SYNC_INTERVAL, SCHEMA_VERSION, SyncSettings, TaskSource,
     WritingSettings, parse,
 };
+pub use notifications::{MAX_BLOCK_SOON_MINUTES, Notifications, Ntfy, NtfyEvents, NtfyPriority};
 pub use planning::{
     CategoryRule, ClockTime, Context, DayHours, Planning, Rhythm, SplitSettings, TimeWindow,
     TravelPlace, TravelSettings, WeekHours,

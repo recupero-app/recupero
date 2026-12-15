@@ -521,3 +521,31 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.ok(await page.locator('#sidebar nav a').first().isVisible(), 'the shell is there');
 	});
 }
+
+// Notifications: the form has every field of its spec, writes nothing until
+// switched on, then asks for server and topic and writes what was typed.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: notifications`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=notifications`);
+		await page.locator('input[name=server_url]').waitFor();
+		const fields = ['send_notifications', 'server_url', 'topic', 'token_secret_file', 'priority', 'task_titles_in_messages',
+			'no_time', 'late', 'put_off', 'other_conflicts', 'errors', 'block_starts_soon', 'minutes_before_a_block'];
+		for (const field of fields) assert.equal(await page.locator(`[name=${field}]`).count(), 1, `field ${field}`);
+		assert.equal(await page.locator('select[name=priority]').count(), 1, 'priority is a list');
+		const ntfy = () => page.evaluate(() => (window.RC.config.instance.notifications || {}).ntfy);
+
+		assert.equal(await ntfy(), undefined, 'nothing written by looking');
+		await page.locator('input[name=send_notifications]').check();
+		await page.locator('[data-rc-error="server_url"]').waitFor();
+		assert.equal(await ntfy(), undefined, 'not written without server and topic');
+
+		await page.locator('input[name=server_url]').fill('http://ntfy:80');
+		await page.locator('input[name=topic]').fill('recupero');
+		await page.locator('input[name=topic]').press('Tab');
+		assert.deepEqual(await ntfy(), { enabled: true, url: 'http://ntfy:80', topic: 'recupero' });
+		assert.equal(await page.locator('[data-rc-error]').count(), 0, 'no errors left');
+	});
+}
