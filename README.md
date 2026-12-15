@@ -262,7 +262,9 @@ two.
   (`POST /api/tasks/<uid>/reset`), so none of it counts as done any more,
   for when a planned block was not used for the task. The worker deletes
   only on such a request, only blocks that still have the `ETag` it knows
-  (else 409) and nothing in a dry run. The browser never
+  (else 409) and nothing in a dry run. In the task area, an open to-do lists
+  these blocks (done, now, planned) with *Reschedule* on each and *Reset
+  progress* for those that have begun; both ask first. The browser never
   talks to CalDAV and never sees a password. The task area is a PWA: a
   service worker (`ui/site/pwa/sw.js`) keeps the app shell, so it opens
   without a network and says it is offline there; it never keeps an answer

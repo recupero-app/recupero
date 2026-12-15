@@ -486,6 +486,66 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
+// Rescheduling: each block of a to-do with Reschedule, and Reset progress
+// for those that have begun. Both ask first and delete through the worker.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: reschedule a block and reset a to-do`, async (t) => {
+		const hour = 3600 * 1000;
+		const at = (h) => new Date(Date.now() + h * hour).toISOString();
+		const blocks = [
+			{ uid: 'recupero-past', start: at(-26), end: at(-25), fixed: false },
+			{ uid: 'recupero-next', start: at(25), end: at(26), fixed: false },
+		];
+		const tasks = [Object.assign({}, TASKS[0], { blocks }), TASKS[1]];
+		const { browser, page } = await taskPage(browserType, (route) => route.abort(), tasks);
+		t.after(() => browser.close());
+		const sent = [];
+		await page.route('**/api/blocks/*', (route) => {
+			sent.push([route.request().method(), new URL(route.request().url()).pathname]);
+			return route.fulfill({ status: 204, body: '' });
+		});
+		await page.route('**/api/tasks/*/reset', (route) => {
+			sent.push([route.request().method(), new URL(route.request().url()).pathname]);
+			return route.fulfill({ json: { deleted: 1 } });
+		});
+		const first = page.locator('details.rc-task').nth(0);
+		await first.locator('summary').click();
+		const rows = first.locator('.rc-task-block');
+		assert.equal(await rows.count(), 2);
+		assert.match(await rows.nth(0).textContent(), /done/);
+		assert.match(await rows.nth(1).textContent(), /planned/);
+		assert.equal(await page.locator('details.rc-task').nth(1).locator('.rc-task-blocks').count(), 0, 'no blocks, no section');
+		for (const width of [800, 375]) {
+			await page.setViewportSize({ width, height: 900 });
+			const m = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
+			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
+		}
+
+		// Declined: nothing is sent.
+		page.once('dialog', (dialog) => dialog.dismiss());
+		await rows.nth(1).getByRole('button', { name: 'Reschedule' }).click();
+		await page.waitForTimeout(200);
+		assert.equal(sent.length, 0);
+
+		// Reschedule the upcoming block.
+		page.once('dialog', (dialog) => dialog.accept());
+		await rows.nth(1).getByRole('button', { name: 'Reschedule' }).click();
+		let again = page.locator('details.rc-task').nth(0);
+		await again.locator('.rc-task-out .rc-ok').waitFor();
+		assert.deepEqual(sent, [['DELETE', '/api/blocks/recupero-next']]);
+		assert.equal(await again.locator('.rc-task-block').count(), 1);
+
+		// Reset progress deletes what has begun.
+		page.once('dialog', (dialog) => dialog.accept());
+		await again.getByRole('button', { name: 'Reset progress' }).click();
+		again = page.locator('details.rc-task').nth(0);
+		await again.locator('.rc-task-out .rc-ok').waitFor();
+		assert.deepEqual(sent[1], ['POST', '/api/tasks/write%401/reset']);
+		assert.match(await again.locator('.rc-task-out').textContent(), /1 block\(s\) deleted/);
+		assert.equal(await again.locator('.rc-task-blocks').count(), 0);
+	});
+}
+
 // Offline: the service worker keeps the shell, so the task area opens and
 // says that it is offline; it reads nothing from a kept copy.
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {

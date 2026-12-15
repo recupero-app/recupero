@@ -467,3 +467,8 @@ details.rc-task-context > summary .rc-task-title { color: var(--muted); }
 .rc-task-times { display: flex; align-items: center; gap: 0.4rem; }
 .rc-task-times input { min-width: 0; }
 .rc-task-out:empty { display: none; }
+.rc-task-blocks ul { list-style: none; padding: 0; margin: 0 0 0.5rem; display: grid; gap: 0.35rem; }
+.rc-task-block { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; min-width: 0; }
+.rc-task-block-time { overflow-wrap: anywhere; min-width: 0; }
+.rc-task-block > button { margin: 0 0 0 auto; }
+.rc-task-blocks .rc-actions small { align-self: center; }
