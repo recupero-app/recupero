@@ -437,6 +437,12 @@ details.rc-task > summary { cursor: pointer; padding: 0.6rem 0; display: flex; f
 details.rc-task[open] { padding-bottom: 0.9rem; }
 details.rc-task[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 0.6rem; }
 .rc-task-title { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+/* Subtasks below their to-do, indented along a line; a to-do shown only
+   because a subtask matches the filter is dimmed. */
+.rc-task-group { display: grid; gap: 0.5rem; min-width: 0; }
+.rc-task-children { display: grid; gap: 0.5rem; min-width: 0; margin-left: 0.75rem; padding-left: 0.75rem; border-left: 2px solid var(--border); }
+details.rc-task-context:not([open]) { background: var(--sunken); }
+details.rc-task-context > summary .rc-task-title { color: var(--muted); }
 .rc-task-meta { display: inline-flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; color: var(--muted); font-size: 0.85rem; }
 .rc-task-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; background: var(--sunken); }
 .rc-task-set { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); color: var(--primary); }

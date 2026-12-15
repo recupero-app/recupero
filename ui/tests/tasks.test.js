@@ -121,6 +121,56 @@ test('the filter looks at title, categories and task list, without regard to cas
 	assert.ok(!T.matches(task, 'garden'));
 });
 
+// The tree as uids, a node's subtasks in brackets, a to-do shown only for a
+// subtask marked with "~".
+const shape = (nodes) => nodes.map((n) => (n.match ? '' : '~') + n.task.uid + (n.children.length ? '[' + shape(n.children) + ']' : '')).join(' ');
+
+test('subtasks are grouped under their parent, in the order of the list', () => {
+	// Arrange
+	const tasks = [
+		{ uid: 'b1', title: 'Buy paint', parent: 'p' },
+		{ uid: 'p', title: 'Paint the shed' },
+		{ uid: 'x', title: 'Call mum' },
+		{ uid: 'b2', title: 'Sand the walls', parent: 'p' },
+		{ uid: 'b2a', title: 'Get sandpaper', parent: 'b2' },
+	];
+
+	// Act
+	const nodes = T.tree(tasks, '');
+
+	// Assert
+	assert.strictEqual(shape(nodes), 'p[b1 b2[b2a]] x');
+});
+
+test('a subtask whose parent is missing, or which is its own ancestor, stands on its own', () => {
+	const tasks = [
+		{ uid: 'orphan', title: 'a', parent: 'gone' },
+		{ uid: 'self', title: 'b', parent: 'self' },
+		{ uid: 'l1', title: 'c', parent: 'l2' },
+		{ uid: 'l2', title: 'd', parent: 'l1' },
+		{ uid: 'under', title: 'e', parent: 'l1' },
+	];
+	assert.strictEqual(shape(T.tree(tasks, '')), 'orphan self l1[under] l2');
+});
+
+test('a matching subtask is shown with its parent, a parent that matches shows only matching subtasks', () => {
+	// Arrange
+	const tasks = [
+		{ uid: 'p', title: 'Paint the shed', categories: ['Home'] },
+		{ uid: 'b1', title: 'Buy paint', parent: 'p' },
+		{ uid: 'b2', title: 'Sand the walls', parent: 'p', categories: ['Garden'] },
+		{ uid: 'b2a', title: 'Get sandpaper', parent: 'b2' },
+		{ uid: 'x', title: 'Call mum' },
+	];
+
+	// Act and assert
+	assert.strictEqual(shape(T.tree(tasks, 'sandpaper')), '~p[~b2[b2a]]');
+	assert.strictEqual(shape(T.tree(tasks, 'paint')), 'p[b1]');
+	assert.strictEqual(shape(T.tree(tasks, 'garden')), '~p[b2]');
+	assert.strictEqual(shape(T.tree(tasks, 'nothing')), '');
+	assert.strictEqual(shape(T.tree([], '')), '');
+});
+
 test('contexts and rhythms are offered from the saved configuration', () => {
 	const instance = { planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } };
 	assert.deepStrictEqual(T.choices(instance), { contexts: ['work', 'home'], rhythms: ['pomodoro'] });
