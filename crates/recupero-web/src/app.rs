@@ -78,6 +78,8 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/tasks/{uid}/controls",
             put(change_controls).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
         )
+        .route("/api/tasks/{uid}/reset", post(reset_task))
+        .route("/api/blocks/{uid}", delete(reschedule_block))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), guard));
     Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
@@ -568,6 +570,36 @@ async fn change_controls(
         format!("/tasks/{}/controls", path_segment(&uid)),
         Some(Bytes::from(body)),
         Some(if_match.to_owned()),
+    )
+    .await
+}
+
+/// Resets one to-do, on an explicit request in the task area: the worker
+/// deletes its blocks that have begun, so that it is planned anew in full.
+async fn reset_task(State(app): State<Arc<App>>, Path(uid): Path<String>) -> Response {
+    if uid.is_empty() || uid.len() > MAX_UID {
+        return fail(StatusCode::NOT_FOUND, "no such open to-do");
+    }
+    forward(
+        app,
+        "POST",
+        format!("/tasks/{}/reset", path_segment(&uid)),
+        None,
+    )
+    .await
+}
+
+/// Reschedules one block, on an explicit request in the task area: the
+/// worker deletes it from the target calendar, so its time is planned anew.
+async fn reschedule_block(State(app): State<Arc<App>>, Path(uid): Path<String>) -> Response {
+    if uid.is_empty() || uid.len() > MAX_UID {
+        return fail(StatusCode::NOT_FOUND, "no such block");
+    }
+    forward(
+        app,
+        "DELETE",
+        format!("/blocks/{}", path_segment(&uid)),
+        None,
     )
     .await
 }

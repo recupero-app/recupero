@@ -166,6 +166,16 @@ impl Calendars {
             .map(|k| k.events().collect())
     }
 
+    /// Since when the events of one calendar are known, if its last read
+    /// succeeded.
+    pub fn known_from(&self, id: &str) -> Option<Timestamp> {
+        self.known
+            .get(id)
+            .filter(|k| k.current)
+            .and_then(|k| k.range)
+            .map(|(start, _)| start)
+    }
+
     /// Changes whenever an event changes, appears or disappears, in any
     /// calendar, except for the blocks in the target collection (under
     /// whatever calendar id), which the ledger keeps. Blocks another

@@ -193,6 +193,13 @@ events into your calendar. It replans when something changes. What works:
     starting within `planning.freeze_minutes` too.
   - A block you **delete or cancel** (`STATUS:CANCELLED`): the to-do is
     planned again at once, but not into that time.
+  - **Deleting is rescheduling, past blocks included.** A past block counts
+    as time spent on its to-do. Delete it (in any calendar app) and it no
+    longer does: the to-do gets that time again in a new slot, for example
+    when you entered an event over blocks afterwards because you were busy
+    then. To see this, the worker reads the calendars from the earliest
+    past block it keeps, at most 7 days back; older past blocks go by resetting
+    the to-do through recupero-web (see below).
   - A block whose marker you remove becomes an ordinary event.
   - **Done** is set in the task app only: when a to-do, subtask or
     checklist item is done (or a to-do deleted), its future blocks are
@@ -248,7 +255,14 @@ two.
   to the worker (`PUT /api/tasks/<uid>/controls`, read with
   `GET /api/tasks`). The worker reads the to-do fresh, changes only those
   properties and `LAST-MODIFIED`, and refuses with 409 if it was changed
-  meanwhile; the page then offers to read the list again. The browser never
+  meanwhile; the page then offers to read the list again. The task list
+  also holds the blocks of each to-do (`blocks`). Rescheduling a block
+  deletes it (`DELETE /api/blocks/<uid>`), so its time is planned anew;
+  resetting a to-do deletes all its blocks that have begun
+  (`POST /api/tasks/<uid>/reset`), so none of it counts as done any more,
+  for when a planned block was not used for the task. The worker deletes
+  only on such a request, only blocks that still have the `ETag` it knows
+  (else 409) and nothing in a dry run. The browser never
   talks to CalDAV and never sees a password. The task area is a PWA: a
   service worker (`ui/site/pwa/sw.js`) keeps the app shell, so it opens
   without a network and says it is offline there; it never keeps an answer
@@ -327,8 +341,10 @@ two.
 The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
 status, the current plan with titles, the categories in use on the server,
 the connection test, the preview and its temporary calendar, and the open
-to-dos with their controls (`/v1/tasks`, changed with
-`PUT /v1/tasks/<uid>/controls` and `If-Match`). The
+to-dos with their controls and blocks (`/v1/tasks`, changed with
+`PUT /v1/tasks/<uid>/controls` and `If-Match`), rescheduling a block
+(`DELETE /v1/blocks/<uid>`) and resetting a to-do
+(`POST /v1/tasks/<uid>/reset`). The
 documents are described in
 `crates/recupero-config/src/api.rs`. It listens on `127.0.0.1:8081` by
 default (`RECUPERO_API_ADDR`, `off` to turn it off); in Compose it listens

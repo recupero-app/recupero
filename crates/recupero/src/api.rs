@@ -11,7 +11,7 @@
 //! `instance.json` gives it, so whoever reaches the API cannot send a
 //! secret to a server of their choosing.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -26,13 +26,14 @@ use recupero_caldav::{
     patch_vtodo,
 };
 use recupero_config::api::{
-    API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CONTROL_CHANGES_PER_MINUTE, CaldavError,
-    CaldavResult, CaldavTest, Categories, CollectionInfo, ControlsChange, NewAccount,
-    PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar, PreviewRequest,
+    API_PREFIX, ApiError, BlocksDeleted, CALDAV_TESTS_PER_MINUTE, CONTROL_CHANGES_PER_MINUTE,
+    CaldavError, CaldavResult, CaldavTest, Categories, CollectionInfo, ControlsChange, NewAccount,
+    PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar, PreviewRequest, TaskBlock,
 };
 use recupero_config::api_key::authorizes;
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
 
+use crate::blocks::{Ledger, LedgerBlock};
 use crate::health::Heartbeat;
 use crate::http::{self, Request, Response};
 use crate::schedule::Scheduler;
@@ -59,6 +60,11 @@ pub struct Shared {
     tasks: Mutex<Option<Snapshot>>,
     /// When the changes of controls of the last minute were asked for.
     changes: Mutex<VecDeque<Instant>>,
+    /// The ledger of the target calendar after the last plan, for the
+    /// blocks of each to-do.
+    ledger: Mutex<Option<Ledger>>,
+    /// Hrefs of blocks deleted through the API, for the worker to take in.
+    gone: Mutex<BTreeSet<String>>,
     /// Tells the worker that a to-do was changed, so that it reads and
     /// plans at once.
     waker: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -90,6 +96,8 @@ impl Shared {
             tests: Mutex::new(VecDeque::new()),
             tasks: Mutex::new(None),
             changes: Mutex::new(VecDeque::new()),
+            ledger: Mutex::new(None),
+            gone: Mutex::new(BTreeSet::new()),
             waker: Mutex::new(None),
         })
     }
@@ -120,6 +128,16 @@ impl Shared {
             instance: instance.clone(),
             tasks,
         });
+    }
+
+    /// Keeps the ledger of the target calendar as the worker left it.
+    pub fn set_ledger(&self, ledger: Option<&Ledger>) {
+        *lock(&self.ledger) = ledger.cloned();
+    }
+
+    /// The hrefs of the blocks deleted through the API since the last call.
+    pub fn take_gone(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *lock(&self.gone))
     }
 
     /// What to call when a to-do was changed through the API.
@@ -359,9 +377,31 @@ fn route(shared: &Shared, request: &Request) -> Response {
             }
         }
         ("GET", "/tasks") => match lock(&shared.tasks).as_ref() {
-            Some(snapshot) => Response::json(200, &snapshot.list()),
+            Some(snapshot) => {
+                let mut list = snapshot.list();
+                if let Some(ledger) = lock(&shared.ledger).as_ref() {
+                    for entry in &mut list.tasks {
+                        entry.blocks = task_blocks(ledger, &entry.uid);
+                    }
+                }
+                Response::json(200, &list)
+            }
             None => error(503, "the worker has not read the task lists yet"),
         },
+        (method, p) if reset_path(p).is_some() => {
+            match (method, reset_path(p).and_then(percent_decode)) {
+                (_, None) => error(400, "invalid to-do UID in the path"),
+                ("POST", Some(uid)) => reset_task(shared, &uid, Timestamp::now()),
+                _ => error(405, "method not allowed"),
+            }
+        }
+        (method, p) if p.starts_with("/blocks/") => {
+            match (method, percent_decode(&p["/blocks/".len()..])) {
+                (_, None) => error(400, "invalid block UID in the path"),
+                ("DELETE", Some(uid)) => delete_block(shared, &uid),
+                _ => error(405, "method not allowed"),
+            }
+        }
         (method, p) if controls_path(p).is_some() => {
             match (method, controls_path(p).and_then(percent_decode)) {
                 (_, None) => error(400, "invalid to-do UID in the path"),
@@ -498,7 +538,7 @@ fn change_controls(shared: &Shared, uid: &str, request: &Request) -> Response {
         return error(409, "the to-do was changed meanwhile; read it again");
     }
     if changes.is_empty() {
-        return entry_response(&snapshot, uid);
+        return entry_response(shared, &snapshot, uid);
     }
     let patched = match patch_vtodo(&object.data, &as_patch(&changes), Timestamp::now()) {
         Ok(patched) => patched,
@@ -533,12 +573,137 @@ fn change_controls(shared: &Shared, uid: &str, request: &Request) -> Response {
     if let Some(wake) = lock(&shared.waker).as_ref() {
         wake();
     }
-    entry_response(&snapshot, uid)
+    entry_response(shared, &snapshot, uid)
 }
 
-fn entry_response(snapshot: &Snapshot, uid: &str) -> Response {
+/// The still encoded `UID` in a path `/tasks/<uid>/reset`.
+fn reset_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/tasks/")?
+        .strip_suffix("/reset")
+        .filter(|uid| !uid.is_empty() && !uid.contains('/'))
+}
+
+/// The blocks of the to-do `uid` in `ledger`, in time order.
+fn task_blocks(ledger: &Ledger, uid: &str) -> Vec<TaskBlock> {
+    let mut blocks: Vec<&LedgerBlock> = ledger.blocks.iter().filter(|b| b.task == uid).collect();
+    blocks.sort_by_key(|b| (b.start, b.end));
+    blocks
+        .into_iter()
+        .map(|b| TaskBlock {
+            uid: b.uid.clone(),
+            item: b.item.clone(),
+            travel: b.travel.clone(),
+            start: b.start.to_string(),
+            end: b.end.to_string(),
+            fixed: b.fixed,
+        })
+        .collect()
+}
+
+/// Reschedules one block: deletes it from the target calendar, so that
+/// its time is planned anew, as if the user had deleted it there.
+fn delete_block(shared: &Shared, uid: &str) -> Response {
+    let block = lock(&shared.ledger)
+        .as_ref()
+        .and_then(|l| l.blocks.iter().find(|b| b.uid == uid).cloned());
+    let Some(block) = block else {
+        return error(404, "no such block");
+    };
+    match delete_blocks(shared, &[block]) {
+        Ok(_) => Response::empty(204),
+        Err(response) => response,
+    }
+}
+
+/// Resets the open to-do `uid`: deletes its blocks that have begun at
+/// `now`, so that none of their time counts as done and it is planned
+/// anew in full.
+fn reset_task(shared: &Shared, uid: &str, now: Timestamp) -> Response {
+    let open = lock(&shared.tasks)
+        .as_ref()
+        .is_some_and(|s| s.open(uid).is_some());
+    if !open {
+        return error(404, "no such open to-do");
+    }
+    let begun: Vec<LedgerBlock> = lock(&shared.ledger)
+        .as_ref()
+        .map_or_default(|l| l.begun(uid, now).cloned().collect());
+    match delete_blocks(shared, &begun) {
+        Ok(deleted) => Response::json(200, &BlocksDeleted { deleted }),
+        Err(response) => response,
+    }
+}
+
+/// Deletes `blocks` from the target calendar, each only if it still has
+/// the `ETag` the ledger knows, and tells the worker. Stops at the first
+/// that fails; those deleted until then stay deleted.
+fn delete_blocks(shared: &Shared, blocks: &[LedgerBlock]) -> Result<u32, Response> {
+    let Some(instance) = lock(&shared.tasks).as_ref().map(|s| s.instance.clone()) else {
+        return Err(error(503, "the worker has not read the task lists yet"));
+    };
+    if instance.writing.dry_run {
+        return Err(error(
+            409,
+            "writing is off (dry run): Recupero deletes no blocks",
+        ));
+    }
+    if !allow(&shared.changes, CONTROL_CHANGES_PER_MINUTE, Instant::now()) {
+        return Err(error(429, "too many changes; try again in a minute"));
+    }
+    let Some(account) = instance
+        .target()
+        .and_then(|t| instance.accounts.iter().find(|a| a.id() == &t.account))
+    else {
+        return Err(error(409, "no target calendar is configured"));
+    };
+    let Ok(client) = client(&shared.agent, &shared.secrets_dir, account) else {
+        return Err(error(502, "the target calendar's account cannot be used"));
+    };
+    let mut deleted = 0;
+    let mut outcome = Ok(());
+    for block in blocks {
+        let Some(etag) = &block.etag else {
+            outcome = Err(error(
+                409,
+                "the block has no ETag, so it cannot be deleted safely; delete it in the calendar",
+            ));
+            break;
+        };
+        match client.delete(&block.href, etag) {
+            Ok(()) => {
+                lock(&shared.gone).insert(block.href.clone());
+                deleted += 1;
+            }
+            Err(e) if e.is_precondition_failed() => {
+                outcome = Err(error(409, "the block was changed meanwhile; read it again"));
+                break;
+            }
+            Err(e) => {
+                outcome = Err(error(
+                    502,
+                    format!("cannot delete the block: {}", log_error(&e)),
+                ));
+                break;
+            }
+        }
+    }
+    if deleted > 0 {
+        eprintln!("{deleted} block(s) deleted on request, to be planned anew");
+        if let Some(wake) = lock(&shared.waker).as_ref() {
+            wake();
+        }
+    }
+    outcome.map(|()| deleted)
+}
+
+fn entry_response(shared: &Shared, snapshot: &Snapshot, uid: &str) -> Response {
     match snapshot.entry(uid) {
-        Some(entry) => Response::json(200, &entry),
+        Some(mut entry) => {
+            if let Some(ledger) = lock(&shared.ledger).as_ref() {
+                entry.blocks = task_blocks(ledger, uid);
+            }
+            Response::json(200, &entry)
+        }
         None => error(404, "no such open to-do"),
     }
 }
@@ -867,6 +1032,7 @@ fn preview_calendar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
     use recupero_caldav::test_server::{Reply, TestServer, basic, password};
     use recupero_config::api::{TaskEntry, TaskList};
     use std::io::{Read, Write};
@@ -1611,6 +1777,172 @@ mod tests {
         }
         let status = call_headers(addr, "PUT", CONTROLS, &[("If-Match", "\"v0\"")], "{}").0;
         assert_eq!(status, 429);
+    }
+
+    const BLOCKS: &str = "/calendars/u/blocks/";
+
+    /// A target calendar that deletes every block but `stale`, which was
+    /// changed meanwhile (412).
+    fn blocks_server() -> TestServer {
+        TestServer::start(|seen| match seen.method.as_str() {
+            "DELETE" if seen.path.ends_with("stale.ics") => Reply::status(412),
+            "DELETE" => Reply::status(204),
+            _ => Reply::status(405),
+        })
+    }
+
+    fn ledger_block(uid: &str, task: &str, start: Timestamp, end: Timestamp) -> LedgerBlock {
+        LedgerBlock {
+            uid: uid.to_owned(),
+            href: format!("{BLOCKS}{uid}.ics"),
+            etag: Some("\"b1\"".to_owned()),
+            task: task.to_owned(),
+            item: None,
+            start,
+            end,
+            fixed: false,
+            sequence: 0,
+            hash: String::new(),
+            written: None,
+            travel: None,
+        }
+    }
+
+    /// The API with the to-do `t@1`, a target calendar on `server` and a
+    /// ledger with one past, one running and one future block of the to-do
+    /// and a past block of another one.
+    fn start_with_blocks(
+        server: &TestServer,
+        dry_run: bool,
+    ) -> (tempfile::TempDir, Arc<Shared>, SocketAddr, Arc<AtomicU64>) {
+        let (dir, shared, addr) = start();
+        std::fs::write(dir.path().join("pw"), "secret\n").unwrap();
+        let instance = parse(
+            serde_json::json!({
+                "schema_version": 2, "timezone": "UTC",
+                "accounts": [account("acc", &server.url(), "pw")],
+                "task_sources": [{"id": "todos", "account": "acc", "collection": "/calendars/u/tasks/"}],
+                "calendars": [{"id": "blocks", "account": "acc", "collection": BLOCKS, "role": "target"}],
+                "writing": {"dry_run": dry_run}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let task = parse_task("/calendars/u/tasks/t.ics", Some("\"v1\""), TODO)
+            .unwrap()
+            .unwrap();
+        *lock(&shared.tasks) = Some(Snapshot {
+            instance,
+            tasks: vec![("todos".to_owned(), task)],
+        });
+        let now = Timestamp::now();
+        let hours = |h: i64| now.checked_add(SignedDuration::from_hours(h)).unwrap();
+        let mut ledger = Ledger::new("acc", BLOCKS);
+        ledger.blocks = vec![
+            ledger_block("recupero-past", "t@1", hours(-26), hours(-25)),
+            ledger_block("recupero-running", "t@1", hours(-1), hours(1)),
+            ledger_block("recupero-future", "t@1", hours(25), hours(26)),
+            ledger_block("recupero-other", "other", hours(-26), hours(-25)),
+            ledger_block("stale", "t@2", hours(30), hours(31)),
+        ];
+        shared.set_ledger(Some(&ledger));
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        shared.set_waker(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        (dir, shared, addr, woken)
+    }
+
+    fn deleted_paths(server: &TestServer) -> Vec<String> {
+        server
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "DELETE")
+            .map(|s| s.path)
+            .collect()
+    }
+
+    #[test]
+    fn lists_the_blocks_of_each_to_do() {
+        let server = blocks_server();
+        let (_dir, _shared, addr, _) = start_with_blocks(&server, false);
+        let list: TaskList = serde_json::from_str(&call(addr, "GET", "/v1/tasks", "").1).unwrap();
+        let uids: Vec<&str> = list.tasks[0]
+            .blocks
+            .iter()
+            .map(|b| b.uid.as_str())
+            .collect();
+        assert_eq!(
+            uids,
+            ["recupero-past", "recupero-running", "recupero-future"]
+        );
+    }
+
+    #[test]
+    fn reschedules_a_block_by_deleting_it_and_wakes_the_worker() {
+        let server = blocks_server();
+        let (_dir, shared, addr, woken) = start_with_blocks(&server, false);
+
+        let (status, answer) = call(addr, "DELETE", "/v1/blocks/recupero-past", "");
+
+        assert_eq!(status, 204, "{answer}");
+        assert_eq!(
+            deleted_paths(&server),
+            [format!("{BLOCKS}recupero-past.ics")]
+        );
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            shared.take_gone(),
+            BTreeSet::from([format!("{BLOCKS}recupero-past.ics")])
+        );
+        assert_eq!(shared.take_gone(), BTreeSet::new());
+    }
+
+    #[test]
+    fn an_unknown_or_changed_block_is_not_deleted() {
+        let server = blocks_server();
+        let (_dir, shared, addr, woken) = start_with_blocks(&server, false);
+
+        assert_eq!(call(addr, "DELETE", "/v1/blocks/nope", "").0, 404);
+        assert_eq!(call(addr, "DELETE", "/v1/blocks/stale", "").0, 409);
+        assert_eq!(call(addr, "GET", "/v1/blocks/stale", "").0, 405);
+        assert_eq!(call(addr, "DELETE", "/v1/blocks/%zz", "").0, 400);
+
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        assert_eq!(shared.take_gone(), BTreeSet::new());
+    }
+
+    #[test]
+    fn resetting_a_to_do_deletes_its_blocks_that_have_begun() {
+        let server = blocks_server();
+        let (_dir, shared, addr, woken) = start_with_blocks(&server, false);
+
+        let (status, answer) = call(addr, "POST", "/v1/tasks/t%401/reset", "");
+
+        assert_eq!(status, 200, "{answer}");
+        let deleted: BlocksDeleted = serde_json::from_str(&answer).unwrap();
+        assert_eq!(deleted.deleted, 2);
+        let past = format!("{BLOCKS}recupero-past.ics");
+        let running = format!("{BLOCKS}recupero-running.ics");
+        assert_eq!(deleted_paths(&server), [past.clone(), running.clone()]);
+        assert_eq!(shared.take_gone(), BTreeSet::from([past, running]));
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+
+        assert_eq!(call(addr, "POST", "/v1/tasks/other/reset", "").0, 404);
+        assert_eq!(call(addr, "GET", "/v1/tasks/t%401/reset", "").0, 405);
+    }
+
+    #[test]
+    fn nothing_is_deleted_in_a_dry_run() {
+        let server = blocks_server();
+        let (_dir, _shared, addr, _) = start_with_blocks(&server, true);
+
+        assert_eq!(call(addr, "DELETE", "/v1/blocks/recupero-past", "").0, 409);
+        assert_eq!(call(addr, "POST", "/v1/tasks/t%401/reset", "").0, 409);
+
+        assert_eq!(deleted_paths(&server), Vec::<String>::new());
     }
 
     /// Changes the controls of a to-do of its own in the sandbox (any

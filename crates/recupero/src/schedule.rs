@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
 use jiff::civil::time;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Event, EventStatus, Task, agent};
 use recupero_config::api::{BlockView, BusyView, PlanView, TaskView};
 use recupero_config::{
@@ -32,6 +32,9 @@ use crate::worker::now;
 pub const PLAN_FILE_NAME: &str = "plan.json";
 /// Version of the `plan.json` format.
 pub const PLAN_SCHEMA_VERSION: u32 = 1;
+/// How far back the target calendar is read at most, to see which past
+/// blocks the user deleted: those no longer count as time spent.
+pub const LOOKBACK: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 pub struct Scheduler {
     calendars: Calendars,
@@ -49,6 +52,9 @@ pub struct Scheduler {
     persist: bool,
     /// The last plan as the UI shows it, with titles. Kept in memory only.
     view: Option<PlanView>,
+    /// Hrefs of blocks deleted through the API, until the ledger has
+    /// taken that in.
+    gone: BTreeSet<String>,
 }
 
 impl Scheduler {
@@ -77,6 +83,7 @@ impl Scheduler {
         Self {
             persist: true,
             view: None,
+            gone: BTreeSet::new(),
             calendars: Calendars::new(secrets_dir),
             agent: agent(),
             secrets_dir: secrets_dir.to_owned(),
@@ -107,20 +114,46 @@ impl Scheduler {
         let settings = settings(instance);
         let end = planner::horizon_end(&settings, now);
         let end = end.checked_add(settings.buffer).unwrap_or(end);
-        self.calendars.run(instance, now, end, heartbeat);
+        self.load_ledger(instance);
+        let from = self
+            .ledger
+            .as_ref()
+            .map_or(now, |l| l.read_from(now, LOOKBACK));
+        self.calendars.run(instance, from, end, heartbeat);
 
         let fingerprint = self.calendars.fingerprint();
         let mut changed = self.fingerprint.replace(fingerprint) != Some(fingerprint);
-        self.load_ledger(instance);
         if let (Some(target), Some(ledger)) = (instance.target(), &self.ledger)
             && let Some(events) = self.calendars.current_events(target.id.as_str())
         {
             let mut copy = ledger.clone();
             let units: BTreeSet<UnitKey> =
                 ledger.blocks.iter().map(blocks::LedgerBlock::key).collect();
-            changed |= blocks::reconcile(&mut copy, &events, &units, &BTreeSet::new(), now).any();
+            let reach = self.reach(target);
+            changed |=
+                blocks::reconcile_within(&mut copy, &events, &units, &BTreeSet::new(), now, &reach)
+                    .any();
         }
         changed
+    }
+
+    /// Takes in blocks deleted through the API, so that the next run drops
+    /// them from the ledger even if they lie before the read range.
+    pub fn forget(&mut self, hrefs: BTreeSet<String>) {
+        self.gone.extend(hrefs);
+    }
+
+    /// The ledger of the target calendar, once loaded.
+    pub fn ledger(&self) -> Option<&Ledger> {
+        self.ledger.as_ref()
+    }
+
+    /// How far the last read of `target` shows which blocks are gone.
+    fn reach(&self, target: &Calendar) -> blocks::Reach {
+        blocks::Reach {
+            from: self.calendars.known_from(target.id.as_str()),
+            gone: self.gone.clone(),
+        }
     }
 
     /// Plans `tasks` (with the id of their task source) around the blocks
@@ -346,9 +379,11 @@ impl Scheduler {
         purge: &BTreeSet<UnitKey>,
         now: Timestamp,
     ) -> bool {
+        let reach = target.map_or_default(|t| self.reach(t));
         let events = target.and_then(|t| self.calendars.current_events(t.id.as_str()));
         if let (Some(ledger), Some(events)) = (self.ledger.as_mut(), &events) {
-            let found = blocks::reconcile(ledger, events, open, purge, now);
+            let found = blocks::reconcile_within(ledger, events, open, purge, now, &reach);
+            self.gone.clear();
             // A preview changes only its own copy of the ledger.
             if found.any() && self.persist {
                 eprintln!(
@@ -1031,6 +1066,105 @@ mod tests {
         );
     }
 
+    /// Monday: three tasks had their blocks in the afternoon. At 23:00
+    /// the user enters an event over that time, as they were busy then;
+    /// that alone changes nothing, the blocks count as done. Deleting the
+    /// blocks gives the tasks new slots.
+    #[test]
+    fn deleted_past_blocks_give_their_tasks_new_slots() {
+        let instance = parse(CONFIG.as_bytes()).unwrap();
+        let tz = berlin();
+        let monday = date(2027, 1, 4);
+        let now = local(monday, 23, 0);
+        let names = ["a", "b", "c"];
+        let tasks: Vec<Task> = names
+            .iter()
+            .map(|n| {
+                let mut t = task(n);
+                t.estimate = Some(Estimate {
+                    duration: SignedDuration::from_hours(1),
+                    source: EstimateSource::EstimatedDuration,
+                });
+                t
+            })
+            .collect();
+        let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
+        let mut ledger = Ledger::new("home", "/c/main/");
+        for (n, name) in (0_i8..).zip(names) {
+            let uid = blocks::block_uid(name, u64::from(n.unsigned_abs()));
+            ledger.blocks.push(blocks::LedgerBlock {
+                href: format!("/c/main/{uid}.ics"),
+                uid,
+                etag: Some("\"1\"".into()),
+                task: name.into(),
+                item: None,
+                start: local(monday, 14 + n, 0),
+                end: local(monday, 15 + n, 0),
+                fixed: false,
+                sequence: 0,
+                hash: String::new(),
+                written: None,
+                travel: None,
+            });
+        }
+        let mut meeting = event(
+            DateValue::Instant(local(monday, 14, 0)),
+            DateValue::Instant(local(monday, 17, 0)),
+        );
+        meeting.href = "/c/main/meeting.ics".into();
+        let settings = settings(&instance);
+        let planned = |ledger: &Ledger| {
+            let tasks = planner_tasks(&instance, &tz, &refs, &ledger.spent(now));
+            let plan = planner::plan(&tasks, &[], &settings, now);
+            names.map(|name| {
+                plan.blocks
+                    .iter()
+                    .filter(|b| b.uid == name)
+                    .map(|b| {
+                        assert!(b.start >= now);
+                        b.end.duration_since(b.start)
+                    })
+                    .sum::<SignedDuration>()
+            })
+        };
+        let open: BTreeSet<UnitKey> = names.iter().map(|n| UnitKey::task(n)).collect();
+        let reach = blocks::Reach {
+            from: Some(local(monday, 7, 0)),
+            gone: BTreeSet::new(),
+        };
+
+        // The event entered afterwards: the blocks still count as done.
+        let blocks_and_meeting: Vec<Event> = ledger
+            .blocks
+            .iter()
+            .map(|b| {
+                let mut e = event(DateValue::Instant(b.start), DateValue::Instant(b.end));
+                e.href.clone_from(&b.href);
+                e.uid.clone_from(&b.uid);
+                e.recupero_task = Some(b.task.clone());
+                e
+            })
+            .chain([meeting.clone()])
+            .collect();
+        let read: Vec<&Event> = blocks_and_meeting.iter().collect();
+        let found =
+            blocks::reconcile_within(&mut ledger, &read, &open, &BTreeSet::new(), now, &reach);
+        assert_eq!(found.deleted, 0);
+        assert_eq!(planned(&ledger), [SignedDuration::ZERO; 3]);
+
+        // The user deletes the three blocks.
+        let found = blocks::reconcile_within(
+            &mut ledger,
+            &[&meeting],
+            &open,
+            &BTreeSet::new(),
+            now,
+            &reach,
+        );
+        assert_eq!(found.deleted, 3);
+        assert_eq!(planned(&ledger), [SignedDuration::from_hours(1); 3]);
+    }
+
     #[test]
     fn time_spent_in_past_blocks_counts_unless_the_percentage_says_more() {
         let hour = SignedDuration::from_hours(1);
@@ -1633,6 +1767,31 @@ mod tests {
         assert!(!changed);
         let writes = status.writes.unwrap();
         assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+
+        // 6. Later, a block that has passed counts as done. Deleted by
+        // hand, it no longer does: its task gets that time again.
+        let mut on_server = blocks_on_server();
+        on_server.sort_by_key(|e| span(e).0);
+        let past = on_server[0].clone();
+        let task = past.recupero_task.clone().unwrap();
+        let (start, end) = span(&past);
+        let later = end;
+        let planned = |scheduler: &mut Scheduler| {
+            scheduler.poll(&instance, later, &heartbeat);
+            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), later);
+            assert_eq!(status.error, None, "{status:?}");
+            plan.tasks
+                .iter()
+                .filter(|t| t.uid == task)
+                .map(|t| t.planned)
+                .sum::<SignedDuration>()
+        };
+        let before = planned(&mut scheduler);
+        client
+            .delete(&past.href, past.etag.as_deref().unwrap())
+            .unwrap();
+        let after = planned(&mut scheduler);
+        assert_eq!(after, before + end.duration_since(start));
     }
 
     /// Subtasks, checklists, rhythms and changes by hand against the
