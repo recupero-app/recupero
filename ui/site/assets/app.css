@@ -422,3 +422,34 @@ time { font-family: var(--mono); font-size: 0.9em; }
 	.rc-agenda > li { grid-template-columns: 1fr; gap: 0.3rem; }
 	.rc-switch { margin-left: 0; }
 }
+
+/* ---------- task area (pwa/) ---------- */
+
+/* Filter and Reload on one line; on narrow screens they wrap. */
+.rc-task-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem 0.75rem; margin: 0 0 0.75rem; }
+.rc-task-search { flex: 1 1 16rem; min-width: 0; }
+.rc-task-search label { margin-top: 0; }
+.rc-task-tools > button { margin: 0; }
+.rc-task-list { display: grid; gap: 0.5rem; max-width: 48rem; }
+/* A to-do: its title and what is set, open for the details and the form. */
+details.rc-task { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 0 0.9rem; min-width: 0; }
+details.rc-task > summary { cursor: pointer; padding: 0.6rem 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.75rem; }
+details.rc-task[open] { padding-bottom: 0.9rem; }
+details.rc-task[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 0.6rem; }
+.rc-task-title { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.rc-task-meta { display: inline-flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; color: var(--muted); font-size: 0.85rem; }
+.rc-task-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; background: var(--sunken); }
+.rc-task-set { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); color: var(--primary); }
+.rc-task-facts { margin-bottom: 0.6rem; font-size: 0.92rem; }
+.rc-task-facts dd { overflow-wrap: anywhere; min-width: 0; }
+.rc-task-summary { font-size: 0.9rem; }
+.rc-task-warnings { padding-left: 1.6rem; }
+/* The controls: two columns where there is room, one on narrow screens. */
+.rc-task-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1rem; margin-top: 0.25rem; }
+.rc-task-fields > legend { grid-column: 1 / -1; }
+.rc-task-field { min-width: 0; }
+.rc-task-field small { display: block; margin-top: 0.25rem; }
+.rc-task-label { display: block; font-weight: 600; font-size: 0.9rem; margin: 0.85rem 0 0.3rem; }
+.rc-task-times { display: flex; align-items: center; gap: 0.4rem; }
+.rc-task-times input { min-width: 0; }
+.rc-task-out:empty { display: none; }

@@ -1,7 +1,7 @@
 //! Recupero's configuration UI: serves the pages (Markdown with forms,
 //! rendered in the browser by markdown-pages.js) and a JSON API that edits
-//! `instance.json` and passes status, plan, connection tests and previews
-//! on from the worker's internal API.
+//! `instance.json` and passes status, plan, connection tests, previews and
+//! the to-dos with their controls on from the worker's internal API.
 
 // The library exists for the binary and its tests, not as a public API.
 #![allow(clippy::must_use_candidate, clippy::missing_panics_doc)]

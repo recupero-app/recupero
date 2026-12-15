@@ -7,6 +7,13 @@
 	const RC = window.RC = {};
 	const DRAFT_KEY = 'recupero-draft';
 	RC.page = new URLSearchParams(window.location.search).get('page') || '';
+	// The site's root, from where this script is (assets/): the same for the
+	// configuration at / and the task area at /pwa/.
+	RC.root = document.currentScript ? new URL('../', document.currentScript.src).pathname : '';
+	// Which area this page belongs to: 'settings' (the configuration) or
+	// 'tasks' (the task area, <html data-rc-area="tasks">).
+	RC.area = document.documentElement.dataset.rcArea || 'settings';
+	RC.loginUrl = RC.root + '?page=login';
 
 	/* ---------- texts (i18n hook) ---------- */
 
@@ -59,8 +66,8 @@
 
 	RC.session = { auth: 'totp', authenticated: false, csrf: null };
 
-	RC.api = async function (method, path, body) {
-		const headers = {};
+	RC.api = async function (method, path, body, extraHeaders) {
+		const headers = Object.assign({}, extraHeaders);
 		if (method !== 'GET') {
 			headers['X-CSRF-Token'] = RC.session.csrf || '';
 			if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -84,7 +91,7 @@
 			data = null;
 		}
 		if (response.status === 401 && RC.page !== 'login') {
-			window.location.href = '?page=login';
+			window.location.href = RC.loginUrl;
 		}
 		return { status: response.status, data: data };
 	};
@@ -278,20 +285,32 @@
 
 	RC.ready = (async function () {
 		try {
-			const response = await fetch('assets/i18n/' + RC.lang + '.json', { cache: 'no-cache' });
+			const response = await fetch(RC.root + 'assets/i18n/' + RC.lang + '.json', { cache: 'no-cache' });
 			RC.texts = await response.json();
 		} catch (e) {
 			RC.texts = {};
 		}
 		const { status, data } = await RC.api('GET', '/api/session');
 		if (status === 200 && data) RC.session = data;
+		// Not reachable (offline): stay on the page, which says so, rather
+		// than going to a login page that cannot load either.
+		RC.offline = status === 0;
+		if (RC.offline) return;
 		if (RC.session.auth !== 'none' && !RC.session.authenticated) {
-			if (RC.page !== 'login') window.location.href = '?page=login';
+			if (RC.page !== 'login' || RC.area !== 'settings') window.location.href = RC.loginUrl;
 			return;
 		}
 		const first = window.RecuperoEntry.firstPage(sessionStorage);
-		if (RC.page === 'login') return;
+		if (RC.page === 'login' && RC.area === 'settings') return;
 		const file = await RC.loadConfig();
+		// The task area needs a saved account; without one, set it up first.
+		if (RC.area === 'tasks') {
+			if (file && !window.RecuperoEntry.hasAccount(file)) {
+				window.location.replace(RC.root + '?page=accounts');
+				await new Promise(() => {});
+			}
+			return;
+		}
 		// A visit starts in the PWA area once an account is saved.
 		if (first && RC.page === '' && window.RecuperoEntry.hasAccount(file)) {
 			window.location.replace('pwa/');

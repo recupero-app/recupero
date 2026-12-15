@@ -3,9 +3,10 @@
 //! there.
 
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use recupero_web::auth::{base32, current_step, random, totp};
 use recupero_web::throttle::{Cidr, FIRST_LOCKOUT, FREE_FAILURES};
@@ -28,15 +29,17 @@ fn start(login: bool) -> Running {
 }
 
 fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
-    start_full(login, allowed_hosts, Vec::new())
+    start_full(login, allowed_hosts, Vec::new(), None)
 }
 
 /// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
-/// (empty: the default) and takes `X-Forwarded-For` from `trusted_proxies`.
+/// (empty: the default), takes `X-Forwarded-For` from `trusted_proxies`
+/// and calls the worker at `worker_url` (none: a worker that is not there).
 fn start_full(
     login: bool,
     allowed_hosts: &[&str],
     trusted_proxies: Vec<Cidr>,
+    worker_url: Option<&str>,
 ) -> Result<Running, String> {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");
@@ -65,8 +68,8 @@ fn start_full(
         config_dir: config.clone(),
         state_dir: state,
         site_dir: site,
-        // Nothing listens there.
-        worker_url: "http://127.0.0.1:9".to_owned(),
+        // By default nothing listens there.
+        worker_url: worker_url.unwrap_or("http://127.0.0.1:9").to_owned(),
         api_key_file: dir.path().join("api-key"),
         login: login.then(|| {
             (
@@ -666,6 +669,7 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
         true,
         &["ui.example.org", "127.0.0.1"],
         vec!["127.0.0.1/32".parse().unwrap()],
+        None,
     )
     .unwrap();
     let (status, headers, owner) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
@@ -692,4 +696,243 @@ fn the_task_area_is_served_next_to_the_configuration() {
     assert_eq!((config, pwa), (200, 200));
     assert!(config_body.contains("<title>UI</title>"), "{config_body}");
     assert!(pwa_body.contains("<title>PWA</title>"), "{pwa_body}");
+}
+
+/// What the fake worker saw of one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    line: String,
+    authorization: String,
+    if_match: String,
+    body: String,
+}
+
+/// A worker that answers every request with the next of `answers` (status,
+/// body, `ETag` or none) and keeps what it saw of each.
+fn fake_worker(
+    answers: Vec<(u16, &'static str, Option<&'static str>)>,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let (mut authorization, mut if_match, mut length) = (String::new(), String::new(), 0);
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let Some((name, value)) = header.trim_end().split_once(':') else {
+                    break;
+                };
+                let value = value.trim().to_owned();
+                match name.to_ascii_lowercase().as_str() {
+                    "authorization" => authorization = value,
+                    "if-match" => if_match = value,
+                    "content-length" => length = value.parse().unwrap(),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            log.lock().unwrap().push(Seen {
+                line: line.trim_end().to_owned(),
+                authorization,
+                if_match,
+                body: String::from_utf8(body).unwrap(),
+            });
+            let (status, body, etag) = answers.next().unwrap_or((500, "{}", None));
+            let etag = etag.map_or_default(|e| format!("ETag: {e}\r\n"));
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, seen)
+}
+
+fn start_with_worker(
+    answers: Vec<(u16, &'static str, Option<&'static str>)>,
+) -> (Running, Arc<Mutex<Vec<Seen>>>) {
+    let (url, seen) = fake_worker(answers);
+    (start_full(true, &[], Vec::new(), Some(&url)).unwrap(), seen)
+}
+
+const TASKS: &str = r#"{"tasks":[{"uid":"t@1","source":"todos","title":"Write","etag":"\"v1\"","categories":[],"controls":{"split":true},"effective":{"excluded":false,"context":"work","split":true,"travel_before_minutes":0,"travel_after_minutes":0},"warnings":[]}]}"#;
+const ENTRY: &str = r#"{"uid":"t@1","source":"todos","title":"Write","etag":"\"v2\"","categories":[],"controls":{"split":false},"effective":{"excluded":false,"context":"work","split":false,"travel_before_minutes":0,"travel_after_minutes":0},"warnings":[]}"#;
+
+#[test]
+fn the_task_list_comes_from_the_worker_with_its_key() {
+    // Arrange
+    let (ui, seen) = start_with_worker(vec![(200, TASKS, None)]);
+    let (cookie, _) = ui.login();
+
+    // Act
+    let (status, headers, body) = ui.send("GET", "/api/tasks", &[("Cookie", &cookie)], None);
+
+    // Assert
+    assert_eq!(status, 200);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body, serde_json::from_str::<Value>(TASKS).unwrap());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].line, "GET /v1/tasks HTTP/1.1");
+    assert_eq!(seen[0].authorization, format!("Bearer {}", "k".repeat(64)));
+}
+
+#[test]
+fn a_change_of_controls_goes_to_the_worker_with_if_match() {
+    // Arrange
+    let (ui, seen) = start_with_worker(vec![(200, ENTRY, Some("\"w2\""))]);
+    let (cookie, csrf) = ui.login();
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+        ("If-Match", "\"v1\""),
+    ];
+
+    // Act: a UID with characters that must stay in one path segment.
+    let (status, answer_headers, body) = ui.send(
+        "PUT",
+        "/api/tasks/t%401%2F%20x/controls",
+        &headers,
+        Some(json!({"split": false, "day": null})),
+    );
+
+    // Assert
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["etag"], "\"v2\"");
+    assert_eq!(answer_headers["etag"], "\"w2\"");
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        vec![Seen {
+            line: "PUT /v1/tasks/t%401%2F%20x/controls HTTP/1.1".to_owned(),
+            authorization: format!("Bearer {}", "k".repeat(64)),
+            if_match: "\"v1\"".to_owned(),
+            body: r#"{"split":false,"day":null}"#.to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn the_workers_refusals_of_a_change_are_passed_on() {
+    // Arrange: a stale ETag, too many changes, an unknown context.
+    let (ui, seen) = start_with_worker(vec![
+        (
+            409,
+            r#"{"error":"the to-do was changed meanwhile; read it again"}"#,
+            None,
+        ),
+        (
+            429,
+            r#"{"error":"too many changes; try again in a minute"}"#,
+            None,
+        ),
+        (
+            400,
+            r#"{"error":"no such context","path":"/context"}"#,
+            None,
+        ),
+    ]);
+    let (cookie, csrf) = ui.login();
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+        ("If-Match", "\"v0\""),
+    ];
+    let put = || {
+        ui.send(
+            "PUT",
+            "/api/tasks/t%401/controls",
+            &headers,
+            Some(json!({"context": "x"})),
+        )
+    };
+
+    // Act
+    let answers = [put(), put(), put()];
+
+    // Assert
+    let got: Vec<(u16, Value)> = answers
+        .into_iter()
+        .map(|(s, _, b)| (s, b["error"].clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (409, json!("the to-do was changed meanwhile; read it again")),
+            (429, json!("too many changes; try again in a minute")),
+            (400, json!("no such context")),
+        ]
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_change_of_controls_is_checked_before_it_reaches_the_worker() {
+    // Arrange
+    let (ui, seen) = start_with_worker(Vec::new());
+    let (cookie, csrf) = ui.login();
+    let path = "/api/tasks/t%401/controls";
+    let all = [
+        ("Cookie", cookie.as_str()),
+        ("X-CSRF-Token", csrf.as_str()),
+        ("Origin", ui.base.as_str()),
+        ("If-Match", "\"v1\""),
+    ];
+    let without = |name: &str| {
+        all.iter()
+            .copied()
+            .filter(|(k, _)| *k != name)
+            .collect::<Vec<_>>()
+    };
+    let ok = json!({"split": true});
+
+    // Act and assert
+    assert_eq!(
+        ui.send("PUT", path, &without("Cookie"), Some(ok.clone())).0,
+        401
+    );
+    assert_eq!(
+        ui.send("PUT", path, &without("X-CSRF-Token"), Some(ok.clone()))
+            .0,
+        403
+    );
+    let foreign = [("Origin", "http://evil.example"), all[0], all[1], all[3]];
+    assert_eq!(ui.send("PUT", path, &foreign, Some(ok.clone())).0, 403);
+    let (status, _, body) = ui.send("PUT", path, &without("If-Match"), Some(ok.clone()));
+    assert_eq!(
+        (status, body["error"].as_str().unwrap().contains("If-Match")),
+        (428, true)
+    );
+    let twice = [all[0], all[1], all[2], all[3], ("If-Match", "\"v2\"")];
+    assert_eq!(ui.send("PUT", path, &twice, Some(ok.clone())).0, 428);
+    assert_eq!(
+        ui.send("PUT", path, &all, Some(json!({"colour": "red"}))).0,
+        422
+    );
+    assert_eq!(
+        ui.send("PUT", path, &all, Some(json!({"split": "yes"}))).0,
+        422
+    );
+    let long = format!("/api/tasks/{}/controls", "u".repeat(2000));
+    assert_eq!(ui.send("PUT", &long, &all, Some(ok.clone())).0, 404);
+    assert_eq!(ui.send("POST", path, &all, Some(ok.clone())).0, 405);
+    let big = json!({"context": "x".repeat(8 * 1024)});
+    assert_eq!(ui.send_oversized("PUT", path, &all, &big), 413);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing reached the worker"
+    );
 }

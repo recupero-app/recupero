@@ -1,6 +1,8 @@
 {
 	"name": "Recupero",
 	"short_name": "Recupero",
+	"description": "Your open to-dos and how Recupero plans them",
+	"id": "./",
 	"start_url": "./",
 	"scope": "./",
 	"display": "standalone",

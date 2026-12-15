@@ -17,13 +17,13 @@ use axum::http::uri::Authority;
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
 use recupero_config::VERSION;
-use recupero_config::api::CaldavTest;
+use recupero_config::api::{CaldavTest, ControlsChange};
 
 use crate::auth::{self, Auth, LoginError, Mode};
 use crate::hosts::AllowedHosts;
@@ -35,7 +35,8 @@ use crate::worker::Worker;
 /// Largest request body: a configuration with room to spare.
 const MAX_BODY: usize = 1024 * 1024;
 
-/// Largest body of a small request (login, restore): a few fields.
+/// Largest body of a small request (login, restore, the controls of a
+/// to-do): a few fields.
 const MAX_SMALL_BODY: usize = 4 * 1024;
 
 /// The Content Security Policy of every answer: everything from the UI
@@ -72,6 +73,11 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/preview", post(preview))
         .route("/api/preview/{id}", delete(discard_preview))
+        .route("/api/tasks", get(worker_tasks))
+        .route(
+            "/api/tasks/{uid}/controls",
+            put(change_controls).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
+        )
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), guard));
     Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
@@ -460,18 +466,110 @@ async fn forward(
     path: String,
     body: Option<Bytes>,
 ) -> Response {
-    let result =
-        tokio::task::spawn_blocking(move || app.worker.call(method, &path, body.as_deref())).await;
+    forward_if_match(app, method, path, body, None).await
+}
+
+/// Like [`forward`], with `If-Match` passed on to the worker and the
+/// `ETag` of its answer back.
+async fn forward_if_match(
+    app: Arc<App>,
+    method: &'static str,
+    path: String,
+    body: Option<Bytes>,
+    if_match: Option<String>,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        app.worker
+            .call_if_match(method, &path, body.as_deref(), if_match.as_deref())
+    })
+    .await;
     match result {
-        Ok(Ok((status, body))) => (
-            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-            [(header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
+        Ok(Ok(reply)) => {
+            let mut response = (
+                StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                [(header::CONTENT_TYPE, "application/json")],
+                reply.body,
+            )
+                .into_response();
+            if let Some(etag) = reply.etag.and_then(|e| HeaderValue::from_str(&e).ok()) {
+                response.headers_mut().insert(header::ETAG, etag);
+            }
+            response
+        }
         Ok(Err(e)) => fail(StatusCode::BAD_GATEWAY, &e),
         Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"),
     }
+}
+
+/// Longest `UID` of a to-do whose controls can be changed, and longest
+/// `ETag` taken as `If-Match`.
+const MAX_UID: usize = 1024;
+const MAX_ETAG: usize = 256;
+
+/// A path segment percent-encoded: everything but the unreserved
+/// characters of RFC 3986, so a `UID` with `/`, `%` or spaces stays one
+/// segment.
+fn path_segment(s: &str) -> String {
+    use std::fmt::Write as _;
+    s.bytes()
+        .fold(String::with_capacity(s.len()), |mut out, b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                out.push(char::from(b));
+            } else {
+                let _ = write!(out, "%{b:02X}");
+            }
+            out
+        })
+}
+
+/// The open to-dos with their controls, as the worker last read them.
+async fn worker_tasks(State(app): State<Arc<App>>) -> Response {
+    forward(app, "GET", "/tasks".into(), None).await
+}
+
+/// Changes the controls of one to-do, on an explicit save in the task
+/// area only. The worker reads the to-do fresh and writes it only if it
+/// still has the `ETag` sent as `If-Match`; the request is checked here
+/// and passed on as parsed.
+async fn change_controls(
+    State(app): State<Arc<App>>,
+    Path(uid): Path<String>,
+    headers: HeaderMap,
+    body: JsonBody<ControlsChange>,
+) -> Response {
+    let mut values = headers.get_all(header::IF_MATCH).iter();
+    let if_match = match (values.next(), values.next()) {
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.len() <= MAX_ETAG),
+        _ => None,
+    };
+    let Some(if_match) = if_match else {
+        return fail(
+            StatusCode::PRECONDITION_REQUIRED,
+            "If-Match with the to-do's ETag is required; read the task list again",
+        );
+    };
+    if uid.is_empty() || uid.len() > MAX_UID {
+        return fail(StatusCode::NOT_FOUND, "no such open to-do");
+    }
+    let change = match body {
+        Ok(Json(change)) => change,
+        Err(e) => return rejected(&e),
+    };
+    let Ok(body) = serde_json::to_vec(&change) else {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed");
+    };
+    forward_if_match(
+        app,
+        "PUT",
+        format!("/tasks/{}/controls", path_segment(&uid)),
+        Some(Bytes::from(body)),
+        Some(if_match.to_owned()),
+    )
+    .await
 }
 
 async fn worker_status(State(app): State<Arc<App>>) -> Response {

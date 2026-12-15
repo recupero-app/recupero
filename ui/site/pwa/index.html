@@ -1,24 +1,36 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-rc-area="tasks">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="referrer" content="no-referrer">
-	<!-- The PWA area of recupero-web, where a visit starts after the login.
-	     A placeholder: fine-tuning single tasks comes later. -->
+	<!-- The task area of recupero-web, where a visit starts after the login:
+	     the same shell as the configuration (../index.html), rendered by
+	     markdown-pages.js from README.md, header.md, menu.json and footer.md
+	     in this folder. The server sends the Content Security Policy as a
+	     header: everything from this site only, nothing inline. -->
 	<title>Recupero</title>
 	<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 	<link rel="manifest" href="manifest.webmanifest">
 	<link rel="stylesheet" href="../assets/app.css">
-	<script src="../assets/entry.js"></script>
-	<script src="pwa.js"></script>
+	<script src="../markdown-pages.js"></script>
+	<script src="../assets/setup.js"></script>
 </head>
 <body>
-	<main class="rc-content" id="rc-pwa" hidden>
-		<h1>Recupero</h1>
-		<p>Fine-tuning single tasks is not available yet.</p>
-		<p><a href="../">Settings</a></p>
-	</main>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<div class="rc-layout">
+		<header id="sidebar"></header>
+		<div class="rc-content">
+			<main id="main" tabindex="-1"><p aria-busy="true">Loading…</p></main>
+			<footer></footer>
+		</div>
+	</div>
 	<noscript><p>Recupero needs JavaScript.</p></noscript>
+	<script src="../assets/entry.js"></script>
+	<script src="../assets/api.js"></script>
+	<script src="../assets/help.js"></script>
+	<script src="../assets/version.js"></script>
+	<script src="tasks.js"></script>
+	<script src="pwa.js"></script>
 </body>
 </html>
