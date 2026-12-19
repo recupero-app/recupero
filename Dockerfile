@@ -8,7 +8,7 @@
 # The site of the UI: markdown-pages.js and its libraries, pinned in
 # ui/package-lock.json, plus the pages in ui/site. Platform-independent, so
 # it is built once on the build machine.
-FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS site
+FROM --platform=$BUILDPLATFORM node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS site
 # npm fetches markdown-pages.js from its git tag.
 RUN apk add --no-cache git
 WORKDIR /ui
