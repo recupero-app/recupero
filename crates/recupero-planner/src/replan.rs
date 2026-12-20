@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::state::{State, round_up};
-use crate::{Busy, Plan, Settings, Split, Task, Travel, assemble, schedule};
+use crate::{Busy, Movable, Plan, Settings, Split, Task, Travel, assemble, schedule};
 
 /// A block that is already in the calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,12 @@ pub struct Avoid {
 ///   context and the task's [window](Task::window), after the task's start
 ///   and before its due date and [latest end](Task::latest_end), is no
 ///   longer than its [longest part](Task::max_part), and is not in a time
-///   the task must [avoid](Avoid).
+///   the task must [avoid](Avoid). It is checked when its task's turn comes
+///   in the order of [`plan`](crate::plan): a task that is overdue or has a
+///   higher priority goes first and may take its time, unless that makes a
+///   due date fail. Blocks of tasks of the same rank stay for each other. A
+///   task keeps its own blocks that still fit and does not move them
+///   earlier, not even past blocks of a lower rank.
 /// - Blocks of tasks that are not in `tasks` (completed, cancelled,
 ///   deleted) are dropped, unless they are running.
 /// - What a task still needs is planned into the free time, no block
@@ -211,31 +216,36 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         }
     }
 
+    // A movable block is kept, if it still fits, when its task's turn
+    // comes: tasks of a higher rank go first and may take its time.
+    let mut kept_movable: Vec<Vec<(Timestamp, Timestamp, usize)>> = vec![Vec::new(); tasks.len()];
     for i in movable {
         let e = &existing[i];
-        let t = index[e.uid.as_str()];
+        kept_movable[index[e.uid.as_str()]].push((e.start, e.end, i));
+    }
+    let fits = |state: &State<'_>, t: usize, start: Timestamp, end: Timestamp, kept| {
         let task = &tasks[t];
-        let length = e.end.duration_since(e.start);
+        let length = end.duration_since(start);
+        let so_far = taken[t] + kept;
         let shape = match task.worked_in() {
             Some(rhythm) => length <= rhythm.max_unit(settings.min_block),
             None => {
                 task.part_limit().is_none_or(|max| length <= max)
                     && (matches!(task.split_with(settings.min_block), Split::Yes { .. })
-                        || (length == task.duration && taken[t] == SignedDuration::ZERO))
+                        || (length == task.duration && so_far == SignedDuration::ZERO))
             }
         };
-        let fits = task.context < settings.contexts.len()
-            && task.earliest_start.is_none_or(|s| e.start >= s)
-            && task.due.is_none_or(|due| due <= now || e.end <= due)
-            && taken[t] + length <= task.duration
+        task.context < settings.contexts.len()
+            && task.earliest_start.is_none_or(|s| start >= s)
+            && task.due.is_none_or(|due| due <= now || end <= due)
+            && so_far + length <= task.duration
             && shape
-            && room(&state, task, e.start, e.end);
-        if fits {
-            state.commit(task, &[(e.start, e.end)]);
-            blocks[t].push((e.start, e.end, Some(i)));
-            taken[t] += length;
-        }
-    }
+            && room(state, task, start, end)
+    };
+    let movable = Movable {
+        blocks: kept_movable,
+        fits: &fits,
+    };
 
     // Plan what is still missing, not before the frozen time.
     let rest: Vec<Task> = tasks
@@ -250,8 +260,11 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
             ..task.clone()
         })
         .collect();
-    for (t, placed) in schedule(&mut state, &rest, now).into_iter().enumerate() {
-        blocks[t].extend(placed.into_iter().map(|(s, e)| (s, e, None)));
+    for (t, placed) in schedule(&mut state, &rest, now, Some(&movable))
+        .into_iter()
+        .enumerate()
+    {
+        blocks[t].extend(placed);
     }
     for list in &mut blocks {
         list.sort_by_key(|b| b.0);

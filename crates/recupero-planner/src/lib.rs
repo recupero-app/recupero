@@ -24,6 +24,11 @@
 //! break deadlines. The check combines both at a cost that does not matter
 //! for the few dozen tasks of one person (a few milliseconds).
 //!
+//! [`replan`] keeps this order around the blocks already in the calendar:
+//! a movable block is kept when its task's turn comes, so a task that is
+//! overdue or has a higher priority may take its time first. Tasks of the
+//! same rank (overdue, priority) keep their blocks for each other.
+//!
 //! # Limits per task
 //!
 //! A task may narrow where its blocks go:
@@ -401,29 +406,47 @@ impl Outcome {
 #[must_use]
 pub fn plan(tasks: &[Task], busy: &[Busy], settings: &Settings, now: Timestamp) -> Plan {
     let mut state = State::new(settings, busy, now);
-    let placed = schedule(&mut state, tasks, now);
-    let blocks: Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> = placed
-        .into_iter()
-        .map(|b| b.into_iter().map(|(s, e)| (s, e, None)).collect())
-        .collect();
+    let blocks = schedule(&mut state, tasks, now, None);
     assemble(tasks, &blocks, now, state.end())
+}
+
+/// Whether a task may keep one of its movable blocks: arguments `state`,
+/// the task's index, `start`, `end` and how much of its movable blocks it
+/// keeps already.
+pub(crate) type Keeps<'a> =
+    dyn Fn(&State<'_>, usize, Timestamp, Timestamp, SignedDuration) -> bool + 'a;
+
+/// Blocks already in the calendar that a task may keep when its turn comes,
+/// see [`replan`].
+pub(crate) struct Movable<'a> {
+    /// Per task: its movable blocks, sorted by start, each with the index
+    /// of the existing block it is.
+    pub(crate) blocks: Vec<Vec<(Timestamp, Timestamp, usize)>>,
+    pub(crate) fits: &'a Keeps<'a>,
 }
 
 /// Places `tasks` one after the other into what `state` leaves free, in
 /// the order described in the crate documentation, and takes their time.
-/// Returns the blocks per task.
+/// Returns the blocks per task, each with the index of the existing block
+/// it is, if any.
+///
+/// With `movable`, a task keeps those of its movable blocks that still fit
+/// when its turn comes (see [`turn`]), so that a task of a higher
+/// [rank](rank) may take the time of blocks of a lower one.
 pub(crate) fn schedule(
     state: &mut State<'_>,
     tasks: &[Task],
     now: Timestamp,
-) -> Vec<Vec<(Timestamp, Timestamp)>> {
+    movable: Option<&Movable<'_>>,
+) -> Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> {
+    let movable = movable.filter(|m| m.blocks.iter().any(|b| !b.is_empty()));
     let contexts = state.context_count();
     let mut pending: Vec<usize> = (0..tasks.len())
         .filter(|&i| tasks[i].duration.is_positive() && tasks[i].context < contexts)
         .collect();
     pending.sort_by(|&a, &b| order_key(&tasks[a], now).cmp(&order_key(&tasks[b], now)));
 
-    let mut placed: Vec<Vec<(Timestamp, Timestamp)>> = vec![Vec::new(); tasks.len()];
+    let mut placed: Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> = vec![Vec::new(); tasks.len()];
 
     while !pending.is_empty() {
         let deadlines: Vec<usize> = pending
@@ -435,14 +458,14 @@ pub(crate) fn schedule(
 
         let mut chosen = None;
         for (pos, &i) in pending.iter().enumerate() {
-            let blocks = state.place(&tasks[i], now);
+            let blocks = turn(state, tasks, i, &pending, now, movable);
             if baseline.is_empty() {
                 chosen = Some((pos, blocks));
                 break;
             }
             let mut trial = state.clone();
-            trial.commit(&tasks[i], &blocks);
-            if baseline.contains(&i) && !meets_due(&tasks[i], &blocks) {
+            trial.commit(&tasks[i], &spans(&blocks));
+            if baseline.contains(&i) && !meets_due(&tasks[i], &spans(&blocks)) {
                 continue;
             }
             let rest: Vec<usize> = deadlines.iter().copied().filter(|&d| d != i).collect();
@@ -459,13 +482,96 @@ pub(crate) fn schedule(
                 .iter()
                 .position(|&i| has_open_deadline(&tasks[i], now))
                 .unwrap_or(0);
-            (pos, state.place(&tasks[pending[pos]], now))
+            (
+                pos,
+                turn(state, tasks, pending[pos], &pending, now, movable),
+            )
         });
         let i = pending.remove(pos);
-        state.commit(&tasks[i], &blocks);
+        state.commit(&tasks[i], &spans(&blocks));
         placed[i] = blocks;
     }
     placed
+}
+
+/// Where task `i` goes when its turn comes, each block with the index of
+/// the existing block it is, if any.
+///
+/// Without movable blocks: the earliest fit. With them, the movable blocks
+/// of the other `pending` tasks of the same or a higher [rank](rank) are
+/// held for them, as far as they still fit; those of a lower rank are free
+/// to take. Task `i` keeps those of its own movable blocks that still fit
+/// and gets the rest at the earliest fit.
+///
+/// A task does not move its own blocks earlier, even past blocks of a lower
+/// rank: those may have been planned into time that was free then, and a
+/// swap on the next run would move both again for nothing.
+fn turn(
+    state: &State<'_>,
+    tasks: &[Task],
+    i: usize,
+    pending: &[usize],
+    now: Timestamp,
+    movable: Option<&Movable<'_>>,
+) -> Vec<(Timestamp, Timestamp, Option<usize>)> {
+    let fresh = |state: &State<'_>, task: &Task| -> Vec<(Timestamp, Timestamp, Option<usize>)> {
+        state
+            .place(task, now)
+            .into_iter()
+            .map(|(s, e)| (s, e, None))
+            .collect()
+    };
+    let Some(movable) = movable else {
+        return fresh(state, &tasks[i]);
+    };
+    let own = rank(&tasks[i], now);
+    let mut held = state.clone();
+    for &p in pending.iter().filter(|&&p| p != i) {
+        if rank(&tasks[p], now) <= own {
+            keep(&mut held, tasks, p, movable);
+        }
+    }
+
+    let mut blocks = keep(&mut held, tasks, i, movable);
+    let rest = Task {
+        duration: (tasks[i].duration - total(&spans(&blocks))).max(SignedDuration::ZERO),
+        ..tasks[i].clone()
+    };
+    if rest.duration.is_positive() {
+        blocks.extend(fresh(&held, &rest));
+    }
+    blocks.sort_by_key(|b| b.0);
+    blocks
+}
+
+/// Keeps those movable blocks of task `t` that still fit in `state`, in the
+/// order of their start, and takes their time.
+fn keep(
+    state: &mut State<'_>,
+    tasks: &[Task],
+    t: usize,
+    movable: &Movable<'_>,
+) -> Vec<(Timestamp, Timestamp, Option<usize>)> {
+    let mut kept = Vec::new();
+    let mut taken = SignedDuration::ZERO;
+    for &(start, end, index) in &movable.blocks[t] {
+        if (movable.fits)(state, t, start, end, taken) {
+            state.commit(&tasks[t], &[(start, end)]);
+            kept.push((start, end, Some(index)));
+            taken += end.duration_since(start);
+        }
+    }
+    kept
+}
+
+fn spans(blocks: &[(Timestamp, Timestamp, Option<usize>)]) -> Vec<(Timestamp, Timestamp)> {
+    blocks.iter().map(|&(s, e, _)| (s, e)).collect()
+}
+
+fn total(blocks: &[(Timestamp, Timestamp)]) -> SignedDuration {
+    blocks.iter().fold(SignedDuration::ZERO, |sum, (s, e)| {
+        sum + e.duration_since(*s)
+    })
 }
 
 /// The plan from the blocks of every task (with the index of the existing
@@ -537,6 +643,13 @@ fn outcome(
         finish,
         outcome,
     }
+}
+
+/// The part of the main order by which a task may take the time of movable
+/// blocks of others: overdue, then priority. Lower goes first.
+fn rank(task: &Task, now: Timestamp) -> (bool, u8) {
+    let (not_overdue, priority, ..) = order_key(task, now);
+    (not_overdue, priority)
 }
 
 /// Sort key of the main order: overdue, priority, due date, UID.
