@@ -338,7 +338,10 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.deepEqual(titles, [TASKS[0].title, TASKS[1].title]);
 		assert.ok(await page.locator('h1 + button.rc-help-toggle').isVisible(), 'help next to the heading');
 		assert.equal(new URL(await page.locator('#sidebar a.rc-switch').evaluate((a) => a.href)).pathname, '/');
-		assert.match(await page.locator('details.rc-task').nth(0).locator('summary').textContent(), /2 set/);
+		// One tag per control that is set, none for a to-do without any.
+		const tags = (item) => item.locator('summary .rc-task-set').allTextContents();
+		assert.deepEqual(await tags(page.locator('details.rc-task').nth(0)), ['context: work', 'shortest part: 30 min']);
+		assert.deepEqual(await tags(page.locator('details.rc-task').nth(1)), []);
 
 		// Open, every field has a name, nothing is wider than the window.
 		const first = page.locator('details.rc-task').nth(0);
@@ -352,10 +355,13 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 					.filter((el) => !(el.labels && el.labels.length) && !el.getAttribute('aria-label')).length,
 				outside: [...document.querySelectorAll('details.rc-task[open] input, details.rc-task[open] select')]
 					.filter((el) => el.getBoundingClientRect().right > document.querySelector('details.rc-task[open]').getBoundingClientRect().right + 1).length,
+				tagsOutside: [...document.querySelectorAll('details.rc-task .rc-task-set')]
+					.filter((el) => el.getBoundingClientRect().right > el.closest('details').getBoundingClientRect().right + 1).length,
 			}));
 			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
 			assert.equal(m.unnamed, 0, `${width}px: every field has a name`);
 			assert.equal(m.outside, 0, `${width}px: fields inside the to-do`);
+			assert.equal(m.tagsOutside, 0, `${width}px: tags wrap inside the to-do`);
 		}
 		assert.equal(await first.getByLabel('Shortest part').inputValue(), '30 min');
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Not set \(now: work\)/);
@@ -381,7 +387,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(puts[0].ifMatch, '"v1"');
 		assert.deepEqual(puts[0].body, { split: false, min_part_minutes: 45 });
 		assert.equal(await again.getByLabel('Shortest part').inputValue(), '45 min');
-		assert.match(await again.locator('summary').textContent(), /3 set/);
+		assert.deepEqual(await tags(again), ['context: work', 'never split', 'shortest part: 45 min']);
 
 		// The filter keeps what is not saved yet.
 		const second = page.locator('details.rc-task[data-uid="plants@1"]');

@@ -97,17 +97,32 @@ test('a save sends only what changed: new values set, cleared ones null', () => 
 	assert.deepStrictEqual(T.changes(before, before), {});
 });
 
-test('the summary names every control that is set', () => {
-	const all = T.summary({
+test('the summary has one tag per control that is set, named like its field', () => {
+	// Arrange
+	const controls = {
 		exclude: true, context: 'work', split: false, min_part_minutes: 15, max_part_minutes: 60,
 		rhythm: 'pomodoro', travel_minutes: 20, day: '2026-12-24', window: { start: '14:00', end: '17:00' },
-	});
-	assert.deepStrictEqual(all, [
-		'not planned', 'context work', 'never split', 'shortest part 15 min', 'longest block 1 h',
-		'rhythm pomodoro', 'travel 20 min each way', 'only on 2026-12-24', 'between 14:00 and 17:00',
+	};
+
+	// Act
+	const tags = T.summary(controls);
+
+	// Assert
+	assert.deepStrictEqual(tags, [
+		'not planned', 'context: work', 'never split', 'shortest part: 15 min', 'longest block: 1 h',
+		'rhythm: pomodoro', 'travel time each way: 20 min', 'only on ' + new Date(2026, 11, 24).toLocaleDateString(),
+		'time of day: 14:00–17:00',
 	]);
-	assert.deepStrictEqual(T.summary({ rhythm: 'NONE', travel_minutes: 0 }), ['no rhythm', 'travel 0 min each way']);
+});
+
+test('the summary tells a control set to its opposite or to none apart', () => {
+	assert.deepStrictEqual(T.summary({ exclude: false, split: true, rhythm: 'NONE', travel_minutes: 0 }),
+		['planned', 'may be split', 'no rhythm', 'travel time each way: 0 min']);
+});
+
+test('the summary is empty when nothing is set', () => {
 	assert.deepStrictEqual(T.summary({}), []);
+	assert.deepStrictEqual(T.summary(undefined), []);
 });
 
 test('to-dos with a due date come first, the soonest first, then by title', () => {
