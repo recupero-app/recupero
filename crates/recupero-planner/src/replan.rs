@@ -55,8 +55,8 @@ pub struct Avoid {
 ///   in the order of [`plan`](crate::plan): a task that is overdue or has a
 ///   higher priority goes first and may take its time, unless that makes a
 ///   due date fail. Blocks of tasks of the same rank stay for each other. A
-///   task of higher rank is planned anew instead of keeping its blocks if
-///   that takes the time of a block of lower rank and finishes earlier.
+///   task keeps its own blocks that still fit and does not move them
+///   earlier, not even past blocks of a lower rank.
 /// - Blocks of tasks that are not in `tasks` (completed, cancelled,
 ///   deleted) are dropped, unless they are running.
 /// - What a task still needs is planned into the free time, no block

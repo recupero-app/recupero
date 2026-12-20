@@ -533,27 +533,9 @@ fn a_due_date_beats_priority() {
 }
 
 #[test]
-fn a_block_of_higher_priority_moves_ahead_of_lower_ones() {
-    // high's block is on Tuesday behind a Monday of blocks of low
-    // priority, for example because its priority was raised.
-    let mut existing = monday_full_of("low");
-    existing.push(block("high", at(5, 9, 0), at(5, 10, 0)));
-    let low = with_priority(task("low", 480), 5);
-    let high = with_priority(task("high", 60), 1);
-
-    let p = run(&[low, high], &[], &existing, at(4, 8, 0));
-
-    assert_eq!(blocks(&p, "high"), [(at(4, 9, 0), at(4, 10, 0), None)]);
-    assert_eq!(
-        blocks(&p, "low").last(),
-        Some(&(at(5, 9, 0), at(5, 10, 0), None))
-    );
-}
-
-#[test]
 fn a_free_gap_alone_does_not_move_a_block() {
-    // Monday morning is free, but no block of lower priority is in the
-    // way: high stays on Tuesday.
+    // Monday morning is free, but high keeps its block on Tuesday: blocks
+    // are not pulled forward.
     let existing = [
         block("high", at(5, 9, 0), at(5, 10, 0)),
         block("low", at(4, 13, 0), at(4, 14, 0)),

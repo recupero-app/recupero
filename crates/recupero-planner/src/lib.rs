@@ -501,9 +501,11 @@ pub(crate) fn schedule(
 /// of the other `pending` tasks of the same or a higher [rank](rank) are
 /// held for them, as far as they still fit; those of a lower rank are free
 /// to take. Task `i` keeps those of its own movable blocks that still fit
-/// and gets the rest at the earliest fit. It is planned anew instead if
-/// that takes the time of a block of lower rank and finishes earlier: a
-/// task does not wait behind work that matters less.
+/// and gets the rest at the earliest fit.
+///
+/// A task does not move its own blocks earlier, even past blocks of a lower
+/// rank: those may have been planned into time that was free then, and a
+/// swap on the next run would move both again for nothing.
 fn turn(
     state: &State<'_>,
     tasks: &[Task],
@@ -524,37 +526,22 @@ fn turn(
     };
     let own = rank(&tasks[i], now);
     let mut held = state.clone();
-    let mut lower = Vec::new();
     for &p in pending.iter().filter(|&&p| p != i) {
         if rank(&tasks[p], now) <= own {
             keep(&mut held, tasks, p, movable);
-        } else {
-            lower.extend(movable.blocks[p].iter().map(|&(s, e, _)| (s, e)));
         }
     }
 
-    let mut kept_state = held.clone();
-    let mut stable = keep(&mut kept_state, tasks, i, movable);
+    let mut blocks = keep(&mut held, tasks, i, movable);
     let rest = Task {
-        duration: (tasks[i].duration - total(&spans(&stable))).max(SignedDuration::ZERO),
+        duration: (tasks[i].duration - total(&spans(&blocks))).max(SignedDuration::ZERO),
         ..tasks[i].clone()
     };
     if rest.duration.is_positive() {
-        stable.extend(fresh(&kept_state, &rest));
+        blocks.extend(fresh(&held, &rest));
     }
-    stable.sort_by_key(|b| b.0);
-    if lower.is_empty() {
-        return stable;
-    }
-
-    let anew = fresh(&held, &tasks[i]);
-    let displaces = anew
-        .iter()
-        .any(|&(s, e, _)| lower.iter().any(|&(ls, le)| s < le && e > ls));
-    let (anew_spans, stable_spans) = (spans(&anew), spans(&stable));
-    let earlier =
-        total(&anew_spans) >= total(&stable_spans) && finish(&anew_spans) < finish(&stable_spans);
-    if displaces && earlier { anew } else { stable }
+    blocks.sort_by_key(|b| b.0);
+    blocks
 }
 
 /// Keeps those movable blocks of task `t` that still fit in `state`, in the
@@ -585,11 +572,6 @@ fn total(blocks: &[(Timestamp, Timestamp)]) -> SignedDuration {
     blocks.iter().fold(SignedDuration::ZERO, |sum, (s, e)| {
         sum + e.duration_since(*s)
     })
-}
-
-/// End of the last block; `None`, before every time, without blocks.
-fn finish(blocks: &[(Timestamp, Timestamp)]) -> Option<Timestamp> {
-    blocks.iter().map(|b| b.1).max()
 }
 
 /// The plan from the blocks of every task (with the index of the existing
