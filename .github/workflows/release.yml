@@ -21,6 +21,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      # Tool updates by Dependabot get a dry run too.
+      - .github/tools/**
   workflow_dispatch:
 
 permissions:
@@ -35,9 +37,6 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
   IMAGE_WEB: ghcr.io/${{ github.repository }}-web
   PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6
-  # Prebuilt cargo-cyclonedx, checked against the hash published with it.
-  CYCLONEDX_VERSION: 0.5.10
-  CYCLONEDX_SHA256: 2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f
 
 jobs:
   # Builds the release files without any write permission.
@@ -125,15 +124,22 @@ jobs:
         with:
           node-version: 26
 
+      # The version is kept in .github/tools/Cargo.toml, where Dependabot
+      # updates it; crates.io checks the source, its lock file pins the rest.
       - name: Install cargo-cyclonedx
         run: |
-          archive=cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-$CYCLONEDX_VERSION/$archive"
-          echo "$CYCLONEDX_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
-          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" --strip-components=1
-          install -D "$RUNNER_TEMP/cargo-cyclonedx" "$HOME/.local/bin/cargo-cyclonedx"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          requirement="$(cargo metadata --manifest-path .github/tools/Cargo.toml \
+              --no-deps --format-version 1 \
+            | jq -r '.packages[0].dependencies[] | select(.name == "cargo-cyclonedx") | .req')"
+          case "$requirement" in
+            =[0-9]*) ;;
+            *)
+              echo "::error::cargo-cyclonedx needs an exact version in .github/tools/Cargo.toml, not '$requirement'."
+              exit 1
+              ;;
+          esac
+          cargo install --locked --version "${requirement#=}" cargo-cyclonedx
+          cargo cyclonedx --version
 
       - name: Package binaries and generate SBOMs
         env:

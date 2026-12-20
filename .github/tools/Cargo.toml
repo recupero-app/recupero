@@ -1,0 +1,13 @@
+# Versions of the Cargo tools the workflows install with `cargo install`.
+# Not part of the workspace and never built: it only gives Dependabot a
+# manifest to update (see .github/dependabot.yml). Keep the versions exact.
+[package]
+name = "recupero-ci-tools"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cargo-cyclonedx = "=0.5.10"
+
+[workspace]
