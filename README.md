@@ -301,8 +301,8 @@ two.
   after 30 minutes or when discarded; servers that cannot create calendars
   are reported as such.
 - **Login:** a token and a TOTP code (authenticator app), then a session
-  cookie (`HttpOnly`, `SameSite=Strict`, `Secure` with
-  `RECUPERO_WEB_SECURE_COOKIE`). Give them as files
+  cookie (`HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS; see
+  *Secure cookie* below). Give them as files
   (`RECUPERO_WEB_TOKEN_FILE`, `RECUPERO_WEB_TOTP_FILE`, the TOTP secret in
   base32), or the UI makes them at its first start, prints them once to its
   log and keeps them in its state volume (`/state/login.json`; delete it to
@@ -328,12 +328,20 @@ two.
 - **Behind a reverse proxy:** put the public name on the list of allowed
   hosts (`RECUPERO_WEB_ALLOWED_HOSTS`). The UI accepts a change only if the
   `Origin` of the request is an allowed host, and refuses everything else
-  with 403. Set `RECUPERO_WEB_SECURE_COOKIE` when the proxy serves HTTPS.
-  Set `RECUPERO_WEB_TRUSTED_PROXIES` (`--trusted-proxy`) to the proxy's
-  address or network, such as `172.16.0.0/12`, so that failed logins count
-  per client: only then does the UI read the client from
+  with 403. Set `RECUPERO_WEB_TRUSTED_PROXIES` (`--trusted-proxy`) to the
+  proxy's address or network, such as `172.16.0.0/12`, so that failed
+  logins count per client: only then does the UI read the client from
   `X-Forwarded-For`, and only from requests the proxy sends. Without it,
   every client behind the proxy shares one count.
+- **Secure cookie:** the UI itself serves plain HTTP only. By default
+  (`RECUPERO_WEB_SECURE_COOKIE` unset or `auto`) it marks the session
+  cookie `Secure` on a request that a trusted proxy marks with
+  `X-Forwarded-Proto: https` (of a list, the first entry), and leaves it
+  off on any other, such as a request straight to its port. The header
+  counts only from the trusted proxies. So one UI serves HTTPS through the
+  proxy and plain HTTP on its own port. `true` (or `--secure-cookie`
+  alone) marks the cookie always, `false` never; `yes`/`no`, `on`/`off`
+  and `1`/`0` work as well.
 - **Task titles and category names** reach the UI only from the worker's
   memory, through its internal API; neither writes them to disk or to the
   log.

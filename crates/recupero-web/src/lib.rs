@@ -31,12 +31,14 @@ pub struct Options {
     pub api_key_file: PathBuf,
     /// `None`: no login at all.
     pub login: Option<(Option<PathBuf>, Option<PathBuf>)>,
-    pub secure_cookie: bool,
+    /// When the session cookie is marked `Secure`.
+    pub secure_cookie: auth::SecureCookie,
     /// `Host` values to answer to (`name` or `name:port`); empty: only
     /// `localhost`, `127.0.0.1` and `[::1]` with the port of `addr`.
     pub allowed_hosts: Vec<String>,
-    /// Proxies whose `X-Forwarded-For` names the client; empty: the peer
-    /// is the client.
+    /// Proxies whose `X-Forwarded-For` names the client and whose
+    /// `X-Forwarded-Proto` says whether it used HTTPS; empty: the peer is
+    /// the client, and no request counts as HTTPS.
     pub trusted_proxies: Vec<throttle::Cidr>,
 }
 

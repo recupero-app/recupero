@@ -17,7 +17,8 @@
 //!   GLOBAL_REFILL` times.
 //!
 //! The client address is the peer's. Only when the peer is one of the
-//! trusted proxies does `X-Forwarded-For` name the client.
+//! trusted proxies does `X-Forwarded-For` name the client, and only then
+//! does `X-Forwarded-Proto` tell whether the client came over HTTPS.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -254,7 +255,7 @@ pub fn client_addr<'a>(
     forwarded_for: impl IntoIterator<Item = &'a str>,
     trusted: &[Cidr],
 ) -> IpAddr {
-    let is_trusted = |ip: IpAddr| trusted.iter().any(|c| c.contains(ip));
+    let is_trusted = |ip: IpAddr| is_trusted_proxy(ip, trusted);
     let mut client = canonical(peer);
     if !is_trusted(client) {
         return client;
@@ -278,6 +279,30 @@ pub fn client_addr<'a>(
         }
     }
     client
+}
+
+/// Whether `peer` is one of the `trusted` proxies.
+pub fn is_trusted_proxy(peer: IpAddr, trusted: &[Cidr]) -> bool {
+    trusted.iter().any(|c| c.contains(peer))
+}
+
+/// Whether the client behind a request that came from `peer` used HTTPS,
+/// as `X-Forwarded-Proto` says.
+///
+/// The header counts only when `peer` is one of `trusted`. Of a list (from
+/// proxies that add to it rather than replace it), the first entry counts:
+/// the scheme the client used towards the first proxy.
+pub fn forwarded_https<'a>(
+    peer: IpAddr,
+    forwarded_proto: impl IntoIterator<Item = &'a str>,
+    trusted: &[Cidr],
+) -> bool {
+    is_trusted_proxy(peer, trusted)
+        && forwarded_proto
+            .into_iter()
+            .flat_map(|v| v.split(','))
+            .next()
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 #[cfg(test)]
@@ -450,5 +475,34 @@ mod tests {
             client_addr(ip("172.17.0.1"), [], &proxies),
             ip("172.17.0.1")
         );
+    }
+
+    #[test]
+    fn forwarded_proto_counts_only_from_a_trusted_proxy() {
+        let proxies: Vec<Cidr> = vec!["172.16.0.0/12".parse().unwrap()];
+        // From the proxy: its word, in any case.
+        assert!(forwarded_https(ip("172.17.0.1"), ["https"], &proxies));
+        assert!(forwarded_https(
+            ip("::ffff:172.17.0.1"),
+            ["HTTPS"],
+            &proxies
+        ));
+        assert!(!forwarded_https(ip("172.17.0.1"), ["http"], &proxies));
+        assert!(!forwarded_https(ip("172.17.0.1"), [], &proxies));
+        // Of a list, the first entry: the client's own scheme.
+        assert!(forwarded_https(ip("172.17.0.1"), ["https, http"], &proxies));
+        assert!(forwarded_https(
+            ip("172.17.0.1"),
+            ["https", "http"],
+            &proxies
+        ));
+        assert!(!forwarded_https(
+            ip("172.17.0.1"),
+            ["http, https"],
+            &proxies
+        ));
+        // From an untrusted peer, or without trusted proxies: nothing.
+        assert!(!forwarded_https(ip("192.0.2.1"), ["https"], &proxies));
+        assert!(!forwarded_https(ip("172.17.0.1"), ["https"], &[]));
     }
 }

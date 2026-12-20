@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use recupero_web::Options;
+use recupero_web::auth::SecureCookie;
 use recupero_web::throttle::Cidr;
 
 #[derive(Parser)]
@@ -75,16 +76,27 @@ struct ServeArgs {
     /// File with the base32 TOTP secret; without it one is generated
     #[arg(long, env = "RECUPERO_WEB_TOTP_FILE")]
     totp_file: Option<PathBuf>,
-    /// Mark the session cookie `Secure` (when served over HTTPS)
-    #[arg(long, env = "RECUPERO_WEB_SECURE_COOKIE")]
-    secure_cookie: bool,
+    /// When to mark the session cookie `Secure`: `auto` when the request
+    /// came over HTTPS, as a trusted proxy says in X-Forwarded-Proto;
+    /// `true` always (the flag alone means this); `false` never
+    #[arg(
+        long,
+        env = "RECUPERO_WEB_SECURE_COOKIE",
+        value_name = "auto|true|false",
+        default_value = "auto",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    secure_cookie: SecureCookie,
     /// Host header values to answer to, comma-separated (`name` or
     /// `name:port`); default: `localhost`, `127.0.0.1` and `[::1]` with the
     /// port of --addr. Guards against DNS rebinding
     #[arg(long, env = "RECUPERO_WEB_ALLOWED_HOSTS", value_delimiter = ',')]
     allowed_hosts: Vec<String>,
     /// Reverse proxies (addresses or networks, comma-separated) whose
-    /// X-Forwarded-For names the client; without, the peer is the client
+    /// X-Forwarded-For names the client and whose X-Forwarded-Proto counts
+    /// for --secure-cookie=auto; without, the peer is the client
     #[arg(
         long = "trusted-proxy",
         env = "RECUPERO_WEB_TRUSTED_PROXIES",
@@ -174,5 +186,42 @@ fn main() -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secure_cookie(args: &[&str]) -> Result<SecureCookie, clap::Error> {
+        let mut command_line = vec!["recupero-web", "serve"];
+        command_line.extend_from_slice(args);
+        match Cli::try_parse_from(command_line)?.command {
+            Command::Serve(serve) => Ok(serve.secure_cookie),
+            Command::Healthcheck(_) => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn the_secure_cookie_flag_takes_auto_true_or_false() {
+        assert_eq!(secure_cookie(&[]).unwrap(), SecureCookie::Auto);
+        assert_eq!(
+            secure_cookie(&["--secure-cookie"]).unwrap(),
+            SecureCookie::Always
+        );
+        assert_eq!(
+            secure_cookie(&["--secure-cookie=false"]).unwrap(),
+            SecureCookie::Never
+        );
+        assert_eq!(
+            secure_cookie(&["--secure-cookie=auto"]).unwrap(),
+            SecureCookie::Auto
+        );
+        assert!(secure_cookie(&["--secure-cookie=maybe"]).is_err());
+        // The bare flag does not swallow what follows.
+        assert_eq!(
+            secure_cookie(&["--secure-cookie", "--auth", "none"]).unwrap(),
+            SecureCookie::Always
+        );
     }
 }
