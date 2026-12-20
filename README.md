@@ -150,15 +150,25 @@ events into your calendar. It replans when something changes. What works:
       block you edit stays as you left it while its event exists; one you
       delete is not written again while its event stays at that time.
   - **Order:** overdue first, then by priority, then by due date. A higher
-    priority goes first only if no due date breaks because of it.
-    To-dos that cannot meet their due date are planned late and counted as
-    conflicts, never dropped.
+    priority goes first only if no due date breaks because of it. This
+    order holds on every planning run, not only for new to-dos: a to-do
+    planned again (a block deleted, *Reschedule* or *Reset* in the PWA) or
+    one whose priority was raised takes the time of blocks of to-dos with
+    a lower priority, which then move. To-dos that cannot meet their due
+    date are planned late and counted as conflicts, never dropped.
   - **Stability:** blocks already in the calendar stay where they are as
-    long as they still fit; a change moves only the blocks it affects. No
-    new block starts within `planning.freeze_minutes` (default 30), and
-    blocks starting that soon stay unless an event now covers them. If
-    keeping blocks would make a due date fail that planning anew would
-    meet, the due date wins.
+    long as they still fit and no to-do of a higher priority (or an overdue
+    one) needs their time; a change moves only the blocks it affects.
+    Between to-dos of the same priority, blocks stay where they are. A
+    to-do with a higher priority moves its own block to an earlier time
+    only if a block of a lower priority is in the way, not just because
+    time came free. No new block starts within `planning.freeze_minutes`
+    (default 30), and blocks starting that soon stay unless an event now
+    covers them. Running blocks, blocks starting within
+    `freeze_minutes` and blocks you changed by hand never give way to a
+    higher priority; travel blocks follow their event or to-do. If keeping
+    blocks would make a due date fail that planning anew would meet, the
+    due date wins.
   - The plan goes to `plan.json` in the data directory; `status.json` gets
     a summary (planned, conflicts with their reason, next block by UID).
 - **Writing to the calendar:** the calendar with `role: target` (at most

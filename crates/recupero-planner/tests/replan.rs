@@ -437,3 +437,132 @@ fn a_block_outside_the_window_moves_into_it() {
 
     assert_eq!(blocks(&p, "a"), [(at(4, 13, 0), at(4, 14, 0), None)]);
 }
+
+/// Monday 09:00 to 17:00 full of hourly blocks of `uid`.
+fn monday_full_of(uid: &str) -> Vec<Existing> {
+    (9..17)
+        .map(|h| block(uid, at(4, h, 0), at(4, h + 1, 0)))
+        .collect()
+}
+
+fn with_priority(mut task: Task, priority: u8) -> Task {
+    task.priority = Some(priority);
+    task
+}
+
+#[test]
+fn a_rebooked_task_of_higher_priority_takes_the_slot_of_a_lower_one() {
+    let existing = monday_full_of("low");
+    let low = with_priority(task("low", 480), 5);
+    let high = with_priority(task("high", 60), 1);
+
+    let p = run(&[low, high], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "high"), [(at(4, 9, 0), at(4, 10, 0), None)]);
+    // low keeps its other blocks; the hour it lost goes to Tuesday.
+    let mut low_blocks: Vec<_> = (10..17)
+        .map(|h| {
+            (
+                at(4, h, 0),
+                at(4, h + 1, 0),
+                Some(usize::try_from(h - 9).unwrap()),
+            )
+        })
+        .collect();
+    low_blocks.push((at(5, 9, 0), at(5, 10, 0), None));
+    assert_eq!(blocks(&p, "low"), low_blocks);
+    assert_eq!(p.conflicts().count(), 0);
+}
+
+#[test]
+fn equal_priorities_keep_their_places() {
+    let existing = monday_full_of("first");
+    let first = with_priority(task("first", 480), 3);
+    let second = with_priority(task("second", 60), 3);
+
+    let p = run(&[first, second], &[], &existing, at(4, 8, 0));
+
+    let kept: Vec<Option<usize>> = blocks(&p, "first").iter().map(|b| b.2).collect();
+    assert_eq!(kept, (0..8).map(Some).collect::<Vec<_>>());
+    assert_eq!(blocks(&p, "second"), [(at(5, 9, 0), at(5, 10, 0), None)]);
+}
+
+#[test]
+fn running_frozen_and_hand_edited_blocks_stay_for_a_higher_priority() {
+    let mut edited = block("low", at(4, 10, 30), at(4, 11, 0));
+    edited.fixed = true;
+    let existing = [
+        block("low", at(4, 9, 30), at(4, 10, 0)),
+        block("low", at(4, 10, 0), at(4, 10, 30)),
+        edited,
+        block("low", at(4, 11, 0), at(4, 11, 30)),
+    ];
+    let low = with_priority(task("low", 120), 5);
+    let high = with_priority(task("high", 30), 1);
+
+    // 09:40: the first block runs, the second starts within the frozen
+    // half hour, the third was changed by hand.
+    let p = run(&[low, high], &[], &existing, at(4, 9, 40));
+
+    assert_eq!(
+        blocks(&p, "low"),
+        [
+            (at(4, 9, 30), at(4, 10, 0), Some(0)),
+            (at(4, 10, 0), at(4, 10, 30), Some(1)),
+            (at(4, 10, 30), at(4, 11, 0), Some(2)),
+            (at(4, 11, 30), at(4, 12, 0), None),
+        ]
+    );
+    assert_eq!(blocks(&p, "high"), [(at(4, 11, 0), at(4, 11, 30), None)]);
+}
+
+#[test]
+fn a_due_date_beats_priority() {
+    // Monday is just enough for a task of low priority due Monday 17:00.
+    let existing = monday_full_of("due");
+    let mut due = with_priority(task("due", 480), 5);
+    due.due = Some(at(4, 17, 0));
+    let high = with_priority(task("high", 60), 1);
+
+    let p = run(&[due, high], &[], &existing, at(4, 8, 0));
+
+    let kept: Vec<Option<usize>> = blocks(&p, "due").iter().map(|b| b.2).collect();
+    assert_eq!(kept, (0..8).map(Some).collect::<Vec<_>>());
+    assert_eq!(blocks(&p, "high"), [(at(5, 9, 0), at(5, 10, 0), None)]);
+    assert_eq!(p.conflicts().count(), 0);
+}
+
+#[test]
+fn a_block_of_higher_priority_moves_ahead_of_lower_ones() {
+    // high's block is on Tuesday behind a Monday of blocks of low
+    // priority, for example because its priority was raised.
+    let mut existing = monday_full_of("low");
+    existing.push(block("high", at(5, 9, 0), at(5, 10, 0)));
+    let low = with_priority(task("low", 480), 5);
+    let high = with_priority(task("high", 60), 1);
+
+    let p = run(&[low, high], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "high"), [(at(4, 9, 0), at(4, 10, 0), None)]);
+    assert_eq!(
+        blocks(&p, "low").last(),
+        Some(&(at(5, 9, 0), at(5, 10, 0), None))
+    );
+}
+
+#[test]
+fn a_free_gap_alone_does_not_move_a_block() {
+    // Monday morning is free, but no block of lower priority is in the
+    // way: high stays on Tuesday.
+    let existing = [
+        block("high", at(5, 9, 0), at(5, 10, 0)),
+        block("low", at(4, 13, 0), at(4, 14, 0)),
+    ];
+    let low = with_priority(task("low", 60), 5);
+    let high = with_priority(task("high", 60), 1);
+
+    let p = run(&[low, high], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(blocks(&p, "high"), [(at(5, 9, 0), at(5, 10, 0), Some(0))]);
+    assert_eq!(blocks(&p, "low"), [(at(4, 13, 0), at(4, 14, 0), Some(1))]);
+}
