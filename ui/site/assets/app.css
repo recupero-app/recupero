@@ -452,11 +452,10 @@ details.rc-task[open] > summary { border-bottom: 1px solid var(--border); margin
 details.rc-task-context:not([open]) { background: var(--sunken); }
 details.rc-task-context > summary .rc-task-title { color: var(--muted); }
 .rc-task-meta { display: inline-flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; color: var(--muted); font-size: 0.85rem; }
-.rc-task-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; background: var(--sunken); }
+.rc-task-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; background: var(--sunken); overflow-wrap: anywhere; }
 .rc-task-set { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); color: var(--primary); }
 .rc-task-facts { margin-bottom: 0.6rem; font-size: 0.92rem; }
 .rc-task-facts dd { overflow-wrap: anywhere; min-width: 0; }
-.rc-task-summary { font-size: 0.9rem; }
 .rc-task-warnings { padding-left: 1.6rem; }
 /* The controls: two columns where there is room, one on narrow screens. */
 .rc-task-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1rem; margin-top: 0.25rem; }

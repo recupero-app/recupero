@@ -325,7 +325,6 @@
 	"tasks_parent": "Subtask of",
 	"tasks_subtasks_of": "Subtasks of {title}",
 	"tasks_source": "Task list",
-	"tasks_set_count": "{count} set",
 	"tasks_controls": "Recupero's controls",
 	"tasks_not_set_now": "Not set (now: {now})",
 	"tasks_not_set_is": "Applies now: {now}",
@@ -392,14 +391,14 @@
 	"tasks_failed": "Not saved: {message}",
 	"tasks_sum_excluded": "not planned",
 	"tasks_sum_included": "planned",
-	"tasks_sum_context": "context {id}",
+	"tasks_sum_context": "context: {id}",
 	"tasks_sum_split": "may be split",
 	"tasks_sum_no_split": "never split",
-	"tasks_sum_min": "shortest part {time}",
-	"tasks_sum_max": "longest block {time}",
-	"tasks_sum_rhythm": "rhythm {id}",
+	"tasks_sum_min": "shortest part: {time}",
+	"tasks_sum_max": "longest block: {time}",
+	"tasks_sum_rhythm": "rhythm: {id}",
 	"tasks_sum_no_rhythm": "no rhythm",
-	"tasks_sum_travel": "travel {time} each way",
+	"tasks_sum_travel": "travel time each way: {time}",
 	"tasks_sum_day": "only on {day}",
-	"tasks_sum_window": "between {start} and {end}"
+	"tasks_sum_window": "time of day: {start}–{end}"
 }

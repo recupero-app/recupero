@@ -137,7 +137,8 @@
 		return out;
 	}
 
-	/* What is set, in short, for the line under a to-do's title. */
+	/* What is set, one short tag per control, for the line under a to-do's
+	   title. */
 	function summary(controls) {
 		const c = controls || {};
 		const out = [];
@@ -151,7 +152,7 @@
 		if (c.rhythm === 'NONE') out.push(t('tasks_sum_no_rhythm'));
 		else if (c.rhythm) out.push(t('tasks_sum_rhythm', { id: c.rhythm }));
 		if (c.travel_minutes !== undefined) out.push(t('tasks_sum_travel', { time: formatMinutes(c.travel_minutes) }));
-		if (c.day) out.push(t('tasks_sum_day', { day: c.day }));
+		if (c.day) out.push(t('tasks_sum_day', { day: dateText(c.day) }));
 		if (c.window) out.push(t('tasks_sum_window', { start: c.window.start, end: c.window.end }));
 		return out;
 	}
@@ -402,12 +403,9 @@
 				el('span', { class: 'rc-task-title', text: task.title || task.uid }),
 				el('span', { class: 'rc-task-meta' }, [
 					task.due ? el('span', { text: t('tasks_due_short', { date: dateText(task.due) }) }) : null,
-					task.effective && task.effective.excluded ? el('span', { class: 'rc-task-badge', text: t('tasks_excluded') }) : null,
-					set.length ? el('span', { class: 'rc-task-badge rc-task-set', text: t('tasks_set_count', { count: set.length }) }) : null,
-				]),
+				].concat(set.map((text) => el('span', { class: 'rc-task-badge rc-task-set', text: text })))),
 			]),
 			el('dl', { class: 'rc-dl rc-task-facts' }, facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
-			set.length ? el('p', { class: 'rc-muted rc-task-summary', text: set.join(' · ') }) : null,
 			(task.warnings || []).length ? el('ul', { class: 'rc-msg rc-warn rc-task-warnings' }, task.warnings.map((w) => el('li', { text: w }))) : null,
 			task.etag ? null : el('p', { class: 'rc-msg rc-warn', text: t('tasks_no_etag') }),
 			blocksSection(task, n, () => item, out),
