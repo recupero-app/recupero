@@ -49,7 +49,8 @@ pub struct App {
     pub worker: Worker,
     pub site: Site,
     pub hosts: AllowedHosts,
-    /// Proxies whose `X-Forwarded-For` names the client.
+    /// Proxies whose `X-Forwarded-For` names the client and whose
+    /// `X-Forwarded-Proto` says whether it used HTTPS.
     pub trusted_proxies: Vec<Cidr>,
 }
 
@@ -235,6 +236,25 @@ async fn session(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     }))
 }
 
+/// The address the request came from. Without connection info (a router
+/// served without it) all clients share one address.
+fn peer(extensions: &Extensions) -> IpAddr {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED), |c| c.0.ip())
+}
+
+/// Whether the client used HTTPS. The UI serves plain HTTP only, so that
+/// is the case only behind a trusted proxy that says so in
+/// `X-Forwarded-Proto`.
+fn came_over_https(app: &App, peer: IpAddr, headers: &HeaderMap) -> bool {
+    let proto = headers
+        .get_all("x-forwarded-proto")
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    throttle::forwarded_https(peer, proto, &app.trusted_proxies)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoginRequest {
@@ -256,11 +276,7 @@ async fn login(
         Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return rejected(&e),
         Err(_) => return fail(StatusCode::BAD_REQUEST, "token and code expected"),
     };
-    // Without connection info (a router served without it) all clients
-    // share one address.
-    let peer = extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED), |c| c.0.ip());
+    let peer = peer(&extensions);
     let forwarded = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -273,8 +289,9 @@ async fn login(
         Ok(id) => {
             let csrf = app.auth.csrf(Some(&id));
             let mut response = ok_json(&json!({ "csrf": csrf }));
+            let https = came_over_https(&app, peer, &headers);
             if !id.is_empty()
-                && let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie(&id))
+                && let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie(&id, https))
             {
                 response.headers_mut().insert(header::SET_COOKIE, cookie);
             }
@@ -309,13 +326,18 @@ async fn login(
     }
 }
 
-async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+async fn logout(
+    State(app): State<Arc<App>>,
+    extensions: Extensions,
+    headers: HeaderMap,
+) -> Response {
     if !same_origin(&headers, &app.hosts) {
         return fail(StatusCode::FORBIDDEN, "cross-origin logout refused");
     }
     app.auth.logout(session_id(&headers));
     let mut response = StatusCode::NO_CONTENT.into_response();
-    if let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie("")) {
+    let https = came_over_https(&app, peer(&extensions), &headers);
+    if let Ok(cookie) = HeaderValue::from_str(&app.auth.cookie("", https)) {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
     response

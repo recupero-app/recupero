@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use recupero_web::auth::{base32, current_step, random, totp};
+use recupero_web::auth::{SecureCookie, base32, current_step, random, totp};
 use recupero_web::throttle::{Cidr, FIRST_LOCKOUT, FREE_FAILURES};
 use recupero_web::{Options, build, serve};
 use serde_json::{Value, json};
@@ -29,16 +29,18 @@ fn start(login: bool) -> Running {
 }
 
 fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
-    start_full(login, allowed_hosts, Vec::new(), None)
+    start_full(login, allowed_hosts, Vec::new(), SecureCookie::Auto, None)
 }
 
 /// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
-/// (empty: the default), takes `X-Forwarded-For` from `trusted_proxies`
-/// and calls the worker at `worker_url` (none: a worker that is not there).
+/// (empty: the default), takes `X-Forwarded-For` and `X-Forwarded-Proto`
+/// from `trusted_proxies`, marks its cookie as `secure_cookie` says and
+/// calls the worker at `worker_url` (none: a worker that is not there).
 fn start_full(
     login: bool,
     allowed_hosts: &[&str],
     trusted_proxies: Vec<Cidr>,
+    secure_cookie: SecureCookie,
     worker_url: Option<&str>,
 ) -> Result<Running, String> {
     let dir = tempfile::tempdir().unwrap();
@@ -77,7 +79,7 @@ fn start_full(
                 Some(dir.path().join("totp")),
             )
         }),
-        secure_cookie: false,
+        secure_cookie,
         allowed_hosts: allowed_hosts.iter().map(|&h| h.to_owned()).collect(),
         trusted_proxies,
     };
@@ -669,6 +671,7 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
         true,
         &["ui.example.org", "127.0.0.1"],
         vec!["127.0.0.1/32".parse().unwrap()],
+        SecureCookie::Auto,
         None,
     )
     .unwrap();
@@ -683,6 +686,72 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
     let ui = start(true);
     let (status, _, other) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
     assert_eq!((status, other), (429, 429));
+}
+
+/// Logs in to a new UI (which trusts `trusted_proxy`, if any, and marks
+/// its cookie as `secure_cookie` says) with `headers`, then logs out;
+/// returns both `Set-Cookie` values. All requests come from 127.0.0.1.
+fn session_cookies(
+    secure_cookie: SecureCookie,
+    trusted_proxy: Option<&str>,
+    headers: &[(&str, &str)],
+) -> (String, String) {
+    let trusted = trusted_proxy.map(|p| p.parse().unwrap()).into_iter();
+    let ui = start_full(true, &[], trusted.collect(), secure_cookie, None).unwrap();
+    let mut headers = headers.to_vec();
+    headers.push(("Origin", &ui.base));
+    let code = format!("{:06}", totp(&ui.secret, current_step()));
+    let body = json!({"token": "test-token", "code": code});
+    let (status, login, _) = ui.send("POST", "/api/login", &headers, Some(body));
+    assert_eq!(status, 200);
+    let (status, logout, _) = ui.send("POST", "/api/logout", &headers, None);
+    assert_eq!(status, 204);
+    let cookie = |h: &ureq::http::HeaderMap| h["set-cookie"].to_str().unwrap().to_owned();
+    (cookie(&login), cookie(&logout))
+}
+
+fn secure(cookies: &(String, String)) -> (bool, bool) {
+    let secure = |c: &str| c.split(';').any(|a| a.trim() == "Secure");
+    (secure(&cookies.0), secure(&cookies.1))
+}
+
+#[test]
+fn the_cookie_is_secure_when_a_trusted_proxy_forwards_https() {
+    const HTTPS: (&str, &str) = ("X-Forwarded-Proto", "https");
+    let auto = SecureCookie::Auto;
+    // Directly over HTTP: no `Secure`, with or without trusted proxies.
+    assert_eq!(secure(&session_cookies(auto, None, &[])), (false, false));
+    let direct = session_cookies(auto, Some("127.0.0.1"), &[]);
+    assert_eq!(secure(&direct), (false, false));
+    assert!(
+        direct.0.contains("HttpOnly; SameSite=Strict"),
+        "{}",
+        direct.0
+    );
+    // HTTPS by a trusted proxy's word.
+    let proxied = session_cookies(auto, Some("127.0.0.1"), &[HTTPS]);
+    assert_eq!(secure(&proxied), (true, true));
+    let http = ("X-Forwarded-Proto", "http");
+    let proxied = session_cookies(auto, Some("127.0.0.1"), &[http]);
+    assert_eq!(secure(&proxied), (false, false));
+    // The same header from a peer that is not a trusted proxy counts for
+    // nothing.
+    let spoofed = session_cookies(auto, Some("192.0.2.0/24"), &[HTTPS]);
+    assert_eq!(secure(&spoofed), (false, false));
+    assert_eq!(
+        secure(&session_cookies(auto, None, &[HTTPS])),
+        (false, false)
+    );
+}
+
+#[test]
+fn the_secure_cookie_setting_overrides_the_request() {
+    const HTTPS: (&str, &str) = ("X-Forwarded-Proto", "https");
+    let always = SecureCookie::Always;
+    assert_eq!(secure(&session_cookies(always, None, &[])), (true, true));
+    let never = SecureCookie::Never;
+    let proxied = session_cookies(never, Some("127.0.0.1"), &[HTTPS]);
+    assert_eq!(secure(&proxied), (false, false));
 }
 
 #[test]
@@ -763,7 +832,10 @@ fn start_with_worker(
     answers: Vec<(u16, &'static str, Option<&'static str>)>,
 ) -> (Running, Arc<Mutex<Vec<Seen>>>) {
     let (url, seen) = fake_worker(answers);
-    (start_full(true, &[], Vec::new(), Some(&url)).unwrap(), seen)
+    (
+        start_full(true, &[], Vec::new(), SecureCookie::Auto, Some(&url)).unwrap(),
+        seen,
+    )
 }
 
 const TASKS: &str = r#"{"tasks":[{"uid":"t@1","source":"todos","title":"Write","etag":"\"v1\"","categories":[],"controls":{"split":true},"effective":{"excluded":false,"context":"work","split":true,"travel_before_minutes":0,"travel_after_minutes":0},"warnings":[]}]}"#;

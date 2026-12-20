@@ -382,9 +382,48 @@ pub enum LoginError {
     Unsaved,
 }
 
+/// When the session cookie is marked `Secure`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SecureCookie {
+    /// When the request came over HTTPS: as a trusted proxy says with
+    /// `X-Forwarded-Proto` (the UI itself serves plain HTTP only).
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl std::str::FromStr for SecureCookie {
+    type Err = String;
+
+    /// `auto`, or a yes or no as `true`/`false`, `yes`/`no`, `on`/`off`,
+    /// `1`/`0` (any case). Empty, as an empty environment variable, is
+    /// `auto` too.
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Ok(Self::Auto),
+            "true" | "t" | "yes" | "y" | "on" | "1" => Ok(Self::Always),
+            "false" | "f" | "no" | "n" | "off" | "0" => Ok(Self::Never),
+            _ => Err(format!("expected auto, true or false, not {s:?}")),
+        }
+    }
+}
+
+impl SecureCookie {
+    /// Whether the cookie of a request that came over HTTPS (`https`) or
+    /// not is marked `Secure`.
+    pub fn applies(self, https: bool) -> bool {
+        match self {
+            Self::Auto => https,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
 pub struct Auth {
     pub mode: Mode,
-    pub secure_cookie: bool,
+    pub secure_cookie: SecureCookie,
     sessions: Mutex<HashMap<String, Session>>,
     throttle: Mutex<Throttle>,
     /// The last step used, so that a code works only once. Kept in
@@ -399,7 +438,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Auth {
-    pub fn new(mode: Mode, secure_cookie: bool) -> Self {
+    pub fn new(mode: Mode, secure_cookie: SecureCookie) -> Self {
         let used_step = match &mode {
             Mode::Totp(login) => login.used_step,
             Mode::Open => 0,
@@ -496,9 +535,14 @@ impl Auth {
         }
     }
 
-    /// The `Set-Cookie` value for a session; an empty id clears it.
-    pub fn cookie(&self, id: &str) -> String {
-        let secure = if self.secure_cookie { "; Secure" } else { "" };
+    /// The `Set-Cookie` value for a session; an empty id clears it. `https`:
+    /// whether the request came over HTTPS (see [`SecureCookie`]).
+    pub fn cookie(&self, id: &str, https: bool) -> String {
+        let secure = if self.secure_cookie.applies(https) {
+            "; Secure"
+        } else {
+            ""
+        };
         let age = if id.is_empty() {
             0
         } else {
@@ -558,9 +602,50 @@ mod tests {
     }
 
     #[test]
+    fn the_secure_cookie_setting_reads_auto_and_yes_or_no() {
+        for (text, expected) in [
+            ("auto", SecureCookie::Auto),
+            ("", SecureCookie::Auto),
+            ("AUTO", SecureCookie::Auto),
+            ("true", SecureCookie::Always),
+            ("1", SecureCookie::Always),
+            ("Yes", SecureCookie::Always),
+            ("on", SecureCookie::Always),
+            ("false", SecureCookie::Never),
+            ("0", SecureCookie::Never),
+            ("no", SecureCookie::Never),
+            ("off", SecureCookie::Never),
+        ] {
+            assert_eq!(text.parse::<SecureCookie>(), Ok(expected), "{text}");
+        }
+        for bad in ["maybe", "https"] {
+            assert!(bad.parse::<SecureCookie>().is_err(), "{bad}");
+        }
+        assert_eq!(SecureCookie::default(), SecureCookie::Auto);
+    }
+
+    #[test]
+    fn the_cookie_is_secure_over_https_unless_overridden() {
+        let secure = |setting, https| {
+            Auth::new(Mode::Open, setting)
+                .cookie("id", https)
+                .ends_with("; Secure")
+        };
+        assert!(secure(SecureCookie::Auto, true));
+        assert!(!secure(SecureCookie::Auto, false));
+        assert!(secure(SecureCookie::Always, true));
+        assert!(secure(SecureCookie::Always, false));
+        assert!(!secure(SecureCookie::Never, true));
+        assert!(!secure(SecureCookie::Never, false));
+        // Clearing the cookie follows the same rule.
+        let cleared = Auth::new(Mode::Open, SecureCookie::Auto).cookie("", true);
+        assert!(cleared.contains("Max-Age=0") && cleared.ends_with("; Secure"));
+    }
+
+    #[test]
     fn a_login_needs_token_and_a_fresh_code() {
         let secret = &random(20);
-        let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
+        let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), SecureCookie::Never);
         let step = 1000;
         let code = format!("{:06}", totp(secret, step));
         assert_eq!(
@@ -603,7 +688,7 @@ mod tests {
     #[test]
     fn too_many_failures_lock_the_login() {
         let secret = &random(20);
-        let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), false);
+        let auth = Auth::new(Mode::Totp(Login::new("tok", secret)), SecureCookie::Never);
         for _ in 0..crate::throttle::FREE_FAILURES {
             assert_eq!(
                 auth.login(ATTACKER, "tok", "000000", 1),
@@ -630,7 +715,7 @@ mod tests {
         let start = || {
             Auth::new(
                 Mode::Totp(Login::setup(Some(&token), Some(&totp_file), dir.path()).unwrap()),
-                false,
+                SecureCookie::Never,
             )
         };
         let step = 1000;
@@ -696,7 +781,7 @@ mod tests {
         fs::create_dir(&step_path).unwrap();
         fs::write(step_path.join("blocker"), "").unwrap();
         login.step_path = Some(step_path);
-        let auth = Auth::new(Mode::Totp(login), false);
+        let auth = Auth::new(Mode::Totp(login), SecureCookie::Never);
         let step = 1000;
         let code = format!("{:06}", totp(secret, step));
         assert_eq!(
