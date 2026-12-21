@@ -1733,6 +1733,50 @@ mod tests {
     }
 
     #[test]
+    fn an_estimate_is_written_read_back_and_removed() {
+        let (server, state) = todo_server(true);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        let (status, answer) = call_headers(
+            addr,
+            "PUT",
+            CONTROLS,
+            &[("If-Match", "\"v1\"")],
+            r#"{"estimate_minutes": 150}"#,
+        );
+        assert_eq!(status, 200, "{answer}");
+        let entry: TaskEntry = serde_json::from_str(&answer).unwrap();
+        assert_eq!(entry.controls.estimate_minutes, Some(150));
+        assert_eq!(entry.effective.estimate_minutes, 150);
+        assert_eq!(
+            entry.effective.estimate_source,
+            recupero_config::api::EstimateOrigin::Recupero
+        );
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .0
+                .contains("\r\nX-RECUPERO-ESTIMATE:PT2H30M\r\n")
+        );
+
+        let (status, answer) = call_headers(
+            addr,
+            "PUT",
+            CONTROLS,
+            &[("If-Match", "\"v2\"")],
+            r#"{"estimate_minutes": null}"#,
+        );
+        assert_eq!(status, 200, "{answer}");
+        let entry: TaskEntry = serde_json::from_str(&answer).unwrap();
+        assert_eq!(entry.controls.estimate_minutes, None);
+        assert_eq!(
+            entry.effective.estimate_source,
+            recupero_config::api::EstimateOrigin::Default
+        );
+        assert!(!state.lock().unwrap().0.contains("X-RECUPERO-ESTIMATE"));
+    }
+
+    #[test]
     fn a_change_needs_the_current_etag_and_valid_values() {
         let (server, state) = todo_server(true);
         let (_dir, _shared, addr) = start_with_todo(&server);
@@ -2011,7 +2055,7 @@ mod tests {
         assert_eq!(entry.controls.split, Some(true));
 
         let path = "/v1/tasks/recupero-controls%40test/controls";
-        let body = r#"{"context": "home", "split": null, "min_part_minutes": 45, "window": {"start": "09:00", "end": "12:00"}}"#;
+        let body = r#"{"context": "home", "split": null, "min_part_minutes": 45, "estimate_minutes": 150, "window": {"start": "09:00", "end": "12:00"}}"#;
         let (status, answer) = call_headers(addr, "PUT", path, &[("If-Match", &etag)], body);
         assert_eq!(status, 200, "{answer}");
         let changed: TaskEntry = serde_json::from_str(&answer).unwrap();
@@ -2026,6 +2070,7 @@ mod tests {
             "TRIGGER:-PT15M",
             "X-RECUPERO-CONTEXT:home",
             "X-RECUPERO-MIN-PART:PT45M",
+            "X-RECUPERO-ESTIMATE:PT2H30M",
             "X-RECUPERO-WINDOW:0900-1200",
             "LAST-MODIFIED:",
         ] {

@@ -9,6 +9,8 @@ use crate::write::utc;
 
 /// `TRUE`: the to-do is not planned.
 pub const EXCLUDE: &str = "X-RECUPERO-EXCLUDE";
+/// How long the to-do takes (a `DURATION`); beats the task app's estimate.
+pub const ESTIMATE: &str = "X-RECUPERO-ESTIMATE";
 /// Id of the context the to-do is planned in.
 pub const CONTEXT: &str = "X-RECUPERO-CONTEXT";
 /// `TRUE` or `FALSE`: whether the to-do may be split.
@@ -27,8 +29,9 @@ pub const DAY: &str = "X-RECUPERO-DAY";
 pub const WINDOW: &str = "X-RECUPERO-WINDOW";
 
 /// Every control property, in the order they are documented.
-pub const CONTROL_NAMES: [&str; 9] = [
+pub const CONTROL_NAMES: [&str; 10] = [
     EXCLUDE,
+    ESTIMATE,
     CONTEXT,
     SPLIT,
     MIN_PART,
@@ -47,6 +50,7 @@ const NONE: &str = "NONE";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Controls {
     pub exclude: Option<bool>,
+    pub estimate: Option<SignedDuration>,
     pub context: Option<String>,
     pub split: Option<bool>,
     pub min_part: Option<SignedDuration>,
@@ -104,6 +108,7 @@ pub(crate) fn controls(props: &[Property]) -> Controls {
         let Some(value) = value else { continue };
         let ok = match name {
             EXCLUDE => boolean(&value).map(|v| out.exclude = Some(v)),
+            ESTIMATE => positive(&value).map(|v| out.estimate = Some(v)),
             CONTEXT => id(&value).map(|v| out.context = Some(v)),
             SPLIT => boolean(&value).map(|v| out.split = Some(v)),
             MIN_PART => positive(&value).map(|v| out.min_part = Some(v)),
@@ -420,7 +425,7 @@ mod tests {
     #[test]
     fn reads_every_control() {
         let got = read(
-            "X-RECUPERO-EXCLUDE:true\r\nX-RECUPERO-CONTEXT:work\r\nX-RECUPERO-SPLIT:FALSE\r\n\
+            "X-RECUPERO-EXCLUDE:true\r\nX-RECUPERO-ESTIMATE:PT2H15M\r\nX-RECUPERO-CONTEXT:work\r\nX-RECUPERO-SPLIT:FALSE\r\n\
              X-RECUPERO-MIN-PART:PT30M\r\nX-RECUPERO-MAX-PART:PT1H30M\r\nX-RECUPERO-RHYTHM:NONE\r\n\
              X-RECUPERO-TRAVEL-TIME:PT0M\r\nX-RECUPERO-DAY:20261215\r\nX-RECUPERO-WINDOW:1400-1700\r\n",
         );
@@ -428,6 +433,7 @@ mod tests {
             got,
             Controls {
                 exclude: Some(true),
+                estimate: Some(SignedDuration::from_mins(135)),
                 context: Some("work".into()),
                 split: Some(false),
                 min_part: Some(SignedDuration::from_mins(30)),
@@ -448,7 +454,7 @@ mod tests {
     #[test]
     fn invalid_values_count_as_not_set_and_are_named() {
         let got = read(
-            "X-RECUPERO-EXCLUDE:yes\r\nX-RECUPERO-SPLIT:\r\nX-RECUPERO-MIN-PART:PT0M\r\n\
+            "X-RECUPERO-EXCLUDE:yes\r\nX-RECUPERO-ESTIMATE:PT0M\r\nX-RECUPERO-SPLIT:\r\nX-RECUPERO-MIN-PART:PT0M\r\n\
              X-RECUPERO-MAX-PART:-PT1H\r\nX-RECUPERO-TRAVEL-TIME:20\r\nX-RECUPERO-DAY:2026-12-15\r\n\
              X-RECUPERO-WINDOW:1700-1400\r\nX-RECUPERO-RHYTHM:a,b\r\nX-RECUPERO-CONTEXT:home\r\n",
         );
@@ -461,6 +467,7 @@ mod tests {
             Controls {
                 invalid: vec![
                     EXCLUDE,
+                    ESTIMATE,
                     SPLIT,
                     MIN_PART,
                     MAX_PART,

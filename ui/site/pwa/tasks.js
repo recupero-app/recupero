@@ -13,6 +13,8 @@
 
 	/* The worker's limit for a duration of a control, in minutes. */
 	const MAX_MINUTES = 24 * 60;
+	/* The worker's limit for an estimate: a week. */
+	const MAX_ESTIMATE_MINUTES = 7 * 24 * 60;
 
 	/* ---------- durations ---------- */
 
@@ -58,10 +60,17 @@
 	/* ---------- controls and the form ---------- */
 
 	/* The controls in the order of the form, each with how its field reads. */
-	const DURATIONS = ['min_part_minutes', 'max_part_minutes', 'travel_minutes'];
-	const KEYS = ['exclude', 'context', 'split', 'min_part_minutes', 'max_part_minutes', 'rhythm', 'travel_minutes', 'day', 'window'];
+	const DURATIONS = ['estimate_minutes', 'min_part_minutes', 'max_part_minutes', 'travel_minutes'];
+	const KEYS = ['exclude', 'estimate_minutes', 'context', 'split', 'min_part_minutes', 'max_part_minutes', 'rhythm', 'travel_minutes', 'day', 'window'];
 
-	const boolField = (value) => (value === true ? 'true' : value === false ? 'false' : '');
+	/* Lowest and highest minutes of a duration control and the message for
+	   a value outside; the others are parts: 1 minute to MAX_MINUTES. */
+	const LIMITS = {
+		estimate_minutes: [1, MAX_ESTIMATE_MINUTES, 'tasks_bad_estimate'],
+		travel_minutes: [0, MAX_MINUTES, 'tasks_bad_travel'],
+	};
+
+	const boolField =(value) => (value === true ? 'true' : value === false ? 'false' : '');
 
 	/* The fields of the form (all strings) for a to-do's controls as set. */
 	function fieldsOf(controls) {
@@ -102,9 +111,9 @@
 		DURATIONS.forEach((key) => {
 			const minutes = parseDuration(fields[key]);
 			if (minutes === null) return;
-			const min = key === 'travel_minutes' ? 0 : 1;
+			const [min, max, refused] = LIMITS[key] || [1, MAX_MINUTES, 'tasks_bad_part'];
 			if (!Number.isInteger(minutes)) errors[key] = 'tasks_bad_duration';
-			else if (minutes < min || minutes > MAX_MINUTES) errors[key] = key === 'travel_minutes' ? 'tasks_bad_travel' : 'tasks_bad_part';
+			else if (minutes < min || minutes > max) errors[key] = refused;
 			else controls[key] = minutes;
 		});
 		if (controls.min_part_minutes !== undefined && controls.max_part_minutes !== undefined && controls.min_part_minutes > controls.max_part_minutes) {
@@ -144,6 +153,7 @@
 		const out = [];
 		if (c.exclude === true) out.push(t('tasks_sum_excluded'));
 		if (c.exclude === false) out.push(t('tasks_sum_included'));
+		if (c.estimate_minutes !== undefined) out.push(t('tasks_sum_estimate', { time: formatMinutes(c.estimate_minutes) }));
 		if (c.context) out.push(t('tasks_sum_context', { id: c.context }));
 		if (c.split === true) out.push(t('tasks_sum_split'));
 		if (c.split === false) out.push(t('tasks_sum_no_split'));
@@ -155,6 +165,23 @@
 		if (c.day) out.push(t('tasks_sum_day', { day: dateText(c.day) }));
 		if (c.window) out.push(t('tasks_sum_window', { start: c.window.start, end: c.window.end }));
 		return out;
+	}
+
+	/* The estimate the worker plans with and where it comes from, for the
+	   line under the field: "1 h (default)". */
+	const ESTIMATE_SOURCES = {
+		recupero: 'tasks_estimate_from_recupero',
+		'estimated-duration': 'tasks_estimate_from_estimated_duration',
+		duration: 'tasks_estimate_from_duration',
+		category: 'tasks_estimate_from_category',
+		default: 'tasks_estimate_from_default',
+	};
+
+	function estimateNow(effective) {
+		const eff = effective || {};
+		if (!Number.isInteger(eff.estimate_minutes)) return t('tasks_none');
+		const from = Object.prototype.hasOwnProperty.call(ESTIMATE_SOURCES, eff.estimate_source) ? ESTIMATE_SOURCES[eff.estimate_source] : null;
+		return formatMinutes(eff.estimate_minutes) + (from ? ' (' + t(from) + ')' : '');
 	}
 
 	/* Due first, the soonest first; then by title. A date-only due counts
@@ -298,6 +325,7 @@
 				['true', t('tasks_exclude_true')],
 				['false', t('tasks_exclude_false')],
 			])),
+			field(id('estimate_minutes'), t('tasks_estimate_control'), durationInput('estimate_minutes'), t('tasks_not_set_is', { now: estimateNow(eff) })),
 			field(id('context'), t('tasks_context'), select(id('context'), 'context', fields.context, [
 				['', t('tasks_not_set_now', { now: eff.context || t('tasks_none') })],
 			].concat(contexts.map((c) => [c, state.choices.contexts.includes(c) ? c : t('tasks_unknown_id', { id: c })])))),
@@ -339,7 +367,7 @@
 	function showErrors(node, errors) {
 		node.querySelectorAll('[data-error-for]').forEach((small) => {
 			const key = errors[small.getAttribute('data-error-for')];
-			small.textContent = key ? t(key, { max: formatMinutes(MAX_MINUTES) }) : '';
+			small.textContent = key ? t(key, { max: formatMinutes(key === 'tasks_bad_estimate' ? MAX_ESTIMATE_MINUTES : MAX_MINUTES) }) : '';
 			small.hidden = !key;
 		});
 		node.querySelectorAll('input[name], select[name]').forEach((input) => {
@@ -391,7 +419,7 @@
 			task.due ? [t('tasks_due'), dateText(task.due)] : null,
 			task.start ? [t('tasks_start'), dateText(task.start)] : null,
 			task.priority ? [t('tasks_priority'), String(task.priority)] : null,
-			task.estimate_minutes ? [t('tasks_estimate'), formatMinutes(task.estimate_minutes)] : null,
+			task.estimate_minutes ? [t('tasks_estimate_app'), formatMinutes(task.estimate_minutes)] : null,
 			task.categories && task.categories.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
 			task.parent ? [t('tasks_parent'), parent ? parent.title : task.parent] : null,
 			[t('tasks_source'), task.source],
@@ -574,7 +602,7 @@
 		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
 		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
 		compareTasks: compareTasks, matches: matches, tree: tree, choices: choices, refusal: refusal,
-		blockState: blockState, begunBlocks: begunBlocks,
+		blockState: blockState, begunBlocks: begunBlocks, estimateNow: estimateNow,
 		view: view,
 	};
 

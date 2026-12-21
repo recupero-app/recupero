@@ -35,7 +35,8 @@ pub struct Task {
     pub completed: Option<Timestamp>,
     /// `PERCENT-COMPLETE`.
     pub percent_complete: Option<u8>,
-    /// How long the task takes, see [`Estimate`].
+    /// How long the task takes after the task app, see [`Estimate`].
+    /// `X-RECUPERO-ESTIMATE` beats it: see [`Task::own_estimate`].
     pub estimate: Option<Estimate>,
     /// `CATEGORIES`: from all such properties, trimmed, without empty ones
     /// and without repeats that differ only in case (the first spelling
@@ -66,6 +67,19 @@ impl Task {
     #[must_use]
     pub fn block_color(&self) -> Option<&str> {
         self.color.as_deref().or(self.list_color.as_deref())
+    }
+
+    /// The estimate that applies: `X-RECUPERO-ESTIMATE` if it is set, else
+    /// the task app's ([`Task::estimate`]).
+    #[must_use]
+    pub fn own_estimate(&self) -> Option<Estimate> {
+        self.controls
+            .estimate
+            .map(|duration| Estimate {
+                duration,
+                source: EstimateSource::Recupero,
+            })
+            .or(self.estimate)
     }
 }
 
@@ -101,6 +115,9 @@ pub struct Estimate {
 /// Where an [`Estimate`] comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EstimateSource {
+    /// `X-RECUPERO-ESTIMATE`: set in recupero's task area. Beats the
+    /// task app's estimate.
+    Recupero,
     /// `X-ESTIMATED-DURATION`: an explicit effort estimate. Preferred,
     /// because it means exactly that.
     EstimatedDuration,

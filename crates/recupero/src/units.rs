@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{ChecklistItem, DateValue, RhythmChoice, Task, TaskStatus};
+use recupero_caldav::{ChecklistItem, DateValue, EstimateSource, RhythmChoice, Task, TaskStatus};
 use recupero_config::{CategoryRule, Instance, Planning, Rhythm};
 use recupero_planner::{self as planner, Leg, Split, Travel};
 
@@ -172,7 +172,7 @@ pub fn units(
         .filter(|(_, t)| t.is_open() && !t.controls.excluded())
     {
         let rule = rule_for(planning, task);
-        let own = task.estimate.map(|e| e.duration);
+        let own = task.own_estimate().map(|e| e.duration);
         let estimate = match children.get(task.uid.as_str()) {
             // A parent gets what its own estimate leaves after its
             // subtasks; without an estimate of its own, nothing.
@@ -559,13 +559,38 @@ fn default_estimate(planning: &Planning, rule: Option<&CategoryRule>) -> SignedD
         .map_or_else(|| minutes(planning.default_duration_minutes), minutes)
 }
 
+/// Where the whole estimate of a to-do comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstimateFrom {
+    /// Its own: `X-RECUPERO-ESTIMATE` or the task app's.
+    Own(EstimateSource),
+    /// Its category's rule.
+    Category,
+    /// `planning.default_duration_minutes`.
+    Default,
+}
+
+/// The whole estimate of a to-do and where it comes from: its own
+/// (`X-RECUPERO-ESTIMATE`, else `X-ESTIMATED-DURATION`, else `DURATION`),
+/// else its category's, else the default. Progress is not taken off.
+#[must_use]
+pub fn whole_estimate(planning: &Planning, task: &Task) -> (SignedDuration, EstimateFrom) {
+    if let Some(own) = task.own_estimate() {
+        return (own.duration, EstimateFrom::Own(own.source));
+    }
+    match rule_for(planning, task).and_then(|r| r.duration_minutes) {
+        Some(m) => (minutes(m), EstimateFrom::Category),
+        None => (
+            minutes(planning.default_duration_minutes),
+            EstimateFrom::Default,
+        ),
+    }
+}
+
 /// The whole estimate of a to-do: its own, else its category's, else the
 /// default.
 fn estimate_of(planning: &Planning, task: &Task) -> SignedDuration {
-    task.estimate.map_or_else(
-        || default_estimate(planning, rule_for(planning, task)),
-        |e| e.duration,
-    )
+    whole_estimate(planning, task).0
 }
 
 pub fn default_context(planning: &Planning) -> usize {
@@ -744,6 +769,35 @@ mod tests {
                 .collect();
             assert_eq!(got, want);
         }
+    }
+
+    #[test]
+    fn recuperos_estimate_beats_the_task_apps_and_progress_still_counts() {
+        let mut set = task("set", Some(60));
+        set.controls.estimate = Some(mins(120));
+        set.percent_complete = Some(25);
+        let mut errand = task("errand", None);
+        errand.categories = vec!["Errand".into()];
+        errand.controls.estimate = Some(mins(50));
+        let spent = BTreeMap::from([(UnitKey::task("errand"), mins(20))]);
+        let got: Vec<(String, i64)> = plan_with(&[set, errand], &spent, &BTreeMap::new())
+            .into_iter()
+            .map(|(k, _, m)| (k.task, m))
+            .collect();
+        assert_eq!(got, [("set".into(), 90), ("errand".into(), 30)]);
+    }
+
+    #[test]
+    fn a_parents_estimate_from_recupero_is_shared_with_its_subtasks() {
+        let mut parent = task("p", None);
+        parent.controls.estimate = Some(mins(90));
+        let mut child = task("c", Some(30));
+        child.parent = Some("p".into());
+        let got: Vec<(String, i64)> = plan(&[parent, child])
+            .into_iter()
+            .map(|(k, _, m)| (k.task, m))
+            .collect();
+        assert_eq!(got, [("p".into(), 60), ("c".into(), 30)]);
     }
 
     #[test]
