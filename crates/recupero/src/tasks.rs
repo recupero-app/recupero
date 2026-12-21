@@ -3,18 +3,22 @@
 //! `PUT /v1/tasks/<uid>/controls` asks for, checked against the active
 //! configuration.
 
+use std::ops::RangeInclusive;
+
 use jiff::civil;
 use recupero_caldav::{
-    self as caldav, Controls, DailyWindow, DateValue, RhythmChoice, Task, boolean_value, day_value,
-    duration_value, rhythm_value, window_value,
+    self as caldav, Controls, DailyWindow, DateValue, EstimateSource, RhythmChoice, Task,
+    boolean_value, day_value, duration_value, rhythm_value, window_value,
 };
 use recupero_config::api::{
-    ApiError, Change, ControlsChange, EffectiveControls, MAX_CONTROL_MINUTES, RHYTHM_NONE,
-    TaskControls, TaskEntry, TaskList, WindowControl,
+    ApiError, Change, ControlsChange, EffectiveControls, EstimateOrigin, MAX_CONTROL_MINUTES,
+    MAX_ESTIMATE_MINUTES, RHYTHM_NONE, TaskControls, TaskEntry, TaskList, WindowControl,
 };
 use recupero_config::{Instance, Planning};
 
-use crate::units::{Settled, control_warnings, minutes, settled, title};
+use crate::units::{
+    EstimateFrom, Settled, control_warnings, minutes, settled, title, whole_estimate,
+};
 
 /// The to-dos as last read, with the configuration they were read for.
 #[derive(Clone)]
@@ -76,6 +80,7 @@ impl Snapshot {
 }
 
 fn entry(planning: &Planning, source: &str, task: &Task, settled: &Settled<'_>) -> TaskEntry {
+    let (estimate, from) = whole_estimate(planning, task);
     TaskEntry {
         uid: task.uid.clone(),
         source: source.to_owned(),
@@ -90,6 +95,16 @@ fn entry(planning: &Planning, source: &str, task: &Task, settled: &Settled<'_>) 
         controls: controls_view(&task.controls),
         effective: EffectiveControls {
             excluded: task.controls.excluded(),
+            estimate_minutes: units_minutes(estimate),
+            estimate_source: match from {
+                EstimateFrom::Own(EstimateSource::Recupero) => EstimateOrigin::Recupero,
+                EstimateFrom::Own(EstimateSource::EstimatedDuration) => {
+                    EstimateOrigin::EstimatedDuration
+                }
+                EstimateFrom::Own(EstimateSource::Duration) => EstimateOrigin::Duration,
+                EstimateFrom::Category => EstimateOrigin::Category,
+                EstimateFrom::Default => EstimateOrigin::Default,
+            },
             context: planning
                 .contexts
                 .get(settled.context)
@@ -116,6 +131,7 @@ fn date_text(value: DateValue) -> String {
 fn controls_view(controls: &Controls) -> TaskControls {
     TaskControls {
         exclude: controls.exclude,
+        estimate_minutes: controls.estimate.map(units_minutes),
         context: controls.context.clone(),
         split: controls.split,
         min_part_minutes: controls.min_part.map(units_minutes),
@@ -157,12 +173,17 @@ pub fn property_changes(
 ) -> Result<Vec<PropertyChange>, ApiError> {
     let planning = &instance.planning;
     let mut out: Vec<PropertyChange> = Vec::new();
-    let mut push = |name: &'static str, value: Option<String>| out.push((name, value));
 
     if !change.exclude.is_keep() {
         let v = change.exclude.value().copied();
-        push(caldav::EXCLUDE, v.map(|b| boolean_value(b).to_owned()));
+        out.push((caldav::EXCLUDE, v.map(|b| boolean_value(b).to_owned())));
     }
+    out.extend(minutes_change(
+        caldav::ESTIMATE,
+        "/estimate_minutes",
+        &change.estimate_minutes,
+        1..=MAX_ESTIMATE_MINUTES,
+    )?);
     if !change.context.is_keep() {
         let v = change.context.value();
         if let Some(id) = v
@@ -170,11 +191,11 @@ pub fn property_changes(
         {
             return Err(invalid("/context", "no such context"));
         }
-        push(caldav::CONTEXT, v.cloned());
+        out.push((caldav::CONTEXT, v.cloned()));
     }
     if !change.split.is_keep() {
         let v = change.split.value().copied();
-        push(caldav::SPLIT, v.map(|b| boolean_value(b).to_owned()));
+        out.push((caldav::SPLIT, v.map(|b| boolean_value(b).to_owned())));
     }
     let part = |path: &str, v: Option<u32>| -> Result<Option<u32>, ApiError> {
         match v {
@@ -190,14 +211,14 @@ pub fn property_changes(
             "/min_part_minutes",
             change.min_part_minutes.value().copied(),
         )?;
-        push(caldav::MIN_PART, v.map(|m| duration_value(minutes(m))));
+        out.push((caldav::MIN_PART, v.map(|m| duration_value(minutes(m)))));
     }
     if !change.max_part_minutes.is_keep() {
         let v = part(
             "/max_part_minutes",
             change.max_part_minutes.value().copied(),
         )?;
-        push(caldav::MAX_PART, v.map(|m| duration_value(minutes(m))));
+        out.push((caldav::MAX_PART, v.map(|m| duration_value(minutes(m)))));
     }
     let merged = |change: &Change<u32>, now: Option<jiff::SignedDuration>| match change {
         Change::Keep => now.map(units_minutes),
@@ -222,25 +243,21 @@ pub fn property_changes(
             }
             Some(_) => return Err(invalid("/rhythm", "no such rhythm")),
         };
-        push(caldav::RHYTHM, choice.as_ref().map(rhythm_value));
+        out.push((caldav::RHYTHM, choice.as_ref().map(rhythm_value)));
     }
-    if !change.travel_minutes.is_keep() {
-        let v = change.travel_minutes.value().copied();
-        if v.is_some_and(|m| m > MAX_CONTROL_MINUTES) {
-            return Err(invalid(
-                "/travel_minutes",
-                format!("must be 0 to {MAX_CONTROL_MINUTES} minutes"),
-            ));
-        }
-        push(caldav::TRAVEL_TIME, v.map(|m| duration_value(minutes(m))));
-    }
+    out.extend(minutes_change(
+        caldav::TRAVEL_TIME,
+        "/travel_minutes",
+        &change.travel_minutes,
+        0..=MAX_CONTROL_MINUTES,
+    )?);
     if !change.day.is_keep() {
         let day = change
             .day
             .value()
             .map(|d| parse_day(d).ok_or_else(|| invalid("/day", "must be a date: YYYY-MM-DD")))
             .transpose()?;
-        push(caldav::DAY, day.map(day_value));
+        out.push((caldav::DAY, day.map(day_value)));
     }
     if !change.window.is_keep() {
         let window = change
@@ -252,9 +269,30 @@ pub fn property_changes(
                 })
             })
             .transpose()?;
-        push(caldav::WINDOW, window.map(window_value));
+        out.push((caldav::WINDOW, window.map(window_value)));
     }
     Ok(out)
+}
+
+/// The change of the duration control `name` (field `path`), whose value
+/// must be in `range` minutes; `None` if the field is absent.
+fn minutes_change(
+    name: &'static str,
+    path: &str,
+    change: &Change<u32>,
+    range: RangeInclusive<u32>,
+) -> Result<Option<PropertyChange>, ApiError> {
+    if change.is_keep() {
+        return Ok(None);
+    }
+    let v = change.value().copied();
+    if v.is_some_and(|m| !range.contains(&m)) {
+        return Err(invalid(
+            path,
+            format!("must be {} to {} minutes", range.start(), range.end()),
+        ));
+    }
+    Ok(Some((name, v.map(|m| duration_value(minutes(m))))))
 }
 
 fn units_minutes(d: jiff::SignedDuration) -> u32 {
@@ -437,6 +475,8 @@ mod tests {
             entry.effective,
             EffectiveControls {
                 excluded: false,
+                estimate_minutes: 30,
+                estimate_source: EstimateOrigin::Default,
                 context: "home".into(),
                 split: true,
                 min_part_minutes: Some(30),
@@ -448,5 +488,84 @@ mod tests {
         assert_eq!(entry.warnings, ["X-RECUPERO-DAY: invalid value"]);
         assert_eq!(snapshot.entry("t1"), Some(entry.clone()));
         assert_eq!(snapshot.entry("nope"), None);
+    }
+
+    #[test]
+    fn an_estimate_is_set_as_a_duration_and_removed_with_null() {
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            changes(r#"{"estimate_minutes": 90}"#).unwrap(),
+            [(caldav::ESTIMATE, some("PT1H30M"))]
+        );
+        assert_eq!(
+            changes(r#"{"estimate_minutes": 2400}"#).unwrap(),
+            [(caldav::ESTIMATE, some("PT40H"))]
+        );
+        assert_eq!(
+            changes(r#"{"estimate_minutes": null}"#).unwrap(),
+            [(caldav::ESTIMATE, None)]
+        );
+        for json in [
+            r#"{"estimate_minutes": 0}"#,
+            r#"{"estimate_minutes": 10081}"#,
+        ] {
+            let error = changes(json).unwrap_err();
+            assert_eq!(error.path.as_deref(), Some("/estimate_minutes"), "{json}");
+        }
+    }
+
+    #[test]
+    fn the_estimate_that_applies_and_where_it_comes_from() {
+        let config = CONFIG.replace(
+            r#""rhythms""#,
+            r#""default_duration_minutes": 45,
+               "categories": [{"name": "Errand", "duration_minutes": 20}],
+               "rhythms""#,
+        );
+        let instance = parse(config.as_bytes()).unwrap();
+        let cases = [
+            (
+                "X-RECUPERO-ESTIMATE:PT2H\r\nX-ESTIMATED-DURATION:PT1H\r\nDURATION:PT3H\r\nCATEGORIES:Errand\r\n",
+                120,
+                EstimateOrigin::Recupero,
+            ),
+            (
+                "X-ESTIMATED-DURATION:PT1H\r\nDURATION:PT3H\r\nCATEGORIES:Errand\r\n",
+                60,
+                EstimateOrigin::EstimatedDuration,
+            ),
+            (
+                "DURATION:PT3H\r\nCATEGORIES:Errand\r\n",
+                180,
+                EstimateOrigin::Duration,
+            ),
+            ("CATEGORIES:Errand\r\n", 20, EstimateOrigin::Category),
+            ("", 45, EstimateOrigin::Default),
+            (
+                "X-RECUPERO-ESTIMATE:soon\r\nX-ESTIMATED-DURATION:PT1H\r\n",
+                60,
+                EstimateOrigin::EstimatedDuration,
+            ),
+        ];
+        for (props, minutes, origin) in cases {
+            let snapshot = Snapshot {
+                instance: instance.clone(),
+                tasks: vec![("todos".to_owned(), task(props))],
+            };
+            let entry = snapshot.entry("t1").unwrap();
+            assert_eq!(entry.effective.estimate_minutes, minutes, "{props}");
+            assert_eq!(entry.effective.estimate_source, origin, "{props}");
+        }
+        let both = Snapshot {
+            instance,
+            tasks: vec![(
+                "todos".to_owned(),
+                task("X-RECUPERO-ESTIMATE:PT2H\r\nX-ESTIMATED-DURATION:PT1H\r\n"),
+            )],
+        }
+        .entry("t1")
+        .unwrap();
+        assert_eq!(both.controls.estimate_minutes, Some(120));
+        assert_eq!(both.estimate_minutes, Some(60));
     }
 }

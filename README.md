@@ -78,6 +78,9 @@ events into your calendar. It replans when something changes. What works:
     `task_categories` match its `CATEGORIES`, else whose `task_sources`
     hold it, else to the default context. Without contexts, Monday to
     Friday 09:00 to 17:00.
+  - **Estimate:** `X-RECUPERO-ESTIMATE` (set in the task area), else
+    `X-ESTIMATED-DURATION`, else `DURATION` of the to-do. Recupero never
+    writes the last two.
   - **Defaults** fill what a to-do leaves open: duration from a
     `planning.categories` rule or `default_duration_minutes`, less
     `PERCENT-COMPLETE` or the time of its past blocks, whichever is more.
@@ -255,7 +258,7 @@ two.
 
 - **Task area:** lists the open to-dos as the worker last read them (the
   soonest due first, with a filter) and shows and changes Recupero's
-  controls of each (`X-RECUPERO-*`: not planned, context, splitting,
+  controls of each (`X-RECUPERO-*`: not planned, estimate, context, splitting,
   shortest part, longest block, rhythm, travel time, only on one day, time
   of day). A control that is not set says what applies instead. Durations
   are shown as `1 h 30 min` and typed as that, `90`, `1:30` or the

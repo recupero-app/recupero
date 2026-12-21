@@ -49,7 +49,7 @@ test('an empty duration is none, anything else that is not one is invalid', () =
 test('controls read into the form and back are unchanged', () => {
 	// Arrange
 	const controls = {
-		exclude: false, context: 'work', split: true, min_part_minutes: 30, max_part_minutes: 90,
+		exclude: false, estimate_minutes: 2400, context: 'work', split: true, min_part_minutes: 30, max_part_minutes: 90,
 		rhythm: 'NONE', travel_minutes: 0, day: '2026-12-24', window: { start: '14:00', end: '17:30' },
 	};
 
@@ -60,6 +60,7 @@ test('controls read into the form and back are unchanged', () => {
 	// Assert
 	assert.strictEqual(fields.min_part_minutes, '30 min');
 	assert.strictEqual(fields.max_part_minutes, '1 h 30 min');
+	assert.strictEqual(fields.estimate_minutes, '40 h');
 	assert.deepStrictEqual(read, { controls: controls, errors: {} });
 });
 
@@ -76,6 +77,10 @@ test('fields are checked as the worker checks them', () => {
 	assert.deepStrictEqual(errors({ max_part_minutes: 'PT25H' }), { max_part_minutes: 'tasks_bad_part' });
 	assert.deepStrictEqual(errors({ travel_minutes: '0' }), {});
 	assert.deepStrictEqual(errors({ travel_minutes: '1441' }), { travel_minutes: 'tasks_bad_travel' });
+	assert.deepStrictEqual(errors({ estimate_minutes: 'P7D' }), {});
+	assert.deepStrictEqual(errors({ estimate_minutes: '10081' }), { estimate_minutes: 'tasks_bad_estimate' });
+	assert.deepStrictEqual(errors({ estimate_minutes: '0' }), { estimate_minutes: 'tasks_bad_estimate' });
+	assert.deepStrictEqual(errors({ estimate_minutes: 'a while' }), { estimate_minutes: 'tasks_bad_duration' });
 	assert.deepStrictEqual(errors({ min_part_minutes: 'soon' }), { min_part_minutes: 'tasks_bad_duration' });
 	assert.deepStrictEqual(errors({ min_part_minutes: '2 h', max_part_minutes: '1 h' }), { min_part_minutes: 'tasks_min_above_max' });
 	assert.deepStrictEqual(errors({ day: '2026-02-30' }), { day: 'tasks_bad_day' });
@@ -100,7 +105,7 @@ test('a save sends only what changed: new values set, cleared ones null', () => 
 test('the summary has one tag per control that is set, named like its field', () => {
 	// Arrange
 	const controls = {
-		exclude: true, context: 'work', split: false, min_part_minutes: 15, max_part_minutes: 60,
+		exclude: true, estimate_minutes: 90, context: 'work', split: false, min_part_minutes: 15, max_part_minutes: 60,
 		rhythm: 'pomodoro', travel_minutes: 20, day: '2026-12-24', window: { start: '14:00', end: '17:00' },
 	};
 
@@ -109,7 +114,7 @@ test('the summary has one tag per control that is set, named like its field', ()
 
 	// Assert
 	assert.deepStrictEqual(tags, [
-		'not planned', 'context: work', 'never split', 'shortest part: 15 min', 'longest block: 1 h',
+		'not planned', 'estimate: 1 h 30 min', 'context: work', 'never split', 'shortest part: 15 min', 'longest block: 1 h',
 		'rhythm: pomodoro', 'travel time each way: 20 min', 'only on ' + new Date(2026, 11, 24).toLocaleDateString(),
 		'time of day: 14:00–17:00',
 	]);
@@ -229,4 +234,25 @@ test('blocks are done, running or planned, and a reset takes those that have beg
 	assert.deepStrictEqual(states, ['past', 'running', 'upcoming']);
 	assert.deepStrictEqual(begun, ['a', 'b']);
 	assert.deepStrictEqual(T.begunBlocks({}, now), []);
+});
+
+test('a cleared estimate is sent as null, so the worker removes it', () => {
+	assert.deepStrictEqual(T.changes({ estimate_minutes: 60, split: true }, { split: true }), { estimate_minutes: null });
+	assert.deepStrictEqual(T.readFields(Object.assign(T.fieldsOf({ estimate_minutes: 60 }), { estimate_minutes: '' })).controls, {});
+});
+
+test('the estimate that applies now names where it comes from', () => {
+	const cases = [
+		['recupero', 90, '1 h 30 min (set here)'],
+		['estimated-duration', 60, '1 h (from X-ESTIMATED-DURATION)'],
+		['duration', 45, '45 min (from DURATION)'],
+		['category', 20, '20 min (from its category)'],
+		['default', 30, '30 min (default)'],
+		['something-new', 30, '30 min'],
+	];
+	cases.forEach(([source, minutes, text]) => {
+		assert.strictEqual(T.estimateNow({ estimate_minutes: minutes, estimate_source: source }), text, source);
+	});
+	assert.strictEqual(T.estimateNow({}), 'none');
+	assert.strictEqual(T.estimateNow(undefined), 'none');
 });

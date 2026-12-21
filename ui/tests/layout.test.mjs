@@ -304,7 +304,7 @@ const CONFIG = {
 	schema_version: 3, exists: true, hash: 'h1', text: '{}', error: null,
 	instance: { schema_version: 3, timezone: 'UTC', accounts: [{ id: 'home' }], planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } },
 };
-const EFFECTIVE = { excluded: false, context: 'work', split: true, min_part_minutes: 30, travel_before_minutes: 0, travel_after_minutes: 0 };
+const EFFECTIVE = { excluded: false, estimate_minutes: 120, estimate_source: 'estimated-duration', context: 'work', split: true, min_part_minutes: 30, travel_before_minutes: 0, travel_after_minutes: 0 };
 const TASKS = [
 	{ uid: 'write@1', source: 'todos', title: 'Write the quarterly report with a rather long title that has to wrap on a phone', etag: '"v1"', due: '2026-12-20', priority: 1, estimate_minutes: 120, categories: ['Work'], controls: { context: 'work', min_part_minutes: 30 }, effective: EFFECTIVE, warnings: [] },
 	{ uid: 'plants@1', source: 'todos', title: 'Water the plants', etag: '"p1"', categories: [], controls: {}, effective: EFFECTIVE, warnings: ['X-RECUPERO-RHYTHM: unknown rhythm "tea"'] },
@@ -329,7 +329,7 @@ async function taskPage(browserType, answerPut, tasks = TASKS) {
 
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
 	test(`${name}: task list and controls`, async (t) => {
-		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: false } });
+		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: false, estimate_minutes: 90 } });
 		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ json: saved }));
 		t.after(() => browser.close());
 
@@ -365,6 +365,8 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		}
 		assert.equal(await first.getByLabel('Shortest part').inputValue(), '30 min');
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Not set \(now: work\)/);
+		assert.equal(await first.getByLabel('Estimate', { exact: true }).inputValue(), '');
+		assert.match(await first.locator('.rc-task-fields').textContent(), /Applies now: 2 h \(from X-ESTIMATED-DURATION\)/);
 
 		// Editing writes nothing; a wrong value is refused here.
 		await first.getByLabel('Splitting').selectOption('false');
@@ -378,6 +380,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 		// Save: only what changed, with the ETag the list gave.
 		await first.getByLabel('Shortest part').fill('PT45M');
+		await first.getByLabel('Estimate', { exact: true }).fill('1 h 30 min');
 		await first.getByRole('button', { name: 'Save' }).click();
 		const again = page.locator('details.rc-task').nth(0);
 		await again.locator('.rc-task-out .rc-ok').waitFor();
@@ -385,9 +388,10 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(puts[0].method, 'PUT');
 		assert.equal(new URL(puts[0].url).pathname, '/api/tasks/write%401/controls');
 		assert.equal(puts[0].ifMatch, '"v1"');
-		assert.deepEqual(puts[0].body, { split: false, min_part_minutes: 45 });
+		assert.deepEqual(puts[0].body, { estimate_minutes: 90, split: false, min_part_minutes: 45 });
+		assert.equal(await again.getByLabel('Estimate', { exact: true }).inputValue(), '1 h 30 min');
 		assert.equal(await again.getByLabel('Shortest part').inputValue(), '45 min');
-		assert.deepEqual(await tags(again), ['context: work', 'never split', 'shortest part: 45 min']);
+		assert.deepEqual(await tags(again), ['estimate: 1 h 30 min', 'context: work', 'never split', 'shortest part: 45 min']);
 
 		// The filter keeps what is not saved yet.
 		const second = page.locator('details.rc-task[data-uid="plants@1"]');

@@ -304,7 +304,8 @@ pub struct TaskEntry {
     pub start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
-    /// The to-do's own estimate in whole minutes, if it has one.
+    /// The task app's estimate (`X-ESTIMATED-DURATION`, else `DURATION`)
+    /// in whole minutes, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_minutes: Option<u32>,
     #[serde(default)]
@@ -351,6 +352,9 @@ pub struct TaskControls {
     /// `true`: not planned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<bool>,
+    /// How long it takes; beats the task app's estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_minutes: Option<u32>,
     /// Id of the context to plan it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
@@ -391,6 +395,10 @@ pub struct WindowControl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveControls {
     pub excluded: bool,
+    /// The whole estimate, before progress is taken off.
+    pub estimate_minutes: u32,
+    /// Where [`EffectiveControls::estimate_minutes`] comes from.
+    pub estimate_source: EstimateOrigin,
     pub context: String,
     pub split: bool,
     /// The shortest part, when it may be split.
@@ -403,6 +411,22 @@ pub struct EffectiveControls {
     pub travel_after_minutes: u32,
 }
 
+/// Where a to-do's estimate comes from, in the order they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EstimateOrigin {
+    /// `X-RECUPERO-ESTIMATE`, set in the task area.
+    Recupero,
+    /// `X-ESTIMATED-DURATION`, from the task app.
+    EstimatedDuration,
+    /// `DURATION`, from the task app.
+    Duration,
+    /// The rule of one of its categories.
+    Category,
+    /// `planning.default_duration_minutes`.
+    Default,
+}
+
 /// Changes the controls of a to-do (`PUT /v1/tasks/<uid>/controls` with
 /// `If-Match: <etag>`): a field with a value sets that control, `null`
 /// removes it, an absent field leaves it as it is.
@@ -411,6 +435,8 @@ pub struct EffectiveControls {
 pub struct ControlsChange {
     #[serde(default, skip_serializing_if = "Change::is_keep")]
     pub exclude: Change<bool>,
+    #[serde(default, skip_serializing_if = "Change::is_keep")]
+    pub estimate_minutes: Change<u32>,
     #[serde(default, skip_serializing_if = "Change::is_keep")]
     pub context: Change<String>,
     #[serde(default, skip_serializing_if = "Change::is_keep")]
@@ -476,3 +502,6 @@ pub const CONTROL_CHANGES_PER_MINUTE: usize = 30;
 
 /// The longest part, shortest part and travel time a control may set.
 pub const MAX_CONTROL_MINUTES: u32 = 24 * 60;
+
+/// The longest estimate a control may set: a week.
+pub const MAX_ESTIMATE_MINUTES: u32 = 7 * 24 * 60;
