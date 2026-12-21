@@ -103,6 +103,16 @@ struct ServeArgs {
         value_delimiter = ','
     )]
     trusted_proxies: Vec<Cidr>,
+    /// File with the token for dashboard widgets (`GET /api/widget`, read
+    /// only); without it that route is off
+    #[arg(long, env = "RECUPERO_WEB_WIDGET_TOKEN_FILE")]
+    widget_token_file: Option<PathBuf>,
+    /// Whether the widget summary names the tasks of the blocks (`on` or
+    /// `off`)
+    #[arg(long, env = "RECUPERO_WEB_WIDGET_TITLES", default_value_t = true,
+          action = clap::ArgAction::Set,
+          value_parser = clap::builder::BoolishValueParser::new())]
+    widget_titles: bool,
 }
 
 fn serve(args: ServeArgs) -> Result<(), String> {
@@ -117,6 +127,8 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         secure_cookie: args.secure_cookie,
         allowed_hosts: args.allowed_hosts,
         trusted_proxies: args.trusted_proxies,
+        widget_token_file: args.widget_token_file,
+        widget_titles: args.widget_titles,
     };
     eprintln!(
         "recupero-web {} starting (config: {}, worker: {})",
@@ -126,6 +138,9 @@ fn serve(args: ServeArgs) -> Result<(), String> {
     );
     if options.login.is_none() {
         eprintln!("warning: the UI is served without login (--auth none)");
+    }
+    if options.widget_token_file.is_some() {
+        eprintln!("widget summary enabled at /api/widget");
     }
     let app = recupero_web::build(&options)?;
     let runtime = tokio::runtime::Builder::new_current_thread()

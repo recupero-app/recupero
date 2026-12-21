@@ -94,6 +94,11 @@ services:
       # To give the login instead of having it generated:
       # RECUPERO_WEB_TOKEN_FILE: /run/secrets/recupero_web_token
       # RECUPERO_WEB_TOTP_FILE: /run/secrets/recupero_web_totp
+      # A read-only summary for dashboards such as Homepage at
+      # /api/widget, with a token of its own (see the README). Mount the
+      # file, e.g. `./widget-token:/run/secrets/recupero_widget_token:ro`:
+      # RECUPERO_WEB_WIDGET_TOKEN_FILE: /run/secrets/recupero_widget_token
+      # RECUPERO_WEB_WIDGET_TITLES: "off"
     ports:
       - "127.0.0.1:8082:8082"
     volumes:

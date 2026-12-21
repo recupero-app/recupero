@@ -14,6 +14,9 @@ use recupero_web::{Options, build, serve};
 use serde_json::{Value, json};
 use ureq::Agent;
 
+/// The widget token of a UI started with a worker for the widget.
+const WIDGET_TOKEN: &str = "widget-token-0123456789abcdef0123456789";
+
 struct Running {
     _dir: tempfile::TempDir,
     config: PathBuf,
@@ -29,19 +32,28 @@ fn start(login: bool) -> Running {
 }
 
 fn start_with(login: bool, allowed_hosts: &[&str]) -> Result<Running, String> {
-    start_full(login, allowed_hosts, Vec::new(), SecureCookie::Auto, None)
+    start_full(
+        login,
+        allowed_hosts,
+        Vec::new(),
+        SecureCookie::Auto,
+        None,
+        false,
+    )
 }
 
 /// Starts a UI on a free port of 127.0.0.1 that answers to `allowed_hosts`
 /// (empty: the default), takes `X-Forwarded-For` and `X-Forwarded-Proto`
 /// from `trusted_proxies`, marks its cookie as `secure_cookie` says and
 /// calls the worker at `worker_url` (none: a worker that is not there).
+/// With `widget`, the widget route is on with [`WIDGET_TOKEN`].
 fn start_full(
     login: bool,
     allowed_hosts: &[&str],
     trusted_proxies: Vec<Cidr>,
     secure_cookie: SecureCookie,
     worker_url: Option<&str>,
+    widget: bool,
 ) -> Result<Running, String> {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");
@@ -59,6 +71,7 @@ fn start_full(
     .unwrap();
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
     fs::write(dir.path().join("api-key"), "k".repeat(64)).unwrap();
+    fs::write(dir.path().join("widget-token"), WIDGET_TOKEN).unwrap();
     let secret = random(20);
     fs::write(dir.path().join("totp"), base32(&secret)).unwrap();
     // Bound first, so that the default allowed hosts carry the real port.
@@ -82,6 +95,8 @@ fn start_full(
         secure_cookie,
         allowed_hosts: allowed_hosts.iter().map(|&h| h.to_owned()).collect(),
         trusted_proxies,
+        widget_token_file: widget.then(|| dir.path().join("widget-token")),
+        widget_titles: true,
     };
     let app = build(&options)?;
     std::thread::spawn(move || {
@@ -673,6 +688,7 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
         vec!["127.0.0.1/32".parse().unwrap()],
         SecureCookie::Auto,
         None,
+        false,
     )
     .unwrap();
     let (status, headers, owner) = lock_out(&ui, "203.0.113.7", "192.0.2.1");
@@ -697,7 +713,7 @@ fn session_cookies(
     headers: &[(&str, &str)],
 ) -> (String, String) {
     let trusted = trusted_proxy.map(|p| p.parse().unwrap()).into_iter();
-    let ui = start_full(true, &[], trusted.collect(), secure_cookie, None).unwrap();
+    let ui = start_full(true, &[], trusted.collect(), secure_cookie, None, false).unwrap();
     let mut headers = headers.to_vec();
     headers.push(("Origin", &ui.base));
     let code = format!("{:06}", totp(&ui.secret, current_step()));
@@ -833,7 +849,7 @@ fn start_with_worker(
 ) -> (Running, Arc<Mutex<Vec<Seen>>>) {
     let (url, seen) = fake_worker(answers);
     (
-        start_full(true, &[], Vec::new(), SecureCookie::Auto, Some(&url)).unwrap(),
+        start_full(true, &[], Vec::new(), SecureCookie::Auto, Some(&url), false).unwrap(),
         seen,
     )
 }
@@ -1077,4 +1093,140 @@ fn a_reset_or_reschedule_is_checked_before_it_reaches_the_worker() {
         seen.lock().unwrap().is_empty(),
         "nothing reached the worker"
     );
+}
+
+/// A worker that answers `/v1/status` and `/v1/plan` with one block that
+/// starts in ten minutes, to requests with its key; returns its URL.
+fn widget_worker() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let now = jiff::Timestamp::now();
+    let at = |minutes: i64| {
+        (now + jiff::SignedDuration::from_mins(minutes))
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let status = json!({
+        "schema_version": 2,
+        "updated_at": at(0),
+        "worker": {"version": "9.9.9", "started_at": at(-60)},
+        "config": {"state": "ok", "missing_secrets": []},
+        "sync": {"last_sync_at": at(-1), "task_count": 5, "open_task_count": 4, "sources": []},
+        "plan": {"planned_at": at(-1), "horizon_end": at(600), "scheduled_task_count": 3,
+                 "conflict_count": 1, "deferred_task_count": 2, "overdue_task_count": 0,
+                 "calendars": [], "conflicts": []}
+    })
+    .to_string();
+    let plan = json!({
+        "planned_at": at(-1), "horizon_end": at(600), "timezone": "UTC",
+        "blocks": [{"task": "t1", "title": "Write report", "context": "work",
+                    "start": at(10), "end": at(40)}],
+        "busy": [], "tasks": []
+    })
+    .to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = Vec::new();
+            let mut byte = [0; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let (code, body) = if !head.contains(&format!("bearer {}", "k".repeat(64))) {
+                (401, "{}")
+            } else if head.starts_with("get /v1/status ") {
+                (200, status.as_str())
+            } else if head.starts_with("get /v1/plan ") {
+                (200, plan.as_str())
+            } else {
+                (404, "{}")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+#[test]
+fn the_widget_summary_needs_its_own_token_and_nothing_else() {
+    // Arrange
+    let worker = widget_worker();
+    let ui = start_full(
+        true,
+        &[],
+        Vec::new(),
+        SecureCookie::Auto,
+        Some(&worker),
+        true,
+    )
+    .unwrap();
+    let bearer = format!("Bearer {WIDGET_TOKEN}");
+    let (cookie, _) = ui.login();
+
+    // Act
+    let (without, without_headers, _) = ui.send("GET", "/api/widget", &[], None);
+    let (session, _, _) = ui.send("GET", "/api/widget", &[("Cookie", &cookie)], None);
+    let (wrong, _, _) = ui.send(
+        "GET",
+        "/api/widget",
+        &[("Authorization", "Bearer widget-token-but-not-the-right-one")],
+        None,
+    );
+    let (ok, headers, body) = ui.send("GET", "/api/widget", &[("Authorization", &bearer)], None);
+    let (elsewhere, _, _) = ui.send("GET", "/api/config", &[("Authorization", &bearer)], None);
+    let (post, _, _) = ui.send(
+        "POST",
+        "/api/widget",
+        &[("Authorization", &bearer)],
+        Some(json!({})),
+    );
+
+    // Assert
+    assert_eq!((without, session, wrong), (401, 401, 401));
+    assert_eq!(without_headers["www-authenticate"], "Bearer");
+    assert_eq!(ok, 200, "{body}");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body["state"], "ok");
+    assert_eq!(body["version"], "9.9.9");
+    assert_eq!(body["next_block"]["title"], "Write report");
+    assert_eq!(body["open_tasks"], 4);
+    assert_eq!(body["deferred_tasks"], 2);
+    assert_eq!(body["conflicts"], 1);
+    assert_eq!(elsewhere, 401, "the widget token opens nothing else");
+    assert_eq!(post, 405);
+}
+
+#[test]
+fn the_widget_summary_is_off_without_a_token_file() {
+    let ui = start(false);
+
+    let (status, _, _) = ui.send(
+        "GET",
+        "/api/widget",
+        &[("Authorization", &format!("Bearer {WIDGET_TOKEN}"))],
+        None,
+    );
+
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn the_widget_summary_says_when_the_worker_is_not_there() {
+    // Nothing listens on port 9.
+    let ui = start_full(true, &[], Vec::new(), SecureCookie::Auto, None, true).unwrap();
+
+    let (status, _, body) = ui.send(
+        "GET",
+        "/api/widget",
+        &[("Authorization", &format!("Bearer {WIDGET_TOKEN}"))],
+        None,
+    );
+
+    assert_eq!(status, 502);
+    assert_eq!(body["error"], "the worker is not reachable");
 }
