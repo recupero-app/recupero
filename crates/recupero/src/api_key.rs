@@ -10,6 +10,8 @@ use std::path::Path;
 
 use recupero_config::api_key::read_key;
 
+use crate::redact::log;
+
 /// Random bytes in a new key: 256 bits.
 const KEY_BYTES: usize = 32;
 
@@ -23,7 +25,7 @@ pub fn load_or_create(path: &Path) -> Result<String, String> {
     }
     let key = new_key();
     create(path, &key).map_err(|e| format!("cannot write the API key {}: {e}", path.display()))?;
-    eprintln!("API key created in {}", path.display());
+    log!("API key created in {}", path.display());
     Ok(key)
 }
 

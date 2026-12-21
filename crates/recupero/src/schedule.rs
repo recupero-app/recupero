@@ -24,6 +24,7 @@ use serde_json::json;
 use crate::blocks::{self, Content, LEDGER_FILE_NAME, Ledger};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
+use crate::redact::log;
 use crate::travel;
 use crate::units::{Unit, UnitKey, is_done, leg_name, matches, minutes, units};
 use crate::worker::now;
@@ -248,7 +249,7 @@ impl Scheduler {
             && self.ledger.as_ref() != before.as_ref()
             && let Err(error) = ledger.save(&self.ledger_path)
         {
-            eprintln!(
+            log!(
                 "warning: cannot write {}: {error}",
                 self.ledger_path.display()
             );
@@ -363,7 +364,7 @@ impl Scheduler {
         let mut json = serde_json::to_vec_pretty(plan).expect("the plan serialises to JSON");
         json.push(b'\n');
         if let Err(error) = write_atomic(&self.plan_path, &json) {
-            eprintln!(
+            log!(
                 "warning: cannot write {}: {error}",
                 self.plan_path.display()
             );
@@ -386,9 +387,12 @@ impl Scheduler {
             self.gone.clear();
             // A preview changes only its own copy of the ledger.
             if found.any() && self.persist {
-                eprintln!(
+                log!(
                     "target calendar: {} block(s) deleted, {} changed, {} released by hand, {} found again",
-                    found.deleted, found.changed, found.released, found.adopted
+                    found.deleted,
+                    found.changed,
+                    found.released,
+                    found.adopted
                 );
             }
         }
@@ -406,13 +410,15 @@ impl Scheduler {
         // A preview writes nothing; it only counts what it would write.
         if applied.wrote() && !dry_run && self.persist {
             self.last_write_at = Some(rfc3339(now));
-            eprintln!(
+            log!(
                 "target calendar: {} block(s) created, {} moved or changed, {} deleted",
-                applied.created, applied.updated, applied.deleted
+                applied.created,
+                applied.updated,
+                applied.deleted
             );
         }
         if !applied.conflicts.is_empty() {
-            eprintln!(
+            log!(
                 "target calendar: {} block(s) changed on the server meanwhile; reading again",
                 applied.conflicts.len()
             );

@@ -23,6 +23,7 @@ use recupero_config::{ConflictReason, Instance, Ntfy, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::redact::log;
 use crate::text;
 
 /// File name of the notifier's memory inside the data directory.
@@ -204,7 +205,7 @@ impl Notifier {
             Some(Ok(token)) => Some(token),
             Some(Err(_)) => {
                 // The name is in status.json (config.missing_secrets).
-                eprintln!("warning: ntfy: cannot read the token file; nothing sent");
+                log!("warning: ntfy: cannot read the token file; nothing sent");
                 return;
             }
         };
@@ -218,11 +219,11 @@ impl Notifier {
             match outbox.try_send(job) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
-                    eprintln!("warning: ntfy: too many messages waiting; one dropped");
+                    log!("warning: ntfy: too many messages waiting; one dropped");
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     self.outbox = None;
-                    eprintln!("warning: ntfy: sender stopped; message dropped");
+                    log!("warning: ntfy: sender stopped; message dropped");
                     return;
                 }
             }
@@ -242,7 +243,7 @@ impl Notifier {
         let mut json = serde_json::to_vec(state).expect("the state serialises to JSON");
         json.push(b'\n');
         if let Err(error) = write_atomic(&self.state_path, &json) {
-            eprintln!(
+            log!(
                 "warning: cannot write {}: {error}",
                 self.state_path.display()
             );
@@ -279,12 +280,12 @@ fn start_sender() -> SyncSender<Job> {
         let agent = recupero_caldav::agent();
         for job in rx {
             if let Err(error) = send(&agent, &job.url, job.token.as_deref(), &job.body) {
-                eprintln!("warning: ntfy: {error}");
+                log!("warning: ntfy: {error}");
             }
         }
     });
     if let Err(error) = spawned {
-        eprintln!("warning: ntfy: cannot start the sender: {error}");
+        log!("warning: ntfy: cannot start the sender: {error}");
     }
     tx
 }
@@ -435,6 +436,8 @@ fn failure_messages(
     match error {
         Some(error) if count >= failure.threshold() && !state.failing.contains(key) => {
             state.failing.insert(key.to_owned());
+            // Masked before it is cut short, so no half path is left.
+            let error = crate::redact::text(error);
             let mut body: String = error.chars().take(MAX_ERROR_CHARS).collect();
             if error.chars().count() > MAX_ERROR_CHARS {
                 body.push('…');

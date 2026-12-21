@@ -36,6 +36,7 @@ use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus,
 use crate::blocks::{Ledger, LedgerBlock};
 use crate::health::Heartbeat;
 use crate::http::{self, Request, Response};
+use crate::redact::log;
 use crate::schedule::Scheduler;
 use crate::sync::Syncer;
 use crate::tasks::{Snapshot, as_patch, property_changes};
@@ -196,15 +197,15 @@ impl Shared {
         // The client's own error names the secret file: it stays out of the
         // log, which only says that the account cannot be used.
         let Ok(client) = client(&self.agent, &self.secrets_dir, &preview.account) else {
-            eprintln!(
+            log!(
                 "warning: cannot delete preview calendar {}: its account cannot be used",
                 preview.id
             );
             return;
         };
         match client.delete_collection(&preview.path) {
-            Ok(()) => eprintln!("preview calendar {} deleted", preview.id),
-            Err(e) => eprintln!(
+            Ok(()) => log!("preview calendar {} deleted", preview.id),
+            Err(e) => log!(
                 "warning: cannot delete preview calendar {}: {}",
                 preview.id,
                 log_error(&e)
@@ -232,7 +233,7 @@ impl Shared {
                     Some(id) if !known.iter().any(|k| k == id) => {
                         match client.delete_collection(&calendar.href) {
                             Ok(()) => deleted += 1,
-                            Err(e) => eprintln!(
+                            Err(e) => log!(
                                 "warning: cannot delete a preview calendar left behind: {}",
                                 log_error(&e)
                             ),
@@ -243,7 +244,7 @@ impl Shared {
             }
         }
         if deleted > 0 {
-            eprintln!("{deleted} preview calendar(s) left behind deleted");
+            log!("{deleted} preview calendar(s) left behind deleted");
         }
     }
 }
@@ -463,7 +464,7 @@ fn controls_path(path: &str) -> Option<&str> {
 }
 
 /// Decodes the `%XX` escapes of a path segment.
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -552,7 +553,7 @@ fn change_controls(shared: &Shared, uid: &str, request: &Request) -> Response {
         }
         Err(e) => return error(502, format!("cannot write the to-do: {}", log_error(&e))),
     };
-    eprintln!(
+    log!(
         "controls of a to-do changed: {} propert(ies)",
         changes.len()
     );
@@ -688,7 +689,7 @@ fn delete_blocks(shared: &Shared, blocks: &[LedgerBlock]) -> Result<u32, Respons
         }
     }
     if deleted > 0 {
-        eprintln!("{deleted} block(s) deleted on request, to be planned anew");
+        log!("{deleted} block(s) deleted on request, to be planned anew");
         if let Some(wake) = lock(&shared.waker).as_ref() {
             wake();
         }
@@ -738,7 +739,7 @@ fn caldav_test(shared: &Shared, test: &CaldavTest) -> Response {
                 },
                 Err(_) => failed(CaldavError::SecretUnavailable, false),
             };
-            eprintln!("connection test of a saved account: {}", outcome(&result));
+            log!("connection test of a saved account: {}", outcome(&result));
             result
         }
         (None, Some(new)) => {
@@ -750,7 +751,7 @@ fn caldav_test(shared: &Shared, test: &CaldavTest) -> Response {
                 Ok(client) => summary(&client),
                 Err(e) => failed(category(&e), false),
             };
-            eprintln!("connection test of a new account: {}", outcome(&result));
+            log!("connection test of a new account: {}", outcome(&result));
             result
         }
         _ => {
@@ -989,7 +990,7 @@ fn preview_calendar(
         path: path.clone(),
         expires,
     });
-    eprintln!("preview calendar {id} created");
+    log!("preview calendar {id} created");
 
     let mut error = None;
     for (n, block) in view.blocks.iter().enumerate() {
