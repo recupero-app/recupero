@@ -27,6 +27,7 @@ use recupero_config::{content_hash, write_atomic};
 use recupero_planner::{Avoid, Existing, Plan};
 use serde::{Deserialize, Serialize};
 
+use crate::redact::log;
 use crate::text::UNTITLED;
 use crate::units::{UnitKey, leg_name, leg_of};
 
@@ -161,15 +162,13 @@ impl Ledger {
                     ledger
                 }
                 Ok(_) => {
-                    eprintln!(
+                    log!(
                         "{LEDGER_FILE_NAME} belongs to another target calendar; starting a new one"
                     );
                     Self::new(account, collection)
                 }
                 Err(error) => {
-                    eprintln!(
-                        "warning: cannot read {LEDGER_FILE_NAME} ({error}); starting a new one"
-                    );
+                    log!("warning: cannot read {LEDGER_FILE_NAME} ({error}); starting a new one");
                     Self::new(account, collection)
                 }
             },

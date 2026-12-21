@@ -12,9 +12,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use recupero_caldav::{Agent, Client, Content, Task, agent, parse_task};
-use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus, content_hash};
+use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus};
 
 use crate::health::Heartbeat;
+use crate::redact::{self, log, object_label};
 use crate::worker::now;
 
 /// The to-dos of one task list, as of its change token.
@@ -124,6 +125,9 @@ impl Syncer {
                 &source.lists,
             ) {
                 Ok(lists) => {
+                    for path in lists.keys() {
+                        redact::add_collection(path, &format!("<tasks:{}>", config.id));
+                    }
                     source.lists = lists;
                     source.last_success_at = Some(now());
                     source.error = None;
@@ -194,24 +198,6 @@ pub(crate) fn collection_error(error: &recupero_caldav::Error) -> String {
     }
 }
 
-/// Names a calendar object in the log without its path or UID, which may
-/// hold a user name or an e-mail address: the first 8 hex digits of the
-/// SHA-256 of its path, stable across reads, plus the first 4 characters
-/// of its file name as a hint for finding it, for example
-/// `object 3f9a1c2e ("recu…")`.
-pub(crate) fn object_label(href: &str) -> String {
-    let hash = content_hash(href.as_bytes());
-    let hash = hash.strip_prefix("sha256:").unwrap_or(&hash);
-    let name = href
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or_default();
-    let hint: String = name.chars().take(4).collect();
-    let more = if name.chars().count() > 4 { "…" } else { "" };
-    format!("object {} (\"{hint}{more}\")", &hash[..8])
-}
-
 fn count<'a>(tasks: impl Iterator<Item = &'a Task>) -> u32 {
     u32::try_from(tasks.count()).unwrap_or(u32::MAX)
 }
@@ -221,14 +207,14 @@ fn log_change(config: &TaskSource, source: &Source, before: &(usize, Option<Stri
     let id = &config.id;
     if source.error != before.1 {
         match &source.error {
-            Some(error) => eprintln!("warning: task source \"{id}\": {error}"),
-            None => eprintln!("task source \"{id}\" readable again"),
+            Some(error) => log!("warning: task source \"{id}\": {error}"),
+            None => log!("task source \"{id}\" readable again"),
         }
     }
     let total = source.tasks().count();
     if source.error.is_none() && (total != before.0 || source.last_success_at.is_none()) {
         let open = source.tasks().filter(|t| t.is_open()).count();
-        eprintln!(
+        log!(
             "task source \"{id}\": {total} to-dos ({open} open) in {} list(s)",
             source.lists.len()
         );
@@ -274,7 +260,7 @@ fn read(
     };
 
     let skipped = |href: &str, error: &recupero_caldav::ParseError| {
-        eprintln!(
+        log!(
             "warning: task source \"{}\": skipped {}: {error}",
             config.id,
             object_label(href)

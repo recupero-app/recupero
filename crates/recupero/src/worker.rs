@@ -27,6 +27,7 @@ use crate::api::{self, Shared};
 use crate::api_key;
 use crate::health::{self, Heartbeat};
 use crate::ntfy::Notifier;
+use crate::redact::{self, log};
 use crate::schedule::{Scheduler, in_working_hours, settings};
 use crate::sync::Syncer;
 use crate::watchdog::Watch;
@@ -61,7 +62,7 @@ enum Message {
     reason = "the worker's main loop, best read in one piece"
 )]
 pub fn run(options: &Options) -> Result<(), String> {
-    eprintln!(
+    log!(
         "recupero worker {} starting (config: {}, data: {}, status: {})",
         recupero_config::VERSION,
         options.config_dir.display(),
@@ -73,7 +74,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let heartbeat = Heartbeat::new(options.poll_interval * 3);
     let addr = health::serve(options.health_addr, heartbeat.clone())
         .map_err(|e| format!("cannot listen on {}: {e}", options.health_addr))?;
-    eprintln!("health check listening on http://{addr}/healthz");
+    log!("health check listening on http://{addr}/healthz");
 
     let shared = start_api(options)?;
 
@@ -97,7 +98,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let _watcher = match watch(&options.config_dir, tx) {
         Ok(watcher) => Some(watcher),
         Err(error) => {
-            eprintln!(
+            log!(
                 "warning: cannot watch {}: {error}; checking every {} s instead",
                 options.config_dir.display(),
                 options.poll_interval.as_secs()
@@ -181,7 +182,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     }
     shared.expire_previews(true);
-    eprintln!("recupero worker stopping");
+    log!("recupero worker stopping");
     Ok(())
 }
 
@@ -213,7 +214,7 @@ fn sweep_previews(shared: &Arc<Shared>, instance: Instance) {
         .name("preview-sweep".into())
         .spawn(move || shared.sweep_previews(&instance));
     if let Err(error) = spawned {
-        eprintln!("warning: cannot look for preview calendars left behind: {error}");
+        log!("warning: cannot look for preview calendars left behind: {error}");
     }
 }
 
@@ -228,7 +229,7 @@ fn start_api(options: &Options) -> Result<Arc<Shared>, String> {
         let key = api_key::load_or_create(&options.api_key_file)?;
         let bound =
             api::serve(addr, &shared, key).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        eprintln!(
+        log!(
             "internal API listening on http://{bound}{}",
             recupero_config::api::API_PREFIX
         );
@@ -334,7 +335,7 @@ impl Loader {
             }
             Seen::Content(hash) if self.active.as_ref().is_some_and(|a| &a.hash == hash) => {
                 // The file is back to what is already running.
-                eprintln!("configuration matches the active one again");
+                log!("configuration matches the active one again");
                 self.last_error = None;
             }
             Seen::Content(hash) => match parse(&bytes) {
@@ -348,7 +349,12 @@ impl Loader {
 
     fn activate(&mut self, instance: Instance, hash: String) {
         let changes = diff(self.active.as_ref().map(|a| &a.instance), &instance);
-        eprintln!("configuration loaded ({hash}): {}", describe(&changes));
+        // First, so that this very line is masked with the new table.
+        redact::set(redact::Redactor::from_instance(
+            &instance,
+            &self.secrets_dir,
+        ));
+        log!("configuration loaded ({hash}): {}", describe(&changes));
         // Only a count: the names are in status.json (config.missing_secrets),
         // so nothing that points at a secret ends up in the log.
         let missing = instance
@@ -356,7 +362,7 @@ impl Loader {
             .filter(|secret| !self.secrets_dir.join(&secret.secret_file).is_file())
             .count();
         if missing > 0 {
-            eprintln!(
+            log!(
                 "warning: {missing} secret file(s) not found; see config.missing_secrets in status.json"
             );
         }
@@ -376,7 +382,7 @@ impl Loader {
         } else {
             "waiting for a valid configuration"
         };
-        eprintln!("warning: configuration rejected{location}: {message}; {consequence}");
+        log!("warning: configuration rejected{location}: {message}; {consequence}");
         self.last_error = Some(ConfigErrorInfo {
             at: now(),
             hash,
@@ -425,14 +431,14 @@ impl Loader {
     }
 
     fn write_status(&self) {
-        let status = self.status();
+        let status = redact::status(self.status());
         if let Some(shared) = &self.shared {
             shared.set_status(status.clone());
         }
         let mut json = serde_json::to_vec_pretty(&status).expect("the status serialises to JSON");
         json.push(b'\n');
         if let Err(error) = write_atomic(&self.status_path, &json) {
-            eprintln!(
+            log!(
                 "warning: cannot write {}: {error}",
                 self.status_path.display()
             );

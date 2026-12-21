@@ -20,6 +20,7 @@ use recupero_caldav::{Agent, Client, Content, Event, Fallback, agent, parse_even
 use recupero_config::{Account, Calendar, CalendarRole, CalendarStatus, Instance};
 
 use crate::health::Heartbeat;
+use crate::redact::log;
 use crate::worker::now;
 
 /// Fetched beyond the planning range, so that a range that moves on by a
@@ -119,17 +120,10 @@ impl Calendars {
                         if fallbacks != known.fallbacks {
                             // What is new; what is still so was logged before.
                             for f in fallbacks.iter().filter(|f| !known.fallbacks.contains(f)) {
-                                eprintln!(
-                                    "warning: calendar \"{}\": {}",
-                                    config.id,
-                                    fallback_line(f)
-                                );
+                                log!("warning: calendar \"{}\": {}", config.id, fallback_line(f));
                             }
                             if fallbacks.is_empty() && !known.fallbacks.is_empty() {
-                                eprintln!(
-                                    "calendar \"{}\" read without fallbacks again",
-                                    config.id
-                                );
+                                log!("calendar \"{}\" read without fallbacks again", config.id);
                             }
                         }
                         known.fallbacks = fallbacks;
@@ -142,8 +136,8 @@ impl Calendars {
             }
             if known.error != before {
                 match &known.error {
-                    Some(error) => eprintln!("warning: calendar \"{}\": {error}", config.id),
-                    None => eprintln!("calendar \"{}\" readable again", config.id),
+                    Some(error) => log!("warning: calendar \"{}\": {error}", config.id),
+                    None => log!("calendar \"{}\" readable again", config.id),
                 }
             }
             heartbeat.beat();
@@ -428,7 +422,7 @@ fn read_changes(
 /// log names objects: by hash and the start of its name, never its path.
 fn fallback_line(fallback: &Fallback) -> String {
     match &fallback.object {
-        Some(href) => fallback.naming(&crate::sync::object_label(href)),
+        Some(href) => fallback.naming(&crate::redact::object_label(href)),
         None => fallback.to_string(),
     }
 }
@@ -460,10 +454,10 @@ fn fallback_summary(fallbacks: &[Fallback]) -> Option<String> {
 }
 
 fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseError) {
-    eprintln!(
+    log!(
         "warning: calendar \"{}\": skipped {}: {error}",
         config.id,
-        crate::sync::object_label(href)
+        crate::redact::object_label(href)
     );
 }
 
@@ -576,7 +570,7 @@ mod tests {
             instead: "read it without expansion",
         };
         let line = fallback_line(&on_object);
-        let label = crate::sync::object_label("/dav.php/calendars/someone/work/broken-event.ics");
+        let label = crate::redact::object_label("/dav.php/calendars/someone/work/broken-event.ics");
         assert_eq!(
             line,
             format!(

@@ -7,6 +7,7 @@ mod calendars;
 mod health;
 mod http;
 mod ntfy;
+mod redact;
 mod schedule;
 mod sync;
 mod tasks;
@@ -22,6 +23,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::redact::log;
 
 #[derive(Parser)]
 #[command(name = "recupero", version, about)]
@@ -116,7 +119,7 @@ fn main() -> ExitCode {
             match worker::run(&options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("error: {error}");
+                    log!("error: {error}");
                     ExitCode::FAILURE
                 }
             }
@@ -124,7 +127,7 @@ fn main() -> ExitCode {
         Command::Healthcheck(args) => match health::check(args.health_addr) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("unhealthy: {error}");
+                log!("unhealthy: {error}");
                 ExitCode::FAILURE
             }
         },
