@@ -459,6 +459,112 @@ at its own server so that the worker sends the credentials there. With
   upstream address, list that address too, such as
   `ui.example.org,recupero-web:8082`.
 
+### Dashboard widget
+
+`GET /api/widget` of the configuration UI gives a short, read-only summary
+for dashboards such as [Homepage](https://gethomepage.dev): the next block,
+today's blocks and hours, the open, deferred and overdue tasks, conflicts,
+and whether the worker needs attention.
+
+- **Off by default.** Turn it on with a token file of its own:
+  `--widget-token-file` or `RECUPERO_WEB_WIDGET_TOKEN_FILE`. The file holds
+  32 to 256 visible ASCII characters, for example from
+  `openssl rand -hex 32`. It is read for every request, so a new token
+  works at once.
+- **Only this route.** A request needs `Authorization: Bearer <token>`.
+  The token opens nothing else, and a login session does not open this
+  route. Wrong tokens are throttled per client like logins, on a count of
+  their own, so a dashboard with an old token does not lock you out.
+- **Task titles** are part of the summary. Leave them out with
+  `--widget-titles off` (`RECUPERO_WEB_WIDGET_TITLES=off`) when others can
+  see the dashboard.
+- **Host:** the dashboard must call the UI by an allowed host (see above).
+  In Compose, join Homepage to the `web` network and add `web:8082` to
+  `RECUPERO_WEB_ALLOWED_HOSTS`, or call the UI through your reverse proxy.
+
+The answer (times in RFC 3339, UTC; durations in seconds; `null` while
+unknown):
+
+```json
+{
+  "state": "ok",
+  "version": "0.2.0",
+  "updated_at": "2026-12-15T09:59:00Z",
+  "planned_at": "2026-12-15T09:58:00Z",
+  "last_sync_at": "2026-12-15T09:58:00Z",
+  "next_block": { "title": "Write report", "start": "2026-12-15T10:30:00Z", "end": "2026-12-15T11:30:00Z" },
+  "today": {
+    "block_count": 3,
+    "planned_seconds": 9000,
+    "remaining_seconds": 3600,
+    "blocks": [
+      { "title": "Write report", "start": "2026-12-15T10:30:00Z", "end": "2026-12-15T11:30:00Z" }
+    ]
+  },
+  "open_tasks": 12,
+  "scheduled_tasks": 9,
+  "deferred_tasks": 2,
+  "overdue_tasks": 0,
+  "conflicts": 1
+}
+```
+
+`state` is `ok`, `attention` (a problem with the configuration, a secret,
+reading or writing; the status page tells which) or `starting` (the worker
+has not reported yet). `today` counts the blocks of the current day in the
+configuration's time zone; travel blocks are listed in `today.blocks` with
+`"travel": "to"` or `"back"`, but not counted. If the worker cannot be
+reached, the answer is `502`.
+
+A Homepage `services.yaml` entry with the `customapi` widget, the token in
+the environment variable `HOMEPAGE_VAR_RECUPERO_TOKEN` of the Homepage
+container:
+
+```yaml
+- Planning:
+    - Recupero:
+        href: https://ui.example.org
+        siteMonitor: http://web:8082/healthz
+        widget:
+          type: customapi
+          url: http://web:8082/api/widget
+          refreshInterval: 60000
+          headers:
+            Authorization: Bearer {{HOMEPAGE_VAR_RECUPERO_TOKEN}}
+          mappings:
+            - field: next_block.start
+              label: Next block
+              format: relativeDate
+            - field: today.planned_seconds
+              label: Today
+              format: duration
+            - field: deferred_tasks
+              label: Deferred
+              format: number
+            - field: conflicts
+              label: Conflicts
+              format: number
+```
+
+Today's blocks as a list instead:
+
+```yaml
+        widget:
+          type: customapi
+          url: http://web:8082/api/widget
+          refreshInterval: 60000
+          headers:
+            Authorization: Bearer {{HOMEPAGE_VAR_RECUPERO_TOKEN}}
+          display: dynamic-list
+          mappings:
+            items: today.blocks
+            name: title
+            label: start
+            format: date
+            timeStyle: short
+            limit: 5
+```
+
 ## Development
 
 You need either a Rust toolchain (the version is pinned in

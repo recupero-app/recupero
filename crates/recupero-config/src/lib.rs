@@ -16,6 +16,7 @@ mod schema;
 mod secret;
 mod status;
 mod version;
+pub mod widget;
 
 pub use diff::{Changes, ConfigDiff, diff};
 pub use error::ConfigError;

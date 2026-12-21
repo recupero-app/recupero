@@ -12,6 +12,7 @@ pub mod hosts;
 pub mod site;
 pub mod store;
 pub mod throttle;
+pub mod widget;
 pub mod worker;
 
 use std::net::SocketAddr;
@@ -40,6 +41,11 @@ pub struct Options {
     /// `X-Forwarded-Proto` says whether it used HTTPS; empty: the peer is
     /// the client, and no request counts as HTTPS.
     pub trusted_proxies: Vec<throttle::Cidr>,
+    /// The file with the token for dashboard widgets; `None`: no widget
+    /// access.
+    pub widget_token_file: Option<PathBuf>,
+    /// Whether the widget summary names the tasks of the blocks.
+    pub widget_titles: bool,
 }
 
 /// Builds the app from `options`.
@@ -67,6 +73,11 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
         site,
         hosts,
         trusted_proxies: options.trusted_proxies.clone(),
+        widget: options
+            .widget_token_file
+            .as_deref()
+            .map(|file| widget::WidgetAccess::new(file, options.widget_titles))
+            .transpose()?,
     }))
 }
 

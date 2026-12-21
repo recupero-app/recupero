@@ -23,13 +23,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use recupero_config::VERSION;
-use recupero_config::api::{CaldavTest, ControlsChange};
+use recupero_config::api::{CaldavTest, ControlsChange, PlanView};
+use recupero_config::widget::{StatusPart, summarize};
 
 use crate::auth::{self, Auth, LoginError, Mode};
 use crate::hosts::AllowedHosts;
 use crate::site::Site;
 use crate::store::{SaveError, Store};
 use crate::throttle::{self, Cidr};
+use crate::widget::{Refusal, WidgetAccess};
 use crate::worker::Worker;
 
 /// Largest request body: a configuration with room to spare.
@@ -52,6 +54,8 @@ pub struct App {
     /// Proxies whose `X-Forwarded-For` names the client and whose
     /// `X-Forwarded-Proto` says whether it used HTTPS.
     pub trusted_proxies: Vec<Cidr>,
+    /// Read-only access for dashboard widgets; `None`: off.
+    pub widget: Option<WidgetAccess>,
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -90,6 +94,7 @@ pub fn router(app: Arc<App>) -> Router {
             post(login).layer(DefaultBodyLimit::max(MAX_SMALL_BODY)),
         )
         .route("/api/logout", post(logout))
+        .route("/api/widget", get(widget))
         .merge(protected)
         .fallback(site)
         .layer(middleware::from_fn_with_state(
@@ -255,6 +260,25 @@ fn came_over_https(app: &App, peer: IpAddr, headers: &HeaderMap) -> bool {
     throttle::forwarded_https(peer, proto, &app.trusted_proxies)
 }
 
+/// The client's address: the peer's, or behind a trusted proxy the one it
+/// names in `X-Forwarded-For`.
+fn client(app: &App, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    throttle::client_addr(peer, forwarded, &app.trusted_proxies)
+}
+
+fn too_many(message: &str, wait: Duration) -> Response {
+    let mut response = fail(StatusCode::TOO_MANY_REQUESTS, message);
+    let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    response
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoginRequest {
@@ -277,11 +301,7 @@ async fn login(
         Err(_) => return fail(StatusCode::BAD_REQUEST, "token and code expected"),
     };
     let peer = peer(&extensions);
-    let forwarded = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok());
-    let client = throttle::client_addr(peer, forwarded, &app.trusted_proxies);
+    let client = client(&app, peer, &headers);
     match app
         .auth
         .login(client, &request.token, &request.code, auth::current_step())
@@ -303,17 +323,7 @@ async fn login(
             tokio::time::sleep(Duration::from_secs(1)).await;
             fail(StatusCode::UNAUTHORIZED, "wrong token or code")
         }
-        Err(LoginError::Locked(wait)) => {
-            let mut response = fail(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too many failed logins; try again later",
-            );
-            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
-            response
-        }
+        Err(LoginError::Locked(wait)) => too_many("too many failed logins; try again later", wait),
         Err(LoginError::Unsaved) => {
             eprintln!(
                 "error: login refused: the used TOTP step cannot be saved in the state directory"
@@ -636,6 +646,76 @@ async fn worker_categories(State(app): State<Arc<App>>) -> Response {
 
 async fn worker_plan(State(app): State<Arc<App>>) -> Response {
     forward(app, "GET", "/plan".into(), None).await
+}
+
+/// The summary for dashboard widgets, with the widget token alone (see
+/// [`crate::widget`]); a session does not open it.
+async fn widget(
+    State(app): State<Arc<App>>,
+    extensions: Extensions,
+    headers: HeaderMap,
+) -> Response {
+    let Some(access) = app.widget.as_ref() else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "the widget is not enabled; see --widget-token-file",
+        );
+    };
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let authorization = match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    match access.check(client(&app, peer(&extensions), &headers), authorization) {
+        Ok(()) => {}
+        Err(Refusal::Wrong) => {
+            eprintln!("warning: refused a widget request without the widget token");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut response = fail(StatusCode::UNAUTHORIZED, "missing or wrong widget token");
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return response;
+        }
+        Err(Refusal::Locked(wait)) => {
+            return too_many("too many wrong widget tokens; try again later", wait);
+        }
+        Err(Refusal::Unreadable) => {
+            return fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the widget token cannot be read; see the log",
+            );
+        }
+    }
+    let titles = access.titles;
+    let result = tokio::task::spawn_blocking(move || {
+        let status = app.worker.call("GET", "/status", None)?;
+        let plan = app.worker.call("GET", "/plan", None)?;
+        Ok::<_, String>((status, plan))
+    })
+    .await;
+    let ((status_code, status), (plan_code, plan)) = match result {
+        Ok(Ok(answers)) => answers,
+        Ok(Err(e)) => {
+            eprintln!("error: widget: {e}");
+            return fail(StatusCode::BAD_GATEWAY, "the worker is not reachable");
+        }
+        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"),
+    };
+    // Not reported or planned yet: the summary says so with its state and
+    // empty fields.
+    let status = (status_code == 200)
+        .then(|| serde_json::from_slice::<StatusPart>(&status).ok())
+        .flatten();
+    let plan = (plan_code == 200)
+        .then(|| serde_json::from_slice::<PlanView>(&plan).ok())
+        .flatten();
+    ok_json(&summarize(
+        status.as_ref(),
+        plan.as_ref(),
+        jiff::Timestamp::now(),
+        titles,
+    ))
 }
 
 /// A connection test: a saved account by id, or a new account with a
