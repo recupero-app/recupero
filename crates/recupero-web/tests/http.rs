@@ -893,7 +893,7 @@ fn a_change_of_controls_goes_to_the_worker_with_if_match() {
         "PUT",
         "/api/tasks/t%401%2F%20x/controls",
         &headers,
-        Some(json!({"split": false, "day": null})),
+        Some(json!({"split": "always", "day": null})),
     );
 
     // Assert
@@ -907,7 +907,7 @@ fn a_change_of_controls_goes_to_the_worker_with_if_match() {
             line: "PUT /v1/tasks/t%401%2F%20x/controls HTTP/1.1".to_owned(),
             authorization: format!("Bearer {}", "k".repeat(64)),
             if_match: "\"v1\"".to_owned(),
-            body: r#"{"split":false,"day":null}"#.to_owned(),
+            body: r#"{"split":"always","day":null}"#.to_owned(),
         }]
     );
 }

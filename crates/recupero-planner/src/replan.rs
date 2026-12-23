@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::state::{State, round_up};
-use crate::{Busy, Movable, Plan, Settings, Split, Task, Travel, assemble, schedule};
+use crate::{Busy, Movable, Plan, Settings, Split, Task, Travel, assemble, cut, schedule};
 
 /// A block that is already in the calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,8 @@ pub struct Avoid {
 ///   lies with its travel in the working hours and the daily budget of its
 ///   context and the task's [window](Task::window), after the task's start
 ///   and before its due date and [latest end](Task::latest_end), is no
-///   longer than its [longest part](Task::max_part), and is not in a time
+///   longer than its [longest part](Task::max_part), has one of the lengths
+///   its task is still cut into with [`Split::Always`], and is not in a time
 ///   the task must [avoid](Avoid). It is checked when its task's turn comes
 ///   in the order of [`plan`](crate::plan): a task that is overdue or has a
 ///   higher priority goes first and may take its time, unless that makes a
@@ -227,13 +228,21 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let task = &tasks[t];
         let length = end.duration_since(start);
         let so_far = taken[t] + kept;
-        let shape = match task.worked_in() {
-            Some(rhythm) => length <= rhythm.max_unit(settings.min_block),
-            None => {
-                task.part_limit().is_none_or(|max| length <= max)
-                    && (matches!(task.split_with(settings.min_block), Split::Yes { .. })
-                        || (length == task.duration && so_far == SignedDuration::ZERO))
-            }
+        let shape = if let Some(rhythm) = task.worked_in() {
+            length <= rhythm.max_unit(settings.min_block)
+        } else {
+            let max_part = task.part_limit();
+            max_part.is_none_or(|max| length <= max)
+                && match task.split_with(settings.min_block) {
+                    Split::Yes { .. } => true,
+                    Split::No => length == task.duration && so_far == SignedDuration::ZERO,
+                    // One of the blocks that what is left is cut into; the
+                    // rest is then cut into the others.
+                    Split::Always { part } => {
+                        let (full, last) = cut(part, max_part, task.duration - so_far);
+                        (full > 0 && length == part) || last == Some(length)
+                    }
+                }
         };
         task.context < settings.contexts.len()
             && task.earliest_start.is_none_or(|s| start >= s)

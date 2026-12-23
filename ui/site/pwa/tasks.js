@@ -72,13 +72,16 @@
 
 	const boolField =(value) => (value === true ? 'true' : value === false ? 'false' : '');
 
+	/* Splitting is a yes or no, or "always". */
+	const splitField = (value) => (value === 'always' ? 'always' : boolField(value));
+
 	/* The fields of the form (all strings) for a to-do's controls as set. */
 	function fieldsOf(controls) {
 		const c = controls || {};
 		const fields = {
 			exclude: boolField(c.exclude),
 			context: c.context || '',
-			split: boolField(c.split),
+			split: splitField(c.split),
 			rhythm: c.rhythm || '',
 			day: c.day || '',
 			window_start: c.window ? c.window.start : '',
@@ -106,7 +109,7 @@
 		const errors = {};
 		if (fields.exclude) controls.exclude = fields.exclude === 'true';
 		if (fields.context) controls.context = fields.context;
-		if (fields.split) controls.split = fields.split === 'true';
+		if (fields.split) controls.split = fields.split === 'always' ? 'always' : fields.split === 'true';
 		if (fields.rhythm) controls.rhythm = fields.rhythm;
 		DURATIONS.forEach((key) => {
 			const minutes = parseDuration(fields[key]);
@@ -157,6 +160,7 @@
 		if (c.context) out.push(t('tasks_sum_context', { id: c.context }));
 		if (c.split === true) out.push(t('tasks_sum_split'));
 		if (c.split === false) out.push(t('tasks_sum_no_split'));
+		if (c.split === 'always') out.push(t('tasks_sum_always_split'));
 		if (c.min_part_minutes !== undefined) out.push(t('tasks_sum_min', { time: formatMinutes(c.min_part_minutes) }));
 		if (c.max_part_minutes !== undefined) out.push(t('tasks_sum_max', { time: formatMinutes(c.max_part_minutes) }));
 		if (c.rhythm === 'NONE') out.push(t('tasks_sum_no_rhythm'));
@@ -330,10 +334,11 @@
 				['', t('tasks_not_set_now', { now: eff.context || t('tasks_none') })],
 			].concat(contexts.map((c) => [c, state.choices.contexts.includes(c) ? c : t('tasks_unknown_id', { id: c })])))),
 			field(id('split'), t('tasks_split'), select(id('split'), 'split', fields.split, [
-				['', t('tasks_not_set_now', { now: yesNo(eff.split) })],
+				['', t('tasks_not_set_now', { now: eff.split === 'always' ? t('tasks_split_always_now') : yesNo(eff.split) })],
 				['true', t('tasks_split_true')],
+				['always', t('tasks_split_always')],
 				['false', t('tasks_split_false')],
-			])),
+			]), t('tasks_split_hint')),
 			field(id('min_part_minutes'), t('tasks_min_part'), durationInput('min_part_minutes'), t('tasks_not_set_is', { now: effMinutes(eff.min_part_minutes) })),
 			field(id('max_part_minutes'), t('tasks_max_part'), durationInput('max_part_minutes'), t('tasks_max_part_hint')),
 			field(id('rhythm'), t('tasks_rhythm'), select(id('rhythm'), 'rhythm', fields.rhythm, [

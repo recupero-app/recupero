@@ -1035,7 +1035,7 @@ mod tests {
     use super::*;
     use jiff::SignedDuration;
     use recupero_caldav::test_server::{Reply, TestServer, basic, password};
-    use recupero_config::api::{TaskEntry, TaskList};
+    use recupero_config::api::{SplitMode, TaskEntry, TaskList};
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -1686,7 +1686,7 @@ mod tests {
         assert_eq!(list.tasks.len(), 1);
         assert_eq!(list.tasks[0].uid, "t@1");
         assert_eq!(list.tasks[0].etag.as_deref(), Some("\"v1\""));
-        assert_eq!(list.tasks[0].controls.split, Some(true));
+        assert_eq!(list.tasks[0].controls.split, Some(SplitMode::Allowed));
         assert_eq!(call(addr, "POST", "/v1/tasks", "").0, 405);
         assert!(server.seen().is_empty(), "listing reads from memory");
     }
@@ -1730,6 +1730,27 @@ mod tests {
         assert_eq!(list.tasks[0].etag.as_deref(), Some("\"v2\""));
         let methods: Vec<String> = server.seen().into_iter().map(|s| s.method).collect();
         assert_eq!(methods, ["GET", "PUT"]);
+    }
+
+    #[test]
+    fn always_split_is_written_and_read_back() {
+        let (server, state) = todo_server(true);
+        let (_dir, _shared, addr) = start_with_todo(&server);
+        let put = |body: &str| call_headers(addr, "PUT", CONTROLS, &[("If-Match", "\"v1\"")], body);
+
+        let refused = put(r#"{"split": "sometimes"}"#);
+        let (status, answer) = put(r#"{"split": "always"}"#);
+
+        assert!((400..500).contains(&refused.0), "{}", refused.1);
+        assert_eq!(status, 200, "{answer}");
+        let entry: TaskEntry = serde_json::from_str(&answer).unwrap();
+        assert_eq!(entry.controls.split, Some(SplitMode::Always));
+        assert_eq!(entry.effective.split, SplitMode::Always);
+        let written = state.lock().unwrap().0.clone();
+        assert!(
+            written.contains("\r\nX-RECUPERO-SPLIT:ALWAYS\r\n"),
+            "{written}"
+        );
     }
 
     #[test]
@@ -2052,7 +2073,7 @@ mod tests {
         let list: TaskList = serde_json::from_str(&call(addr, "GET", "/v1/tasks", "").1).unwrap();
         let entry = list.tasks.iter().find(|t| t.uid == uid).unwrap();
         let etag = entry.etag.clone().unwrap();
-        assert_eq!(entry.controls.split, Some(true));
+        assert_eq!(entry.controls.split, Some(SplitMode::Allowed));
 
         let path = "/v1/tasks/recupero-controls%40test/controls";
         let body = r#"{"context": "home", "split": null, "min_part_minutes": 45, "estimate_minutes": 150, "window": {"start": "09:00", "end": "12:00"}}"#;

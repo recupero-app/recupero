@@ -125,6 +125,21 @@ test('the summary tells a control set to its opposite or to none apart', () => {
 		['planned', 'may be split', 'no rhythm', 'travel time each way: 0 min']);
 });
 
+test('splitting is one of three modes: form, saved value and tag', () => {
+	for (const [value, field, tag] of [[true, 'true', 'may be split'], [false, 'false', 'never split'], ['always', 'always', 'always split']]) {
+		// Act
+		const fields = T.fieldsOf({ split: value });
+		const read = T.readFields(fields);
+
+		// Assert
+		assert.equal(fields.split, field);
+		assert.deepStrictEqual(read, { controls: { split: value }, errors: {} });
+		assert.deepStrictEqual(T.summary({ split: value }), [tag]);
+	}
+	assert.deepStrictEqual(T.changes({ split: true }, { split: 'always' }), { split: 'always' });
+	assert.deepStrictEqual(T.changes({ split: 'always' }, {}), { split: null });
+});
+
 test('the summary is empty when nothing is set', () => {
 	assert.deepStrictEqual(T.summary({}), []);
 	assert.deepStrictEqual(T.summary(undefined), []);

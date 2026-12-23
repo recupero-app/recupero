@@ -13,7 +13,8 @@ pub const EXCLUDE: &str = "X-RECUPERO-EXCLUDE";
 pub const ESTIMATE: &str = "X-RECUPERO-ESTIMATE";
 /// Id of the context the to-do is planned in.
 pub const CONTEXT: &str = "X-RECUPERO-CONTEXT";
-/// `TRUE` or `FALSE`: whether the to-do may be split.
+/// `TRUE` or `FALSE`: whether the to-do may be split; `ALWAYS`: it is cut
+/// into blocks of the shortest part.
 pub const SPLIT: &str = "X-RECUPERO-SPLIT";
 /// Shortest part when it is split (a `DURATION`).
 pub const MIN_PART: &str = "X-RECUPERO-MIN-PART";
@@ -43,6 +44,7 @@ pub const CONTROL_NAMES: [&str; 10] = [
 ];
 
 const NONE: &str = "NONE";
+const ALWAYS: &str = "ALWAYS";
 
 /// The controls set on a to-do. A control that is not set, or whose value
 /// cannot be read, is `None`; the latter is named in
@@ -52,7 +54,7 @@ pub struct Controls {
     pub exclude: Option<bool>,
     pub estimate: Option<SignedDuration>,
     pub context: Option<String>,
-    pub split: Option<bool>,
+    pub split: Option<SplitChoice>,
     pub min_part: Option<SignedDuration>,
     pub max_part: Option<SignedDuration>,
     pub rhythm: Option<RhythmChoice>,
@@ -69,6 +71,17 @@ impl Controls {
     pub fn excluded(&self) -> bool {
         self.exclude == Some(true)
     }
+}
+
+/// `X-RECUPERO-SPLIT`: whether the to-do is split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitChoice {
+    /// `FALSE`: one block.
+    Never,
+    /// `TRUE`: several blocks where one does not fit.
+    Allowed,
+    /// `ALWAYS`: blocks of the shortest part.
+    Always,
 }
 
 /// `X-RECUPERO-RHYTHM`: a rhythm by id, or none at all.
@@ -110,7 +123,7 @@ pub(crate) fn controls(props: &[Property]) -> Controls {
             EXCLUDE => boolean(&value).map(|v| out.exclude = Some(v)),
             ESTIMATE => positive(&value).map(|v| out.estimate = Some(v)),
             CONTEXT => id(&value).map(|v| out.context = Some(v)),
-            SPLIT => boolean(&value).map(|v| out.split = Some(v)),
+            SPLIT => split(&value).map(|v| out.split = Some(v)),
             MIN_PART => positive(&value).map(|v| out.min_part = Some(v)),
             MAX_PART => positive(&value).map(|v| out.max_part = Some(v)),
             RHYTHM => rhythm(&value).map(|v| out.rhythm = Some(v)),
@@ -137,6 +150,19 @@ fn boolean(value: &str) -> Option<bool> {
     } else {
         None
     }
+}
+
+fn split(value: &str) -> Option<SplitChoice> {
+    if value.eq_ignore_ascii_case(ALWAYS) {
+        return Some(SplitChoice::Always);
+    }
+    boolean(value).map(|allowed| {
+        if allowed {
+            SplitChoice::Allowed
+        } else {
+            SplitChoice::Never
+        }
+    })
 }
 
 fn id(value: &str) -> Option<String> {
@@ -180,6 +206,16 @@ fn clock(s: &str) -> Option<civil::Time> {
 #[must_use]
 pub fn boolean_value(value: bool) -> &'static str {
     if value { "TRUE" } else { "FALSE" }
+}
+
+/// How `X-RECUPERO-SPLIT` is written.
+#[must_use]
+pub fn split_value(value: SplitChoice) -> &'static str {
+    match value {
+        SplitChoice::Never => boolean_value(false),
+        SplitChoice::Allowed => boolean_value(true),
+        SplitChoice::Always => ALWAYS,
+    }
 }
 
 /// How a duration control is written: `PT1H30M`, `PT0M` for none. Seconds
@@ -435,7 +471,7 @@ mod tests {
                 exclude: Some(true),
                 estimate: Some(SignedDuration::from_mins(135)),
                 context: Some("work".into()),
-                split: Some(false),
+                split: Some(SplitChoice::Never),
                 min_part: Some(SignedDuration::from_mins(30)),
                 max_part: Some(SignedDuration::from_mins(90)),
                 rhythm: Some(RhythmChoice::Off),
@@ -496,6 +532,21 @@ mod tests {
         assert_eq!(window(&window_value(w)), Some(w));
         assert_eq!(rhythm_value(&RhythmChoice::Off), "NONE");
         assert_eq!(boolean_value(false), "FALSE");
+    }
+
+    #[test]
+    fn splitting_is_read_in_any_case_and_written_back() {
+        for (text, choice) in [
+            ("FALSE", SplitChoice::Never),
+            ("TRUE", SplitChoice::Allowed),
+            ("ALWAYS", SplitChoice::Always),
+        ] {
+            for value in [text.to_owned(), text.to_lowercase()] {
+                let got = read(&format!("X-RECUPERO-SPLIT:{value}\r\n"));
+                assert_eq!(got.split, Some(choice), "{value}");
+            }
+            assert_eq!(split_value(choice), text);
+        }
     }
 
     #[test]

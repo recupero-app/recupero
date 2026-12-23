@@ -359,7 +359,7 @@ pub struct TaskControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split: Option<bool>,
+    pub split: Option<SplitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_part_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +376,62 @@ pub struct TaskControls {
     /// The time of day to plan it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowControl>,
+}
+
+/// Whether a to-do is split into several blocks. In JSON `false`, `true`
+/// or `"always"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitMode {
+    /// `false`: one block.
+    Never,
+    /// `true`: several blocks where one does not fit.
+    Allowed,
+    /// `"always"`: blocks of the shortest part.
+    Always,
+}
+
+const SPLIT_ALWAYS: &str = "always";
+
+impl Serialize for SplitMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Never => serializer.serialize_bool(false),
+            Self::Allowed => serializer.serialize_bool(true),
+            Self::Always => serializer.serialize_str(SPLIT_ALWAYS),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SplitMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Mode;
+
+        impl serde::de::Visitor<'_> for Mode {
+            type Value = SplitMode;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "true, false or \"{SPLIT_ALWAYS}\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, allowed: bool) -> Result<SplitMode, E> {
+                Ok(if allowed {
+                    SplitMode::Allowed
+                } else {
+                    SplitMode::Never
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<SplitMode, E> {
+                if text == SPLIT_ALWAYS {
+                    Ok(SplitMode::Always)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(text), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Mode)
+    }
 }
 
 /// [`TaskControls::rhythm`] for no rhythm at all. Upper case, so it never
@@ -400,8 +456,8 @@ pub struct EffectiveControls {
     /// Where [`EffectiveControls::estimate_minutes`] comes from.
     pub estimate_source: EstimateOrigin,
     pub context: String,
-    pub split: bool,
-    /// The shortest part, when it may be split.
+    pub split: SplitMode,
+    /// The shortest part, when it is or may be split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_part_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,7 +496,7 @@ pub struct ControlsChange {
     #[serde(default, skip_serializing_if = "Change::is_keep")]
     pub context: Change<String>,
     #[serde(default, skip_serializing_if = "Change::is_keep")]
-    pub split: Change<bool>,
+    pub split: Change<SplitMode>,
     #[serde(default, skip_serializing_if = "Change::is_keep")]
     pub min_part_minutes: Change<u32>,
     #[serde(default, skip_serializing_if = "Change::is_keep")]

@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{ChecklistItem, DateValue, EstimateSource, RhythmChoice, Task, TaskStatus};
+use recupero_caldav::{
+    ChecklistItem, DateValue, EstimateSource, RhythmChoice, SplitChoice, Task, TaskStatus,
+};
 use recupero_config::{CategoryRule, Instance, Planning, Rhythm};
 use recupero_planner::{self as planner, Leg, Split, Travel};
 
@@ -233,7 +235,8 @@ pub fn units(
                     uid: format!("{}\n{position:04}", task.uid),
                     duration: remaining(share + get(extra, &key), None, get(spent, &key)),
                     // One block per item, which may be shorter than
-                    // `split.min_part_minutes`.
+                    // `split.min_part_minutes`: the items are the parts,
+                    // even if the to-do is always split.
                     split: Split::No,
                     ..base.clone()
                 },
@@ -275,9 +278,7 @@ fn planner_task(
         due: task.due.map(|d| due(d, tz)),
         earliest_start,
         priority: task.priority.or_else(|| rule.and_then(|r| r.priority)),
-        split: settled
-            .split
-            .map_or(Split::No, |min_part| Split::Yes { min_part }),
+        split: settled.split,
         rhythm: settled.rhythm.map(|r| planner::Rhythm {
             work: minutes(r.work_minutes),
             short_break: minutes(r.break_minutes),
@@ -302,8 +303,7 @@ fn planner_task(
 pub struct Settled<'a> {
     /// Index into the contexts.
     pub context: usize,
-    /// The shortest part if the to-do may be split, else `None`.
-    pub split: Option<SignedDuration>,
+    pub split: Split,
     pub rhythm: Option<&'a Rhythm>,
     pub travel: Travel,
 }
@@ -318,15 +318,21 @@ fn settle<'a>(
     at: Option<&Located>,
 ) -> Settled<'a> {
     let controls = &task.controls;
-    let split = controls
-        .split
-        .or_else(|| rule.and_then(|r| r.split))
-        .unwrap_or(planning.split.enabled)
-        .then(|| {
-            controls
-                .min_part
-                .unwrap_or_else(|| minutes(planning.split.min_part_minutes))
-        });
+    let choice = controls.split.unwrap_or_else(|| {
+        if rule.and_then(|r| r.split).unwrap_or(planning.split.enabled) {
+            SplitChoice::Allowed
+        } else {
+            SplitChoice::Never
+        }
+    });
+    let shortest = controls
+        .min_part
+        .unwrap_or_else(|| minutes(planning.split.min_part_minutes));
+    let split = match choice {
+        SplitChoice::Never => Split::No,
+        SplitChoice::Allowed => Split::Yes { min_part: shortest },
+        SplitChoice::Always => Split::Always { part: shortest },
+    };
     let context = controls
         .context
         .as_deref()
@@ -377,7 +383,7 @@ fn settle<'a>(
     } else {
         Settled {
             context,
-            split: None,
+            split: Split::No,
             rhythm: None,
             travel,
         }
@@ -1036,7 +1042,7 @@ mod tests {
         let mut tuned = plain.clone();
         tuned.uid = "tuned".into();
         tuned.controls.context = Some("work".into());
-        tuned.controls.split = Some(true);
+        tuned.controls.split = Some(SplitChoice::Allowed);
         tuned.controls.min_part = Some(mins(45));
         tuned.controls.rhythm = Some(RhythmChoice::Id("deep".into()));
         let mut off = plain.clone();
@@ -1053,6 +1059,47 @@ mod tests {
         assert_eq!(got[1].rhythm.unwrap().work, mins(90));
 
         assert_eq!(got[2].rhythm, None);
+    }
+
+    #[test]
+    fn always_split_uses_the_shortest_part_of_the_task_else_the_default() {
+        let mut own = task("own", Some(180));
+        own.controls.split = Some(SplitChoice::Always);
+        own.controls.min_part = Some(mins(20));
+        let mut default = task("default", Some(180));
+        default.controls.split = Some(SplitChoice::Always);
+        // The category rule says never; the control wins.
+        default.categories = vec!["Focus".into()];
+
+        let got = planned(&[own, default]);
+
+        assert_eq!(got[0].split, Split::Always { part: mins(20) });
+        assert_eq!(got[1].split, Split::Always { part: mins(30) });
+    }
+
+    #[test]
+    fn always_split_leaves_checklist_items_and_errands_whole() {
+        let mut list = with_list("list", 180, "- [ ] One\n- [ ] Two");
+        list.controls.split = Some(SplitChoice::Always);
+        // Shares too short to be a block: planned as a whole, so split.
+        let mut whole = with_list("whole", 20, "- [ ] One\n- [ ] Two");
+        whole.controls.split = Some(SplitChoice::Always);
+        let mut errand = task("errand", Some(180));
+        errand.location = Some("Station".into());
+        errand.controls.split = Some(SplitChoice::Always);
+
+        let got = planned(&[list, whole, errand]);
+
+        let splits: Vec<Split> = got.iter().map(|t| t.split).collect();
+        assert_eq!(
+            splits,
+            [
+                Split::No,
+                Split::No,
+                Split::Always { part: mins(30) },
+                Split::No,
+            ]
+        );
     }
 
     #[test]

@@ -662,3 +662,132 @@ fn priority_does_not_push_a_task_past_its_latest_end() {
         assert_eq!(p.conflicts().count(), 0);
     }
 }
+
+/// Always split into parts of 30 minutes.
+fn always(uid: &str, minutes: i64) -> Task {
+    Task {
+        split: Split::Always { part: mins(30) },
+        ..task(uid, minutes)
+    }
+}
+
+/// The lengths of a task's blocks in minutes, by start.
+fn lengths(plan: &Plan, uid: &str) -> Vec<i64> {
+    blocks(plan, uid)
+        .iter()
+        .map(|(s, e)| e.duration_since(*s).as_mins())
+        .collect()
+}
+
+#[test]
+fn always_split_cuts_exact_parts_with_the_buffer_between_them() {
+    let mut s = settings();
+    s.buffer = mins(10);
+
+    let p = plan(&[always("a", 100)], &[], &s, at(4, 8, 0));
+
+    // The rest of 10 minutes joins the last part.
+    assert_eq!(
+        blocks(&p, "a"),
+        vec![
+            (at(4, 9, 0), at(4, 9, 30)),
+            (at(4, 9, 40), at(4, 10, 10)),
+            (at(4, 10, 20), at(4, 11, 0)),
+        ]
+    );
+    assert_eq!(outcome(&p, "a"), Outcome::Scheduled);
+}
+
+#[test]
+fn always_split_lengths() {
+    for (minutes, want) in [
+        (180, vec![30; 6]),
+        (60, vec![30, 30]),
+        // Too short for two parts: one block.
+        (59, vec![59]),
+        (30, vec![30]),
+        (20, vec![20]),
+        (89, vec![30, 59]),
+    ] {
+        let p = plan(&[always("a", minutes)], &[], &settings(), at(4, 8, 0));
+        assert_eq!(lengths(&p, "a"), want, "{minutes} min");
+    }
+}
+
+#[test]
+fn always_split_never_exceeds_the_longest_part() {
+    for (minutes, max, want) in [
+        // The rest still fits into the last block.
+        (100, 45, vec![30, 30, 40]),
+        // It does not: it is a block of its own.
+        (110, 45, vec![30, 30, 30, 20]),
+        (100, 30, vec![30, 30, 30, 10]),
+        // A longest part below the shortest one is the length.
+        (60, 20, vec![20, 20, 20]),
+    ] {
+        let mut a = always("a", minutes);
+        a.max_part = Some(mins(max));
+        let p = plan(&[a], &[], &settings(), at(4, 8, 0));
+        assert_eq!(lengths(&p, "a"), want, "{minutes} min, at most {max}");
+    }
+}
+
+#[test]
+fn always_split_is_ignored_with_a_rhythm_or_travel() {
+    let mut units = always("units", 50);
+    units.rhythm = Some(pomodoro());
+    let mut errand = always("errand", 90);
+    errand.travel = Travel {
+        before: mins(10),
+        after: mins(10),
+        place: None,
+    };
+
+    let p = plan(&[units, errand], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(lengths(&p, "units"), [25, 25]);
+    assert_eq!(lengths(&p, "errand"), [90]);
+}
+
+#[test]
+fn always_split_goes_on_the_next_day_when_the_budget_is_used_up() {
+    let mut s = settings();
+    s.contexts = vec![weekdays("work", &[window((9, 0), (17, 0))], Some(75))];
+
+    let p = plan(&[always("a", 100)], &[], &s, at(4, 8, 0));
+
+    // 15 minutes are left on Monday, too short for the last part.
+    assert_eq!(
+        blocks(&p, "a"),
+        vec![
+            (at(4, 9, 0), at(4, 9, 30)),
+            (at(4, 9, 30), at(4, 10, 0)),
+            (at(5, 9, 0), at(5, 9, 40)),
+        ]
+    );
+}
+
+#[test]
+fn always_split_keeps_a_due_date_ahead_of_priority() {
+    let mut due = always("due", 420);
+    due.due = Some(at(4, 17, 0));
+    due.priority = Some(9);
+    let mut high = always("high", 120);
+    high.priority = Some(1);
+
+    let p = plan(&[due, high], &[], &settings(), at(4, 8, 0));
+
+    assert_eq!(lengths(&p, "due"), [30; 14]);
+    assert_eq!(lengths(&p, "high"), [30; 4]);
+    assert_eq!(p.conflicts().count(), 0);
+}
+
+#[test]
+fn always_split_without_a_length_is_one_block() {
+    let mut a = task("a", 60);
+    a.split = Split::Always {
+        part: SignedDuration::ZERO,
+    };
+    let p = plan(&[a], &[], &settings(), at(4, 8, 0));
+    assert_eq!(lengths(&p, "a"), [60]);
+}

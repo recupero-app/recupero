@@ -49,6 +49,12 @@
 //!   [`Settings::min_block`]. The shortest part allowed is then at most
 //!   half the cap, so that every length can be split. Like splitting, it is
 //!   ignored with a rhythm or travel.
+//! - [`Split::Always`] cuts a task into blocks of exactly the given length.
+//!   What is left after the last full one joins it, so no block is shorter;
+//!   a task shorter than two such parts is one block. The parts may lie on
+//!   the same day, the buffer between them. [`Task::max_part`] stays a hard
+//!   limit: a part is never longer than it, and a rest that would make the
+//!   last block longer is a block of its own.
 //!
 //! # Rhythms
 //!
@@ -188,12 +194,21 @@ impl Task {
     /// least `min_block` long), and the shortest part allowed is at most
     /// half of it, so that every length can be split.
     pub(crate) fn split_with(&self, min_block: SignedDuration) -> Split {
+        if let Split::Always { part } = self.split {
+            // One block per trip; no parts without a length.
+            if !self.travel.is_none() || !part.is_positive() {
+                return Split::No;
+            }
+            return Split::Always {
+                part: self.part_limit().map_or(part, |max| part.min(max)),
+            };
+        }
         let Some(max) = self.part_limit().filter(|max| self.duration > *max) else {
             return self.split;
         };
         let min_part = match self.split {
-            Split::No => min_block,
             Split::Yes { min_part } => min_part,
+            Split::No | Split::Always { .. } => min_block,
         };
         Split::Yes {
             min_part: min_part.min(max / 2),
@@ -314,6 +329,30 @@ pub enum Split {
     /// Several blocks, none shorter than `min_part` (unless the whole task
     /// is shorter).
     Yes { min_part: SignedDuration },
+    /// Blocks of exactly `part`, the rest joined to the last one, see the
+    /// crate documentation. Ignored (one block) with
+    /// [`travel`](Task::travel).
+    Always { part: SignedDuration },
+}
+
+/// The blocks `remaining` time is cut into with [`Split::Always`]: how many
+/// of `part`, and the length of the one that differs, if one does. That one
+/// is `part` with the rest joined to it; the rest alone if there is no full
+/// part or both together are longer than `max_part`.
+pub(crate) fn cut(
+    part: SignedDuration,
+    max_part: Option<SignedDuration>,
+    remaining: SignedDuration,
+) -> (i128, Option<SignedDuration>) {
+    let full = remaining.as_nanos() / part.as_nanos();
+    let rest = SignedDuration::from_nanos_i128(remaining.as_nanos() % part.as_nanos());
+    if !rest.is_positive() {
+        (full, None)
+    } else if full > 0 && max_part.is_none_or(|max| part + rest <= max) {
+        (full - 1, Some(part + rest))
+    } else {
+        (full, Some(rest))
+    }
 }
 
 /// A time in which no task may be planned.

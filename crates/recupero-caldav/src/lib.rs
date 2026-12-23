@@ -25,8 +25,8 @@ pub use client::{
 pub use color::css_color;
 pub use controls::{
     CONTEXT, CONTROL_NAMES, Controls, DAY, DailyWindow, ESTIMATE, EXCLUDE, MAX_PART, MIN_PART,
-    RHYTHM, RhythmChoice, SPLIT, TRAVEL_TIME, WINDOW, boolean_value, day_value, duration_value,
-    patch_vtodo, rhythm_value, window_value,
+    RHYTHM, RhythmChoice, SPLIT, SplitChoice, TRAVEL_TIME, WINDOW, boolean_value, day_value,
+    duration_value, patch_vtodo, rhythm_value, split_value, window_value,
 };
 pub use event::{Event, EventStatus};
 pub use ical::{ParseError, parse_duration, parse_events, parse_task};

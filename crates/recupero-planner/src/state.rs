@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{Busy, GRID, Rhythm, Settings, Split, Task, Travel, horizon_end, weekday_index};
+use crate::{Busy, GRID, Rhythm, Settings, Split, Task, Travel, cut, horizon_end, weekday_index};
 
 /// How many units of a task lie in a row right before `at`, and when the
 /// last of them ends. `own` holds the task's blocks, sorted. `None` if no
@@ -256,9 +256,10 @@ impl<'a> State<'a> {
                     if !remaining.is_positive() {
                         return blocks;
                     }
-                    // Only a part cut short by the longest part leaves room
-                    // in the gap; the next part follows after the buffer.
-                    if max_part.is_none() {
+                    // Only a part of a set length or cut short by the
+                    // longest part leaves room in the gap; the next part
+                    // follows after the buffer.
+                    if max_part.is_none() && !matches!(split, Split::Always { .. }) {
                         break;
                     }
                     gap_start = add(end, self.settings.buffer);
@@ -644,6 +645,13 @@ fn part_of(
     }
     match split {
         Split::No => (available >= remaining).then_some(remaining),
+        Split::Always { part } => {
+            let piece = match cut(part, max_part, remaining) {
+                (0, last) => last?,
+                _ => part,
+            };
+            (available >= piece).then_some(piece)
+        }
         Split::Yes { min_part } => {
             let mut piece = available.min(remaining);
             if let Some(max) = max_part {
