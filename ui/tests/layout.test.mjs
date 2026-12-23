@@ -329,7 +329,7 @@ async function taskPage(browserType, answerPut, tasks = TASKS) {
 
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
 	test(`${name}: task list and controls`, async (t) => {
-		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: false, estimate_minutes: 90 } });
+		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: 'always', estimate_minutes: 90 } });
 		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ json: saved }));
 		t.after(() => browser.close());
 
@@ -369,7 +369,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Applies now: 2 h \(from X-ESTIMATED-DURATION\)/);
 
 		// Editing writes nothing; a wrong value is refused here.
-		await first.getByLabel('Splitting').selectOption('false');
+		await first.getByLabel('Splitting').selectOption('always');
 		await first.getByLabel('Shortest part').fill('soon');
 		await page.waitForTimeout(300);
 		assert.equal(puts.length, 0, 'nothing written while editing');
@@ -388,10 +388,10 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(puts[0].method, 'PUT');
 		assert.equal(new URL(puts[0].url).pathname, '/api/tasks/write%401/controls');
 		assert.equal(puts[0].ifMatch, '"v1"');
-		assert.deepEqual(puts[0].body, { estimate_minutes: 90, split: false, min_part_minutes: 45 });
+		assert.deepEqual(puts[0].body, { estimate_minutes: 90, split: 'always', min_part_minutes: 45 });
 		assert.equal(await again.getByLabel('Estimate', { exact: true }).inputValue(), '1 h 30 min');
 		assert.equal(await again.getByLabel('Shortest part').inputValue(), '45 min');
-		assert.deepEqual(await tags(again), ['estimate: 1 h 30 min', 'context: work', 'never split', 'shortest part: 45 min']);
+		assert.deepEqual(await tags(again), ['estimate: 1 h 30 min', 'context: work', 'always split', 'shortest part: 45 min']);
 
 		// The filter keeps what is not saved yet.
 		const second = page.locator('details.rc-task[data-uid="plants@1"]');

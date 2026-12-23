@@ -548,3 +548,135 @@ fn a_free_gap_alone_does_not_move_a_block() {
     assert_eq!(blocks(&p, "high"), [(at(5, 9, 0), at(5, 10, 0), Some(0))]);
     assert_eq!(blocks(&p, "low"), [(at(4, 13, 0), at(4, 14, 0), Some(1))]);
 }
+
+/// Always split into parts of 30 minutes.
+fn always(uid: &str, minutes: i64) -> Task {
+    Task {
+        split: Split::Always { part: mins(30) },
+        ..task(uid, minutes)
+    }
+}
+
+/// The lengths of a task's blocks in minutes with the existing block each
+/// one is, by start.
+fn lengths(plan: &Plan, uid: &str) -> Vec<(i64, Option<usize>)> {
+    blocks(plan, uid)
+        .iter()
+        .map(|(s, e, i)| (e.duration_since(*s).as_mins(), *i))
+        .collect()
+}
+
+fn as_existing(plan: &Plan) -> Vec<Existing> {
+    plan.blocks
+        .iter()
+        .map(|b| block(&b.uid, b.start, b.end))
+        .collect()
+}
+
+#[test]
+fn a_second_run_keeps_every_block_of_an_always_split_task() {
+    let mut capped = with_priority(always("capped", 110), 5);
+    capped.max_part = Some(mins(45));
+    let mut due = with_priority(always("due", 400), 9);
+    due.due = Some(at(5, 17, 0));
+    let tasks = [
+        with_priority(always("high", 100), 1),
+        capped,
+        due,
+        task("normal", 200),
+    ];
+    let meetings = [
+        busy(at(4, 10, 0), at(4, 11, 20)),
+        busy(at(4, 13, 10), at(4, 14, 0)),
+    ];
+    let mut s = settings();
+    s.buffer = mins(10);
+    s.contexts[0].week[0].budget = Some(mins(200));
+    let run =
+        |existing: &[Existing]| replan(&tasks, &meetings, existing, &[], &s, at(4, 8, 0), FREEZE);
+
+    let first = run(&[]);
+    let second = run(&as_existing(&first));
+
+    assert_eq!(first.conflicts().count(), 0);
+    let spans = |p: &Plan| -> Vec<(String, Timestamp, Timestamp)> {
+        p.blocks
+            .iter()
+            .map(|b| (b.uid.clone(), b.start, b.end))
+            .collect()
+    };
+    assert_eq!(spans(&second), spans(&first));
+    assert!(second.blocks.iter().all(|b| b.existing.is_some()));
+}
+
+#[test]
+fn a_block_too_long_is_replanned_when_the_task_is_always_split() {
+    let existing = [block("a", at(4, 14, 0), at(4, 15, 40))];
+
+    let p = run(&[always("a", 100)], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(lengths(&p, "a"), [(30, None), (30, None), (40, None)]);
+}
+
+#[test]
+fn a_longer_estimate_changes_only_the_last_block_of_an_always_split_task() {
+    let existing = [
+        block("a", at(4, 9, 0), at(4, 9, 30)),
+        block("a", at(4, 11, 0), at(4, 11, 30)),
+        block("a", at(4, 13, 0), at(4, 13, 30)),
+    ];
+
+    // The rest of 10 minutes joins the last part, wherever that now goes.
+    let p = run(&[always("a", 100)], &[], &existing, at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "a"),
+        [
+            (at(4, 9, 0), at(4, 9, 30), Some(0)),
+            (at(4, 9, 30), at(4, 10, 10), None),
+            (at(4, 11, 0), at(4, 11, 30), Some(1)),
+        ]
+    );
+}
+
+#[test]
+fn only_one_block_of_an_always_split_task_takes_the_rest() {
+    let existing = [
+        block("a", at(4, 9, 0), at(4, 9, 40)),
+        block("a", at(4, 10, 0), at(4, 10, 40)),
+    ];
+
+    let p = run(&[always("a", 100)], &[], &existing, at(4, 8, 0));
+
+    // The first may stay as the one with the rest; the second is cut anew.
+    assert_eq!(lengths(&p, "a"), [(40, Some(0)), (30, None), (30, None)]);
+}
+
+#[test]
+fn a_block_changed_by_hand_stays_and_the_rest_is_cut_around_it() {
+    let mut by_hand = block("a", at(4, 9, 0), at(4, 9, 50));
+    by_hand.fixed = true;
+
+    let p = run(&[always("a", 180)], &[], &[by_hand], at(4, 8, 0));
+
+    assert_eq!(
+        lengths(&p, "a"),
+        [
+            (50, Some(0)),
+            (30, None),
+            (30, None),
+            (30, None),
+            (40, None)
+        ]
+    );
+}
+
+#[test]
+fn the_parts_still_ahead_stay_when_the_first_one_has_passed() {
+    let first = run(&[always("a", 100)], &[], &[], at(4, 8, 0));
+
+    // At 9:30 the first part is done: 70 minutes are left.
+    let p = run(&[always("a", 70)], &[], &as_existing(&first), at(4, 9, 30));
+
+    assert_eq!(lengths(&p, "a"), [(30, Some(1)), (40, Some(2))]);
+}

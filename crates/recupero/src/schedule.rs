@@ -2051,6 +2051,20 @@ mod tests {
         assert_eq!(live.len(), 1);
         assert_ne!(live[0].uid, keys.uid);
 
+        // 6. A to-do in one block, then switched to always split: blocks
+        // of the shortest part (30 min), the rest with the last one.
+        let split = "recupero-always-split";
+        let body = "SUMMARY:Sort photos\r\nX-ESTIMATED-DURATION:PT1H40M\r\n";
+        let minutes = || blocks_of(split).iter().map(minutes_of).collect::<Vec<_>>();
+        put_todo(split, &format!("{body}X-RECUPERO-SPLIT:FALSE\r\n"));
+        run(&mut syncer, &mut scheduler);
+        assert_eq!(minutes(), [100]);
+        put_todo(split, &format!("{body}X-RECUPERO-SPLIT:ALWAYS\r\n"));
+        run(&mut syncer, &mut scheduler);
+        let mut lengths = minutes();
+        lengths.sort_unstable();
+        assert_eq!(lengths, [30, 30, 40]);
+
         // Nothing left to do: a further run writes nothing.
         let status = run(&mut syncer, &mut scheduler);
         let writes = status.writes.unwrap();

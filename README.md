@@ -96,6 +96,14 @@ events into your calendar. It replans when something changes. What works:
     items get none; the others keep their share. If the share is shorter
     than `planning.min_block_minutes`, the to-do is planned as a whole.
     Item blocks may be shorter than `split.min_part_minutes`.
+  - **Always split:** a to-do with `X-RECUPERO-SPLIT:ALWAYS` is cut into
+    blocks as long as its shortest part (`X-RECUPERO-MIN-PART`, else
+    `split.min_part_minutes`). A shorter rest joins the last block, and a
+    to-do shorter than two such parts stays one block. The blocks may lie
+    on the same day, the buffer between them. `X-RECUPERO-MAX-PART` still
+    caps every block: a rest that would make the last one longer is a
+    block of its own. Like all splitting, it does nothing for checklist
+    items, for to-dos with a rhythm and for those with travel time.
   - **Rhythms** (`planning.rhythms`, such as the Pomodoro technique: 25
     minutes of work, 5 of break, 15 after four units) apply to the tasks of
     a context or category rule that names one with `rhythm`; a rule's wins

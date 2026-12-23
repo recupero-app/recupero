@@ -7,14 +7,15 @@ use std::ops::RangeInclusive;
 
 use jiff::civil;
 use recupero_caldav::{
-    self as caldav, Controls, DailyWindow, DateValue, EstimateSource, RhythmChoice, Task,
-    boolean_value, day_value, duration_value, rhythm_value, window_value,
+    self as caldav, Controls, DailyWindow, DateValue, EstimateSource, RhythmChoice, SplitChoice,
+    Task, boolean_value, day_value, duration_value, rhythm_value, split_value, window_value,
 };
 use recupero_config::api::{
     ApiError, Change, ControlsChange, EffectiveControls, EstimateOrigin, MAX_CONTROL_MINUTES,
-    MAX_ESTIMATE_MINUTES, RHYTHM_NONE, TaskControls, TaskEntry, TaskList, WindowControl,
+    MAX_ESTIMATE_MINUTES, RHYTHM_NONE, SplitMode, TaskControls, TaskEntry, TaskList, WindowControl,
 };
 use recupero_config::{Instance, Planning};
+use recupero_planner::Split;
 
 use crate::units::{
     EstimateFrom, Settled, control_warnings, minutes, settled, title, whole_estimate,
@@ -81,6 +82,11 @@ impl Snapshot {
 
 fn entry(planning: &Planning, source: &str, task: &Task, settled: &Settled<'_>) -> TaskEntry {
     let (estimate, from) = whole_estimate(planning, task);
+    let (split, shortest) = match settled.split {
+        Split::No => (SplitMode::Never, None),
+        Split::Yes { min_part } => (SplitMode::Allowed, Some(min_part)),
+        Split::Always { part } => (SplitMode::Always, Some(part)),
+    };
     TaskEntry {
         uid: task.uid.clone(),
         source: source.to_owned(),
@@ -109,8 +115,8 @@ fn entry(planning: &Planning, source: &str, task: &Task, settled: &Settled<'_>) 
                 .contexts
                 .get(settled.context)
                 .map_or_else(String::new, |c| c.id.as_str().to_owned()),
-            split: settled.split.is_some(),
-            min_part_minutes: settled.split.map(units_minutes),
+            split,
+            min_part_minutes: shortest.map(units_minutes),
             rhythm: settled.rhythm.map(|r| r.id.as_str().to_owned()),
             travel_before_minutes: units_minutes(settled.travel.before),
             travel_after_minutes: units_minutes(settled.travel.after),
@@ -133,7 +139,7 @@ fn controls_view(controls: &Controls) -> TaskControls {
         exclude: controls.exclude,
         estimate_minutes: controls.estimate.map(units_minutes),
         context: controls.context.clone(),
-        split: controls.split,
+        split: controls.split.map(split_mode),
         min_part_minutes: controls.min_part.map(units_minutes),
         max_part_minutes: controls.max_part.map(units_minutes),
         rhythm: controls.rhythm.as_ref().map(|r| match r {
@@ -146,6 +152,22 @@ fn controls_view(controls: &Controls) -> TaskControls {
             start: w.start.strftime("%H:%M").to_string(),
             end: w.end.strftime("%H:%M").to_string(),
         }),
+    }
+}
+
+fn split_mode(choice: SplitChoice) -> SplitMode {
+    match choice {
+        SplitChoice::Never => SplitMode::Never,
+        SplitChoice::Allowed => SplitMode::Allowed,
+        SplitChoice::Always => SplitMode::Always,
+    }
+}
+
+fn split_choice(mode: SplitMode) -> SplitChoice {
+    match mode {
+        SplitMode::Never => SplitChoice::Never,
+        SplitMode::Allowed => SplitChoice::Allowed,
+        SplitMode::Always => SplitChoice::Always,
     }
 }
 
@@ -194,8 +216,8 @@ pub fn property_changes(
         out.push((caldav::CONTEXT, v.cloned()));
     }
     if !change.split.is_keep() {
-        let v = change.split.value().copied();
-        out.push((caldav::SPLIT, v.map(|b| boolean_value(b).to_owned())));
+        let v = change.split.value().map(|&mode| split_choice(mode));
+        out.push((caldav::SPLIT, v.map(|s| split_value(s).to_owned())));
     }
     let part = |path: &str, v: Option<u32>| -> Result<Option<u32>, ApiError> {
         match v {
@@ -478,7 +500,7 @@ mod tests {
                 estimate_minutes: 30,
                 estimate_source: EstimateOrigin::Default,
                 context: "home".into(),
-                split: true,
+                split: SplitMode::Allowed,
                 min_part_minutes: Some(30),
                 rhythm: Some("deep".into()),
                 travel_before_minutes: 0,
@@ -488,6 +510,33 @@ mod tests {
         assert_eq!(entry.warnings, ["X-RECUPERO-DAY: invalid value"]);
         assert_eq!(snapshot.entry("t1"), Some(entry.clone()));
         assert_eq!(snapshot.entry("nope"), None);
+    }
+
+    #[test]
+    fn splitting_is_set_to_each_mode_and_listed_as_set_and_as_planned() {
+        for (json, value, mode) in [
+            ("false", "FALSE", SplitMode::Never),
+            ("true", "TRUE", SplitMode::Allowed),
+            (r#""always""#, "ALWAYS", SplitMode::Always),
+        ] {
+            assert_eq!(
+                changes(&format!(r#"{{"split": {json}}}"#)).unwrap(),
+                [(caldav::SPLIT, Some(value.to_owned()))]
+            );
+            let snapshot = Snapshot {
+                instance: instance(),
+                tasks: vec![(
+                    "todos".to_owned(),
+                    task(&format!("X-RECUPERO-SPLIT:{value}\r\n")),
+                )],
+            };
+            let entry = snapshot.entry("t1").unwrap();
+            assert_eq!(entry.controls.split, Some(mode));
+            assert_eq!(entry.effective.split, mode);
+            let shortest = (mode != SplitMode::Never).then_some(30);
+            assert_eq!(entry.effective.min_part_minutes, shortest, "{value}");
+            assert_eq!(serde_json::to_string(&mode).unwrap(), json);
+        }
     }
 
     #[test]
