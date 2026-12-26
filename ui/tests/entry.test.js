@@ -1,5 +1,5 @@
 // Checks entry.js without a browser: a visit starts in the PWA area only
-// once an account is saved, and only its first page is redirected.
+// once the setup is complete, and only its first page is redirected.
 //
 //   npm test   (in ui/; needs Node.js only)
 'use strict';
@@ -21,11 +21,40 @@ function memoryStorage() {
 	};
 }
 
-test('an account in the saved configuration counts, a missing one does not', () => {
-	assert.strictEqual(entry.hasAccount({ instance: { accounts: [{ id: 'home' }] } }), true);
-	[null, {}, { instance: null }, { instance: {} }, { instance: { accounts: [] } }, { instance: { accounts: {} } }].forEach((file) => {
-		assert.strictEqual(entry.hasAccount(file), false, JSON.stringify(file));
+const complete = () => ({
+	accounts: [{ id: 'home' }],
+	task_sources: [{ id: 'todo' }],
+	calendars: [{ id: 'main', role: 'target' }],
+});
+const missing = (instance) => {
+	const step = entry.missingStep({ instance: instance });
+	return step && step.id;
+};
+
+test('an account, a task list and a target calendar complete the setup', () => {
+	assert.strictEqual(missing(complete()), null);
+});
+
+[
+	['account', { accounts: [] }],
+	['account', { accounts: {} }],
+	['task_list', { task_sources: [] }],
+	['target', { calendars: [] }],
+	['target', { calendars: [{ id: 'main', role: 'busy' }] }],
+].forEach(([step, part]) => {
+	test(`${JSON.stringify(part)} leaves the step ${step}`, () => {
+		assert.strictEqual(missing(Object.assign(complete(), part)), step);
 	});
+});
+
+test('without a saved configuration the first step is the account', () => {
+	assert.deepStrictEqual([null, {}, { instance: null }].map((file) => entry.missingStep(file).id), ['account', 'account', 'account']);
+});
+
+test('contexts are marked when set, and not required', () => {
+	const done = (instance) => entry.setupSteps({ instance: instance }).find((s) => s.id === 'contexts').done;
+
+	assert.deepStrictEqual([done(complete()), done({ planning: { contexts: [{ id: 'work' }] } })], [false, true]);
 });
 
 test('only the first page of a visit is the first, until the visit restarts', () => {

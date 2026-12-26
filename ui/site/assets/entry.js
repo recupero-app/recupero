@@ -1,5 +1,6 @@
 /* Recupero: where a visit starts. After the login it is the PWA area
-   (pwa/), unless no CalDAV account is saved yet: then the configuration.
+   (pwa/), unless the setup is not complete yet: then the Status page of the
+   configuration, which lists the steps.
    Only the first page of a visit in a tab is redirected, so the Status page
    of the configuration stays reachable afterwards. Shared by the
    configuration (index.html) and the PWA area (pwa/index.html). */
@@ -8,11 +9,25 @@
 
 	const KEY = 'recupero-entered';
 
-	/* Whether the saved configuration (an answer of /api/config) has at
-	   least one CalDAV account. */
-	function hasAccount(file) {
-		const accounts = file && file.instance && file.instance.accounts;
-		return Array.isArray(accounts) && accounts.length > 0;
+	const some = (list, test) => Array.isArray(list) && list.some(test || (() => true));
+
+	/* The steps of the setup in order, each with the settings page that does
+	   it and whether the saved configuration (an answer of /api/config) has
+	   it. Without the required ones the worker plans nothing. */
+	function setupSteps(file) {
+		const instance = (file && file.instance) || {};
+		const step = (id, page, required, done) => ({ id: id, page: page, required: required, done: done });
+		return [
+			step('account', 'accounts', true, some(instance.accounts)),
+			step('task_list', 'sources', true, some(instance.task_sources)),
+			step('target', 'sources', true, some(instance.calendars, (c) => c.role === 'target')),
+			step('contexts', 'contexts', false, some(instance.planning && instance.planning.contexts)),
+		];
+	}
+
+	/* The first required step that is missing, or null. */
+	function missingStep(file) {
+		return setupSteps(file).find((s) => s.required && !s.done) || null;
 	}
 
 	/* Whether this is the first page of the visit; marks the visit as
@@ -29,5 +44,5 @@
 		storage.removeItem(KEY);
 	}
 
-	window.RecuperoEntry = { hasAccount: hasAccount, firstPage: firstPage, restart: restart };
+	window.RecuperoEntry = { setupSteps: setupSteps, missingStep: missingStep, firstPage: firstPage, restart: restart };
 })();

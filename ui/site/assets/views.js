@@ -14,13 +14,25 @@
 
 	/* ---------- status ---------- */
 
+	/* The steps of the setup with the done ones marked, while one of the
+	   required ones is missing. */
+	function setupList() {
+		const file = RC.config.file;
+		if (!file || RC.config.broken || !window.RecuperoEntry.missingStep(file)) return [];
+		return [el('h2', { text: t('setup_title') }), el('ol', { class: 'rc-steps' }, window.RecuperoEntry.setupSteps(file).map((step) => el('li', {}, [
+			el('a', { href: '?page=' + step.page, text: t('setup_' + step.id) }),
+			step.done ? ' – ' + t('setup_done') : step.required ? null : ' – ' + t('setup_optional'),
+		])))];
+	}
+
 	views.status = async function (root) {
 		const [{ status, data }, plan] = await Promise.all([RC.api('GET', '/api/status'), RC.api('GET', '/api/plan')]);
 		if (status !== 200) {
-			RC.message(root, t('worker_unreachable', { message: (data && data.error) || status }), 'error');
+			const message = t('worker_unreachable', { message: (data && data.error) || status });
+			root.replaceChildren(...setupList(), el('p', { class: 'rc-msg rc-error', role: 'alert', text: message }));
 			return;
 		}
-		const out = [];
+		const out = setupList();
 		const config = data.config;
 		const file = RC.config.file || {};
 		const view = plan.status === 200 ? plan.data : null;
