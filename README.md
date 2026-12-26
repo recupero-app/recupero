@@ -37,6 +37,10 @@ events into your calendar. It replans when something changes. What works:
   reports its state in `status.json`. Its health check serves
   `GET /healthz`; its internal API for the configuration UI listens on
   loopback only by default (see [Ports](#ports)).
+  An internal error (a panic) is not caught: the process ends, the cause is
+  in the container's log, and `restart: unless-stopped` (as in the example
+  Compose file) starts the container again. The same applies to
+  `recupero-web`.
 - It reads to-dos (`VTODO`) from CalDAV task lists: a configured list, or
   every list the account has (discovery), and reports the last read, the
   number of to-dos and any error in `status.json`.
