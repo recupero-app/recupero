@@ -20,9 +20,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::civil::Time;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
-use recupero_caldav::{BlockEvent, Client, Condition, Event, EventStatus, block_ics};
+use jiff::{SignedDuration, Timestamp, ToSpan as _};
+use recupero_caldav::{BlockEvent, Client, Condition, DateValue, Event, EventStatus, block_ics};
 use recupero_config::{content_hash, write_atomic};
 use recupero_planner::{Avoid, Existing, Plan};
 use serde::{Deserialize, Serialize};
@@ -449,10 +450,10 @@ pub fn block_hash(input: &str) -> String {
 
 /// Whether the user changed a block: its hash no longer matches the one
 /// written into it, or it has the marker but no hash.
-fn changed_by_hand(event: &Event) -> bool {
+fn changed_by_hand(event: &Event, tz: &TimeZone) -> bool {
     event.recupero_hash.as_ref().is_none_or(|hash| {
         event
-            .hash_input()
+            .hash_input(tz)
             .is_none_or(|input| block_hash(&input) != *hash)
     })
 }
@@ -502,6 +503,9 @@ pub struct Reconciled {
     pub released: usize,
     /// Blocks with the marker that were not in the ledger.
     pub adopted: usize,
+    /// Of the changed blocks, those made an all-day event on days without
+    /// working hours.
+    pub without_hours: usize,
 }
 
 impl Reconciled {
@@ -522,11 +526,13 @@ impl Reconciled {
 /// - A block whose hash no longer matches was changed by hand: it becomes
 ///   fixed, at the time it now has. Another `ETag` alone (an alarm added, a
 ///   server that rewrote the event) is no change.
+///   This also goes for a block that had ended and was moved to a time that
+///   has not.
 /// - A block without the marker belongs to the user now.
 /// - Events with the marker that are not in the ledger are taken in.
 /// - A block that is there but cannot be read ([`Reach::unreadable`]) stays
 ///   as it is.
-/// - Blocks that have ended are not checked; those of units neither open
+/// - Other blocks that have ended are not checked; those of units neither open
 ///   nor to be purged, and avoided times that have passed or whose unit is
 ///   not open, are dropped.
 #[cfg(test)]
@@ -540,9 +546,19 @@ pub fn reconcile(
     reconcile_within(ledger, events, open, purge, now, &Reach::default())
 }
 
-/// How far [`reconcile_within`] can tell that a block is gone.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Working hours from Monday to Sunday: when the first begins and the last
+/// ends, none on a day without any.
+pub type Week = [Option<(Time, Time)>; 7];
+
+/// How [`reconcile_within`] reads the target calendar: how far it can tell
+/// that a block is gone, and what a time without a time zone means.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reach {
+    /// The time zone of times that have none, as some calendar apps save
+    /// them.
+    pub tz: TimeZone,
+    /// The working hours of each unit, for a block made an all-day event.
+    pub hours: BTreeMap<UnitKey, Week>,
     /// Start of the range the target calendar was read for. The blocks
     /// that have ended are checked from here on; none: not at all.
     pub from: Option<Timestamp>,
@@ -552,6 +568,51 @@ pub struct Reach {
     /// Hrefs of objects that are in the target calendar but could not be
     /// read: nobody knows what happened to them.
     pub unreadable: BTreeSet<String>,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            tz: TimeZone::UTC,
+            hours: BTreeMap::new(),
+            from: None,
+            gone: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
+        }
+    }
+}
+
+impl Reach {
+    /// When the block `event` of the unit `key` is. As an all-day event, it
+    /// is in the working hours of the first of its days that has any.
+    /// Without any, the flag is set and the block begins with the day and is
+    /// as `long` as it was.
+    fn span(
+        &self,
+        event: &Event,
+        key: &UnitKey,
+        long: Option<SignedDuration>,
+    ) -> Option<(Timestamp, Timestamp, bool)> {
+        let (start, end) = event.span(&self.tz)?;
+        let DateValue::Date(first) = event.start else {
+            return Some((start, end, false));
+        };
+        if let Some(week) = self.hours.get(key) {
+            // A week has every weekday there is.
+            for day in first.series(1.day()).take(7) {
+                let at = |time: Time| self.tz.to_timestamp(day.to_datetime(time)).ok();
+                if at(Time::midnight())? >= end {
+                    break;
+                }
+                let weekday = usize::try_from(day.weekday().to_monday_zero_offset()).ok()?;
+                if let Some((from, to)) = week[weekday] {
+                    return Some((at(from)?, at(to)?, false));
+                }
+            }
+        }
+        let end = long.and_then(|l| start.checked_add(l).ok()).unwrap_or(end);
+        Some((start, end, true))
+    }
 }
 
 /// [`reconcile`], with the blocks that have ended checked within `reach`:
@@ -566,7 +627,6 @@ pub fn reconcile_within(
     now: Timestamp,
     reach: &Reach,
 ) -> Reconciled {
-    let tz = TimeZone::UTC;
     let mut by_href: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
     for e in events {
         by_href.entry(e.href.as_str()).or_default().push(e);
@@ -583,8 +643,20 @@ pub fn reconcile_within(
         } else {
             by_href.get(b.href.as_str())
         };
-        if b.end <= now {
-            let key = b.key();
+        let key = b.key();
+        let long = Some(b.end.duration_since(b.start));
+        let moved_ahead = || {
+            events
+                .into_iter()
+                .flatten()
+                .find(|e| e.recupero_task.is_some())
+                .is_some_and(|e| {
+                    e.status != EventStatus::Cancelled
+                        && changed_by_hand(e, &reach.tz)
+                        && reach.span(e, &key, long).is_some_and(|s| s.1 > now)
+                })
+        };
+        if b.end <= now && !moved_ahead() {
             if !open.contains(&key) && !purge.contains(&key) {
                 return false;
             }
@@ -612,9 +684,9 @@ pub fn reconcile_within(
         if event.etag.is_some() && event.etag == b.etag {
             return true;
         }
-        let span = event.span(&tz);
-        if changed_by_hand(event) {
-            let moved = span.is_some_and(|s| s != (b.start, b.end));
+        let span = reach.span(event, &key, long);
+        if changed_by_hand(event, &reach.tz) {
+            let moved = span.is_some_and(|(start, end, _)| (start, end) != (b.start, b.end));
             if !b.fixed || moved {
                 found.changed += 1;
             }
@@ -623,7 +695,8 @@ pub fn reconcile_within(
             b.hash.clone_from(hash);
         }
         b.etag.clone_from(&event.etag);
-        if let Some((start, end)) = span {
+        if let Some((start, end, no_hours)) = span {
+            found.without_hours += usize::from(no_hours);
             b.start = start;
             b.end = end;
         }
@@ -644,7 +717,7 @@ pub fn reconcile_within(
         .avoid
         .retain(|a| a.end > now && open.contains(&a.key()));
 
-    found.adopted = adopt(ledger, &by_href, &reach.gone, now);
+    found.adopted = adopt(ledger, &by_href, reach, now);
     found
 }
 
@@ -660,19 +733,18 @@ fn ended_block_deleted(events: Option<&Vec<&Event>>) -> bool {
 }
 
 /// Takes the events with the marker that are not in the ledger into it,
-/// except those at the hrefs in `gone`, deleted through the API but
-/// perhaps still in the last read. Returns how many.
+/// except those deleted through the API ([`Reach::gone`]) but perhaps still
+/// in the last read. Returns how many.
 fn adopt(
     ledger: &mut Ledger,
     by_href: &BTreeMap<&str, Vec<&Event>>,
-    gone: &BTreeSet<String>,
+    reach: &Reach,
     now: Timestamp,
 ) -> usize {
-    let tz = TimeZone::UTC;
     let mut adopted = 0;
     let known: BTreeSet<String> = ledger.blocks.iter().map(|b| b.href.clone()).collect();
     for (href, events) in by_href {
-        if known.contains(*href) || gone.contains(*href) {
+        if known.contains(*href) || reach.gone.contains(*href) {
             continue;
         }
         let Some(event) = events.iter().find(|e| {
@@ -683,7 +755,7 @@ fn adopt(
         }) else {
             continue;
         };
-        let (Some(task), Some((start, end))) = (&event.recupero_task, event.span(&tz)) else {
+        let Some(task) = &event.recupero_task else {
             continue;
         };
         // A travel block of a kind this build does not know is left alone.
@@ -693,6 +765,14 @@ fn adopt(
                 Some(leg) => Some(leg_name(leg).to_owned()),
                 None => continue,
             },
+        };
+        let key = UnitKey {
+            task: task.clone(),
+            item: event.recupero_item.clone(),
+            travel: travel.as_deref().and_then(leg_of),
+        };
+        let Some((start, end, _)) = reach.span(event, &key, None) else {
+            continue;
         };
         if end <= now {
             continue;
@@ -706,7 +786,7 @@ fn adopt(
             ledger.next_number = ledger.next_number.max(n + 1);
         }
         adopted += 1;
-        let fixed = changed_by_hand(event);
+        let fixed = changed_by_hand(event, &reach.tz);
         ledger.blocks.push(LedgerBlock {
             uid: event.uid.clone(),
             href: (*href).to_owned(),
@@ -1374,6 +1454,132 @@ mod tests {
         );
     }
 
+    /// Monday 2027-01-04 at `h` in Berlin, one hour ahead of UTC.
+    fn berlin(day: i8, h: i8, m: i8) -> Timestamp {
+        jiff::civil::date(2027, 1, day)
+            .at(h, m, 0, 0)
+            .in_tz("Europe/Berlin")
+            .unwrap()
+            .timestamp()
+    }
+
+    /// Berlin, with working hours for "a" from Monday to Friday, 9 to 12
+    /// and 13 to 17.
+    fn in_berlin() -> Reach {
+        let day = Some((Time::constant(9, 0, 0, 0), Time::constant(17, 0, 0, 0)));
+        Reach {
+            tz: TimeZone::get("Europe/Berlin").unwrap(),
+            hours: [(UnitKey::task("a"), [day, day, day, day, day, None, None])].into(),
+            from: Some(berlin(4, 0, 0)),
+            ..Reach::default()
+        }
+    }
+
+    #[test]
+    fn a_block_that_has_ended_and_is_moved_ahead_is_fixed_there() {
+        let b = block("a", 1, ts(9, 0), ts(10, 0));
+        let mut e = event_of(&b);
+        e.start = DateValue::Instant(berlin(5, 10, 0));
+        e.end = Some(DateValue::Instant(berlin(5, 11, 30)));
+        e.etag = Some("\"by hand\"".to_owned());
+        let open = keys(&["a"]);
+        let reach = in_berlin();
+
+        let mut l = ledger(vec![b.clone()]);
+        assert_eq!(l.spent(ts(12, 0)).len(), 1);
+        let found = reconcile_within(&mut l, &[&e], &open, &none(), ts(12, 0), &reach);
+        assert_eq!((found.changed, found.deleted, found.adopted), (1, 0, 0));
+        assert_eq!(
+            (l.blocks[0].start, l.blocks[0].end),
+            (berlin(5, 10, 0), berlin(5, 11, 30))
+        );
+        assert!(l.blocks[0].fixed);
+        assert!(l.spent(ts(12, 0)).is_empty(), "it is still to be done");
+        assert_eq!(
+            l.extra()[&UnitKey::task("a")],
+            SignedDuration::from_mins(30)
+        );
+        let again = reconcile_within(&mut l, &[&e], &open, &none(), ts(12, 0), &reach);
+        assert!(!again.any());
+
+        // Moved, but to a time that has passed too: it stays the record it is.
+        e.start = DateValue::Instant(ts(7, 0));
+        e.end = Some(DateValue::Instant(ts(8, 0)));
+        let mut l = ledger(vec![b.clone()]);
+        let found = reconcile_within(&mut l, &[&e], &open, &none(), ts(12, 0), &reach);
+        assert!(!found.any());
+        assert_eq!(l.blocks, [b]);
+    }
+
+    #[test]
+    fn a_floating_time_is_read_in_the_configured_time_zone() {
+        let span = (berlin(4, 9, 0), berlin(4, 10, 0));
+        let mut b = block("a", 1, span.0, span.1);
+        let mut e = event_of(&b);
+        let floating = |h: i8| DateValue::Floating(jiff::civil::date(2027, 1, 4).at(h, 0, 0, 0));
+        let open = keys(&["a"]);
+        let reach = in_berlin();
+
+        // Only written in another way: no change.
+        e.start = floating(9);
+        e.end = Some(floating(10));
+        e.etag = Some("\"2\"".to_owned());
+        let mut l = ledger(vec![b.clone()]);
+        let found = reconcile_within(&mut l, &[&e], &open, &none(), ts(6, 0), &reach);
+        assert!(!found.any());
+        b.etag.clone_from(&e.etag);
+        assert_eq!(l.blocks, [b.clone()]);
+
+        // Moved to 14:00.
+        e.start = floating(14);
+        e.end = Some(floating(15));
+        e.etag = Some("\"3\"".to_owned());
+        let found = reconcile_within(&mut l, &[&e], &open, &none(), ts(6, 0), &reach);
+        assert_eq!(found.changed, 1);
+        assert!(l.blocks[0].fixed);
+        assert_eq!(
+            (l.blocks[0].start, l.blocks[0].end),
+            (berlin(4, 14, 0), berlin(4, 15, 0))
+        );
+
+        // Found again without a ledger, at the same time.
+        let mut l = ledger(Vec::new());
+        reconcile_within(&mut l, &[&e], &open, &none(), ts(6, 0), &reach);
+        assert_eq!(l.blocks[0].start, berlin(4, 14, 0));
+    }
+
+    #[test]
+    fn an_all_day_block_covers_the_working_hours_of_its_day() {
+        let day = |d: i8| DateValue::Date(jiff::civil::date(2027, 1, d));
+        let b = block("a", 1, berlin(4, 9, 0), berlin(4, 10, 0));
+        // First and last day; when it then is, and whether without hours.
+        for (first, last, span, no_hours) in [
+            (5, 5, (berlin(5, 9, 0), berlin(5, 17, 0)), 0),
+            // From Saturday to Monday: the first day with working hours.
+            (9, 11, (berlin(11, 9, 0), berlin(11, 17, 0)), 0),
+            // Saturday and Sunday: as long as it was.
+            (9, 10, (berlin(9, 0, 0), berlin(9, 1, 0)), 1),
+        ] {
+            let mut e = event_of(&b);
+            e.start = day(first);
+            e.end = Some(day(last + 1));
+            e.etag = Some("\"by hand\"".to_owned());
+            // Before and after the block has ended.
+            for now in [berlin(4, 8, 0), berlin(4, 12, 0)] {
+                let mut l = ledger(vec![b.clone()]);
+                let found =
+                    reconcile_within(&mut l, &[&e], &keys(&["a"]), &none(), now, &in_berlin());
+                assert_eq!((found.changed, found.without_hours), (1, no_hours));
+                assert_eq!(
+                    (l.blocks[0].start, l.blocks[0].end),
+                    span,
+                    "{first} to {last}"
+                );
+                assert!(l.blocks[0].fixed);
+            }
+        }
+    }
+
     #[test]
     fn a_note_location_or_status_makes_a_block_fixed() {
         let edits: [fn(&mut Event); 7] = [
@@ -1453,7 +1659,7 @@ mod tests {
         Reach {
             from: Some(from),
             gone: BTreeSet::new(),
-            unreadable: BTreeSet::new(),
+            ..Reach::default()
         }
     }
 
@@ -1516,7 +1722,7 @@ mod tests {
         let reach = Reach {
             from: Some(ts(8, 0)),
             gone: BTreeSet::from([b.href.clone()]),
-            unreadable: BTreeSet::new(),
+            ..Reach::default()
         };
 
         let found = reconcile_within(&mut l, &[&e], &keys(&["a"]), &none(), ts(9, 0), &reach);
@@ -1734,7 +1940,7 @@ mod tests {
         let hash = block_hash(&event.hash_input());
         event.hash = &hash;
         let read = recupero_caldav::parse_events("/cal/x.ics", &block_ics(&event)).unwrap();
-        assert!(!changed_by_hand(&read[0]));
+        assert!(!changed_by_hand(&read[0], &TimeZone::UTC));
         assert_eq!(read[0].recupero_item.as_deref(), key.item.as_deref());
     }
 
