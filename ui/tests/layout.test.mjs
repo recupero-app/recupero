@@ -398,8 +398,11 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		await second.locator('summary').click();
 		await second.getByLabel('Travel time each way').fill('20 min');
 		await page.getByLabel('Filter').fill('plants');
-		assert.equal(await page.locator('details.rc-task').count(), 1);
+		assert.equal(await page.locator('details.rc-task:visible').count(), 1);
+		await page.getByLabel('Filter').fill('report');
+		assert.equal(await second.isVisible(), false);
 		await page.getByLabel('Filter').fill('');
+		assert.ok(await second.evaluate((el) => el.open), 'still open after filtering');
 		assert.equal(await page.locator('details.rc-task[data-uid="plants@1"]').getByLabel('Travel time each way').inputValue(), '20 min');
 		assert.match(await page.locator('details.rc-task[data-uid="plants@1"] .rc-task-warnings').textContent(), /unknown rhythm/);
 		assert.equal(puts.length, 1, 'still only the one save');
@@ -423,16 +426,17 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		// Each to-do's uid, with its subtasks' in brackets; "~" marks one
 		// shown only for a subtask.
 		const tree = () => page.locator('.rc-task-list').evaluate((list) => {
-			const walk = (box) => [...box.children].map((child) => {
+			const walk = (box) => [...box.children].filter((child) => child.checkVisibility()).map((child) => {
 				const item = child.matches('details.rc-task') ? child : child.querySelector(':scope > details.rc-task');
 				const kids = child.querySelector(':scope > .rc-task-children');
-				return (item.classList.contains('rc-task-context') ? '~' : '') + item.dataset.uid + (kids ? '[' + walk(kids) + ']' : '');
+				const below = kids ? walk(kids) : '';
+				return (item.classList.contains('rc-task-context') ? '~' : '') + item.dataset.uid + (below ? '[' + below + ']' : '');
 			}).join(' ');
 			return walk(list);
 		});
 
 		assert.equal(await tree(), 'shed@1[buy@1 sand@1[paper@1]] plants@1');
-		assert.equal(await page.getByRole('group', { name: 'Subtasks of Paint the shed' }).locator('details.rc-task').count(), 3);
+		assert.equal(await page.getByRole('group', { name: 'Subtasks of Paint the shed' }).locator('details.rc-task:visible').count(), 3);
 		const indent = await page.locator('details.rc-task[data-uid="paper@1"]').evaluate((el) => el.getBoundingClientRect().left
 			- document.querySelector('details.rc-task[data-uid="shed@1"]').getBoundingClientRect().left);
 		assert.ok(indent > 20, `a subtask's subtask is indented (${indent}px)`);

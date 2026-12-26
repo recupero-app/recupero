@@ -156,9 +156,16 @@ test('the filter looks at title, categories and task list, without regard to cas
 	assert.ok(!T.matches(task, 'garden'));
 });
 
-// The tree as uids, a node's subtasks in brackets, a to-do shown only for a
+// The tree of the to-dos with the filter applied.
+const filtered = (tasks, filter) => {
+	const nodes = T.tree(tasks);
+	T.mark(nodes, filter.trim().toLowerCase());
+	return nodes;
+};
+
+// The shown part of a tree as uids, a node's subtasks in brackets, a to-do shown only for a
 // subtask marked with "~".
-const shape = (nodes) => nodes.map((n) => (n.match ? '' : '~') + n.task.uid + (n.children.length ? '[' + shape(n.children) + ']' : '')).join(' ');
+const shape = (nodes) => nodes.filter((n) => n.shown).map((n) => (n.match ? '' : '~') + n.task.uid + (n.children.some((c) => c.shown) ? '[' + shape(n.children) + ']' : '')).join(' ');
 
 test('subtasks are grouped under their parent, in the order of the list', () => {
 	// Arrange
@@ -171,7 +178,7 @@ test('subtasks are grouped under their parent, in the order of the list', () => 
 	];
 
 	// Act
-	const nodes = T.tree(tasks, '');
+	const nodes = filtered(tasks, '');
 
 	// Assert
 	assert.strictEqual(shape(nodes), 'p[b1 b2[b2a]] x');
@@ -185,7 +192,7 @@ test('a subtask whose parent is missing, or which is its own ancestor, stands on
 		{ uid: 'l2', title: 'd', parent: 'l1' },
 		{ uid: 'under', title: 'e', parent: 'l1' },
 	];
-	assert.strictEqual(shape(T.tree(tasks, '')), 'orphan self l1[under] l2');
+	assert.strictEqual(shape(filtered(tasks, '')), 'orphan self l1[under] l2');
 });
 
 test('a matching subtask is shown with its parent, a parent that matches shows only matching subtasks', () => {
@@ -199,11 +206,20 @@ test('a matching subtask is shown with its parent, a parent that matches shows o
 	];
 
 	// Act and assert
-	assert.strictEqual(shape(T.tree(tasks, 'sandpaper')), '~p[~b2[b2a]]');
-	assert.strictEqual(shape(T.tree(tasks, 'paint')), 'p[b1]');
-	assert.strictEqual(shape(T.tree(tasks, 'garden')), '~p[b2]');
-	assert.strictEqual(shape(T.tree(tasks, 'nothing')), '');
-	assert.strictEqual(shape(T.tree([], '')), '');
+	assert.strictEqual(shape(filtered(tasks, 'sandpaper')), '~p[~b2[b2a]]');
+	assert.strictEqual(shape(filtered(tasks, 'paint')), 'p[b1]');
+	assert.strictEqual(shape(filtered(tasks, 'garden')), '~p[b2]');
+	assert.strictEqual(shape(filtered(tasks, 'nothing')), '');
+	assert.strictEqual(shape(filtered([], '')), '');
+});
+
+test('the filter counts the matching to-dos, not the parents shown for them', () => {
+	// Arrange
+	const nodes = T.tree([{ uid: 'p', title: 'Paint the shed' }, { uid: 'b', title: 'Buy brushes', parent: 'p' }]);
+
+	// Act and assert
+	assert.strictEqual(T.mark(nodes, 'brushes'), 1);
+	assert.strictEqual(T.mark(nodes, ''), 2);
 });
 
 test('contexts and rhythms are offered from the saved configuration', () => {
