@@ -281,6 +281,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Reproducible images: the commit time stands in for the time of the build.
+      - name: Determine commit time
+        run: |
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "CREATED=$(TZ=UTC0 git log -1 --date=iso-strict-local --format=%cd)" >> "$GITHUB_ENV"
+
       # Pre-releases get only their full version; `latest` follows the
       # newest release. The major tag starts at 1.0, because 0.x minor
       # versions may break compatibility.
@@ -298,6 +304,10 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+          labels: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+          annotations: |
+            org.opencontainers.image.created=${{ env.CREATED }}
 
       - name: Build and push image
         id: build
@@ -305,7 +315,7 @@ jobs:
         with:
           context: .
           platforms: ${{ env.PLATFORMS }}
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
           build-args: RECUPERO_VERSION=${{ env.VERSION }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -345,6 +355,15 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+          # The repository's title and description describe the worker.
+          labels: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+            org.opencontainers.image.title=Recupero Web
+            org.opencontainers.image.description=Web interface of Recupero, the self-hosted calendar assistant
+          annotations: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+            org.opencontainers.image.title=Recupero Web
+            org.opencontainers.image.description=Web interface of Recupero, the self-hosted calendar assistant
 
       - name: Build and push web image
         id: build-web
@@ -353,7 +372,7 @@ jobs:
           context: .
           target: web
           platforms: ${{ env.PLATFORMS }}
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
           build-args: RECUPERO_VERSION=${{ env.VERSION }}
           tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}
