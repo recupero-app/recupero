@@ -83,12 +83,36 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
 
 /// Serves `app` on `listener` until the process is told to stop.
 pub async fn serve(listener: TcpListener, app: Arc<app::App>) -> std::io::Result<()> {
+    let stop = stop_signal()?;
     axum::serve(
         listener,
         app::router(app).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
+    .with_graceful_shutdown(stop)
+    .await
+}
+
+/// Resolves on SIGTERM, which `docker stop` sends, or on SIGINT. In a
+/// container the process is PID 1, which ignores a signal it has no handler
+/// for; both handlers are installed by this call, not at the first await.
+#[cfg(unix)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Fails on Unix.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(async {
         let _ = tokio::signal::ctrl_c().await;
     })
-    .await
 }
