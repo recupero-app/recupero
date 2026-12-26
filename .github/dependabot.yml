@@ -24,6 +24,28 @@ updates:
         patterns:
           - "*"
 
+  # The fuzz targets and their nightly toolchain (fuzz/), a workspace of
+  # their own.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: test
+      include: scope
+    groups:
+      fuzz:
+        patterns:
+          - "*"
+
+  - package-ecosystem: rust-toolchain
+    directory: /fuzz
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: test
+      include: scope
+
   # Cargo tools the workflows install (.github/tools/Cargo.toml). The exact
   # versions are raised, never widened, so the installs follow each update.
   - package-ecosystem: cargo

@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.svg text eol=lf
+# Fuzz inputs are byte-exact, line breaks included.
+fuzz/seeds/** -text
