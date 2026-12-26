@@ -18,7 +18,7 @@
 //! directory was lost, say) are taken back into it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -35,6 +35,9 @@ use crate::units::{UnitKey, leg_name, leg_of};
 pub const LEDGER_FILE_NAME: &str = "blocks.json";
 /// Version of the `blocks.json` format.
 pub const LEDGER_SCHEMA_VERSION: u32 = 1;
+/// A ledger that could not be read is renamed to this and the time, such as
+/// `blocks.json.unreadable-20270104T070000Z`.
+const UNREADABLE_INFIX: &str = ".unreadable-";
 /// Every block's `UID` starts with this.
 pub const UID_PREFIX: &str = "recupero-";
 
@@ -178,33 +181,64 @@ impl Ledger {
         }
     }
 
-    /// The ledger for a target calendar from `path`. A missing, unreadable
-    /// or foreign ledger (another calendar) gives an empty one; the blocks
-    /// already in the calendar are then found again by their marker.
-    #[must_use]
-    pub fn load(path: &Path, account: &str, collection: &str) -> Self {
-        match std::fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice::<Ledger>(&bytes) {
-                Ok(ledger)
-                    if ledger.schema_version == LEDGER_SCHEMA_VERSION
-                        && ledger.account == account
-                        && ledger.collection == collection =>
-                {
-                    ledger
+    /// The ledger for a target calendar from `path`. A missing or foreign
+    /// ledger (another calendar) gives an empty one; the blocks already in
+    /// the calendar are then found again by their marker.
+    ///
+    /// # Errors
+    ///
+    /// If there is a ledger that cannot be read, or that a newer version
+    /// wrote. With `set_aside` it is renamed, so that nothing overwrites it;
+    /// as long as the renamed file lies there without a new ledger next to
+    /// it, this fails: what to do is for the user to decide. The error says
+    /// so and names the file.
+    pub fn load(
+        path: &Path,
+        account: &str,
+        collection: &str,
+        set_aside: bool,
+    ) -> Result<Self, String> {
+        let (file, reason) = match read_ledger(path) {
+            Ok(Some(ledger)) if ledger.account == account && ledger.collection == collection => {
+                return Ok(ledger);
+            }
+            Ok(Some(_)) => {
+                log!("{LEDGER_FILE_NAME} belongs to another target calendar; starting a new one");
+                return Ok(Self::new(account, collection));
+            }
+            Ok(None) => match last_set_aside(path) {
+                Some(file) => {
+                    let reason = match read_ledger(&file) {
+                        Err(reason) => reason,
+                        Ok(_) => "it was set aside as unreadable, but can be read now".to_owned(),
+                    };
+                    (file, reason)
                 }
-                Ok(_) => {
-                    log!(
-                        "{LEDGER_FILE_NAME} belongs to another target calendar; starting a new one"
-                    );
-                    Self::new(account, collection)
-                }
-                Err(error) => {
-                    log!("warning: cannot read {LEDGER_FILE_NAME} ({error}); starting a new one");
-                    Self::new(account, collection)
-                }
+                None => return Ok(Self::new(account, collection)),
             },
-            Err(_) => Self::new(account, collection),
-        }
+            Err(reason) => {
+                let aside = path.with_file_name(format!(
+                    "{LEDGER_FILE_NAME}{UNREADABLE_INFIX}{}",
+                    Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
+                ));
+                if set_aside && std::fs::rename(path, &aside).is_ok() {
+                    (aside, reason)
+                } else {
+                    (path.to_owned(), reason)
+                }
+            }
+        };
+        let name = file
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        let repair = if file == path {
+            String::new()
+        } else {
+            format!(" and rename it to {LEDGER_FILE_NAME}")
+        };
+        Err(format!(
+            "the record of the blocks, {name} in the data directory, cannot be used: {reason}. Nothing is written to the target calendar until you repair it{repair}, or delete it to start a new one, which loses the time spent before the last days"
+        ))
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -351,6 +385,45 @@ impl Ledger {
     }
 }
 
+/// The ledger at `path`, or `None` if there is no such file. The error is
+/// the reason it cannot be used.
+fn read_ledger(path: &Path) -> Result<Option<Ledger>, String> {
+    #[derive(Deserialize)]
+    struct Version {
+        schema_version: u32,
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    // The version first: a newer format need not fit this one.
+    let version = serde_json::from_slice::<Version>(&bytes)
+        .map_err(|e| e.to_string())?
+        .schema_version;
+    if version != LEDGER_SCHEMA_VERSION {
+        return Err(format!(
+            "it has the format version {version}, this version of Recupero knows {LEDGER_SCHEMA_VERSION}"
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// The ledger that was last set aside next to `path`, if there is one.
+fn last_set_aside(path: &Path) -> Option<PathBuf> {
+    let prefix = format!("{LEDGER_FILE_NAME}{UNREADABLE_INFIX}");
+    std::fs::read_dir(path.parent()?)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+        })
+        .max()
+}
+
 /// The `UID` of a new block: the prefix, 16 hex digits of the task's
 /// `UID` hashed (so the href holds no characters from the task) and a
 /// running number.
@@ -451,6 +524,8 @@ impl Reconciled {
 ///   server that rewrote the event) is no change.
 /// - A block without the marker belongs to the user now.
 /// - Events with the marker that are not in the ledger are taken in.
+/// - A block that is there but cannot be read ([`Reach::unreadable`]) stays
+///   as it is.
 /// - Blocks that have ended are not checked; those of units neither open
 ///   nor to be purged, and avoided times that have passed or whose unit is
 ///   not open, are dropped.
@@ -474,6 +549,9 @@ pub struct Reach {
     /// Hrefs of blocks deleted through the API: gone, however long ago
     /// they lay.
     pub gone: BTreeSet<String>,
+    /// Hrefs of objects that are in the target calendar but could not be
+    /// read: nobody knows what happened to them.
+    pub unreadable: BTreeSet<String>,
 }
 
 /// [`reconcile`], with the blocks that have ended checked within `reach`:
@@ -497,6 +575,9 @@ pub fn reconcile_within(
     let mut avoid = Vec::new();
     ledger.blocks.retain_mut(|b| {
         let gone = reach.gone.contains(&b.href);
+        if !gone && reach.unreadable.contains(&b.href) {
+            return true;
+        }
         let events = if gone {
             None
         } else {
@@ -664,6 +745,17 @@ pub enum Op {
     Delete {
         index: usize,
     },
+}
+
+impl Op {
+    /// Index of the block it changes or deletes, in [`Ledger::blocks`].
+    #[must_use]
+    pub fn index(&self) -> Option<usize> {
+        match self {
+            Op::Create { .. } => None,
+            Op::Update { index, .. } | Op::Delete { index } => Some(*index),
+        }
+    }
 }
 
 /// The writes that turn the ledger's blocks into `plan`.
@@ -1361,6 +1453,7 @@ mod tests {
         Reach {
             from: Some(from),
             gone: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
         }
     }
 
@@ -1423,6 +1516,7 @@ mod tests {
         let reach = Reach {
             from: Some(ts(8, 0)),
             gone: BTreeSet::from([b.href.clone()]),
+            unreadable: BTreeSet::new(),
         };
 
         let found = reconcile_within(&mut l, &[&e], &keys(&["a"]), &none(), ts(9, 0), &reach);

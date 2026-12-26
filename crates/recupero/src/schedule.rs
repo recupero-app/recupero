@@ -24,7 +24,7 @@ use serde_json::json;
 use crate::blocks::{self, Content, LEDGER_FILE_NAME, Ledger};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
-use crate::redact::log;
+use crate::redact::{log, object_label};
 use crate::travel;
 use crate::units::{Unit, UnitKey, is_done, leg_name, matches, minutes, units};
 use crate::worker::now;
@@ -45,6 +45,11 @@ pub struct Scheduler {
     ledger_path: PathBuf,
     /// The ledger of the current target calendar, once loaded.
     ledger: Option<Ledger>,
+    /// Why there is no ledger although there is a target calendar: nothing
+    /// is written then.
+    ledger_error: Option<String>,
+    /// Hrefs of the blocks that could not be read at the last plan.
+    unreadable: BTreeSet<String>,
     /// [`Calendars::fingerprint`] after the last read.
     fingerprint: Option<u64>,
     last_write_at: Option<String>,
@@ -91,6 +96,8 @@ impl Scheduler {
             plan_path: data_dir.join(PLAN_FILE_NAME),
             ledger_path: data_dir.join(LEDGER_FILE_NAME),
             ledger: None,
+            ledger_error: None,
+            unreadable: BTreeSet::new(),
             fingerprint: None,
             last_write_at: None,
         }
@@ -115,6 +122,7 @@ impl Scheduler {
         let settings = settings(instance);
         let end = planner::horizon_end(&settings, now);
         let end = end.checked_add(settings.buffer).unwrap_or(end);
+        let unusable = self.ledger_error.is_some();
         self.load_ledger(instance);
         let from = self
             .ledger
@@ -124,6 +132,8 @@ impl Scheduler {
 
         let fingerprint = self.calendars.fingerprint();
         let mut changed = self.fingerprint.replace(fingerprint) != Some(fingerprint);
+        changed |= unusable != self.ledger_error.is_some();
+        changed |= self.unreadable_blocks(instance.target()) != self.unreadable;
         if let (Some(target), Some(ledger)) = (instance.target(), &self.ledger)
             && let Some(events) = self.calendars.current_events(target.id.as_str())
         {
@@ -154,6 +164,7 @@ impl Scheduler {
         blocks::Reach {
             from: self.calendars.known_from(target.id.as_str()),
             gone: self.gone.clone(),
+            unreadable: self.calendars.unreadable(target.id.as_str()),
         }
     }
 
@@ -204,6 +215,8 @@ impl Scheduler {
 
         let before = self.ledger.clone();
         let readable = self.reconcile(target, &open, &purge, now);
+        let unreadable = self.unreadable_blocks(target);
+        let unreadable_error = self.note_unreadable(target, &unreadable);
 
         let empty = Ledger::new("", "");
         let ledger = self.ledger.as_ref().unwrap_or(&empty);
@@ -225,10 +238,15 @@ impl Scheduler {
         let taken = busy.clone();
         busy.extend(held_busy(ledger, &held, now));
         let (existing, indexes) = ledger.existing(now, uid);
+        // A block that cannot be read stays where it is, like a fixed one.
         let (existing, indexes): (Vec<_>, Vec<_>) = existing
             .into_iter()
             .zip(indexes)
             .filter(|(_, i)| !held.contains(&ledger.blocks[*i].key()))
+            .map(|(mut b, i)| {
+                b.fixed |= unreadable.contains(&ledger.blocks[i].href);
+                (b, i)
+            })
             .unzip();
         let planned: Vec<planner::Task> = units.iter().map(|u| u.task.clone()).collect();
         let mut plan = planner::replan(
@@ -259,6 +277,10 @@ impl Scheduler {
                 &content,
                 now,
             ));
+            ops.retain(|op| {
+                op.index()
+                    .is_none_or(|i| !unreadable.contains(&ledger.blocks[i].href))
+            });
             let applied = self.write_blocks(instance, target, readable, &ops, &content, now);
             writes = Some((target, applied));
         }
@@ -302,7 +324,13 @@ impl Scheduler {
         plan.blocks.iter_mut().for_each(|b| task_of(&mut b.uid));
         plan.tasks.iter_mut().for_each(|t| task_of(&mut t.uid));
         let mut status = plan_status(&plan);
-        status.error = self.calendars.error();
+        let errors: Vec<String> = self
+            .calendars
+            .error()
+            .into_iter()
+            .chain(unreadable_error)
+            .collect();
+        status.error = (!errors.is_empty()).then(|| errors.join("; "));
         status.calendars = self.calendars.status();
         status.conflicts = conflicts;
         status.writes = write_status;
@@ -313,6 +341,49 @@ impl Scheduler {
             ..view
         });
         (status, plan)
+    }
+
+    /// The ledger's blocks that are in the target calendar but could not be
+    /// read, by href.
+    fn unreadable_blocks(&self, target: Option<&Calendar>) -> BTreeSet<String> {
+        let mut hrefs = target.map_or_default(|t| self.calendars.unreadable(t.id.as_str()));
+        hrefs.retain(|h| {
+            self.ledger
+                .iter()
+                .flat_map(|l| &l.blocks)
+                .any(|b| &b.href == h)
+        });
+        hrefs
+    }
+
+    /// Logs the blocks `unreadable` that could be read at the last plan, and
+    /// returns what to report about all of them.
+    fn note_unreadable(
+        &mut self,
+        target: Option<&Calendar>,
+        unreadable: &BTreeSet<String>,
+    ) -> Option<String> {
+        let target = target?;
+        for href in unreadable.difference(&self.unreadable) {
+            if self.persist {
+                log!(
+                    "warning: calendar \"{}\": the block {} cannot be read; it stays as it is until it can",
+                    target.id,
+                    object_label(href)
+                );
+            }
+        }
+        self.unreadable.clone_from(unreadable);
+        let first = self.unreadable.first()?;
+        let more = match self.unreadable.len() - 1 {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        Some(format!(
+            "calendar \"{}\": the block {}{more} cannot be read; it stays as it is until it can",
+            target.id,
+            object_label(first)
+        ))
     }
 
     /// The units still to be planned, those whose past blocks are to be
@@ -355,6 +426,12 @@ impl Scheduler {
         content: &BTreeMap<UnitKey, Content>,
         now: Timestamp,
     ) -> blocks::Applied {
+        if let Some(error) = &self.ledger_error {
+            return blocks::Applied {
+                error: Some(error.clone()),
+                ..blocks::Applied::default()
+            };
+        }
         if !readable {
             return blocks::Applied {
                 error: Some(
@@ -468,6 +545,7 @@ impl Scheduler {
     fn load_ledger(&mut self, instance: &Instance) {
         let Some(target) = instance.target() else {
             self.ledger = None;
+            self.ledger_error = None;
             return;
         };
         let account = target.account.as_str();
@@ -477,7 +555,21 @@ impl Scheduler {
             .as_ref()
             .is_none_or(|l| l.account != account || l.collection != collection)
         {
-            self.ledger = Some(Ledger::load(&self.ledger_path, account, collection));
+            match Ledger::load(&self.ledger_path, account, collection, self.persist) {
+                Ok(ledger) => {
+                    if self.ledger_error.take().is_some() {
+                        log!("{LEDGER_FILE_NAME} can be used again");
+                    }
+                    self.ledger = Some(ledger);
+                }
+                Err(error) => {
+                    if self.ledger_error.as_ref() != Some(&error) && self.persist {
+                        log!("error: {error}");
+                    }
+                    self.ledger = None;
+                    self.ledger_error = Some(error);
+                }
+            }
         }
     }
 }
@@ -1203,6 +1295,7 @@ mod tests {
         let reach = blocks::Reach {
             from: Some(local(monday, 7, 0)),
             gone: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
         };
 
         // The event entered afterwards: the blocks still count as done.
@@ -1515,6 +1608,13 @@ mod tests {
         }
 
         fn run(&mut self, now: Timestamp) -> (recupero_config::SyncStatus, PlanStatus) {
+            let (sync, plan) = self.try_run(now);
+            assert_eq!(plan.writes.as_ref().unwrap().error, None);
+            (sync, plan)
+        }
+
+        /// [`World::run`], where writing may fail.
+        fn try_run(&mut self, now: Timestamp) -> (recupero_config::SyncStatus, PlanStatus) {
             let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
             let sync = self.syncer.run(&self.instance, &heartbeat);
             self.scheduler.poll(&self.instance, now, &heartbeat);
@@ -1524,18 +1624,23 @@ mod tests {
                 &self.syncer.unread(),
                 now,
             );
-            assert_eq!(plan.writes.as_ref().unwrap().error, None);
             (sync, plan)
         }
 
         /// The ledger's blocks of the to-dos whose `UID` starts with
         /// `prefix`, as saved.
         fn blocks(&self, prefix: &str) -> Vec<blocks::LedgerBlock> {
-            Ledger::load(&self.dir.path().join(LEDGER_FILE_NAME), "home", "/cal/")
-                .blocks
-                .into_iter()
-                .filter(|b| b.task.starts_with(prefix))
-                .collect()
+            Ledger::load(
+                &self.dir.path().join(LEDGER_FILE_NAME),
+                "home",
+                "/cal/",
+                false,
+            )
+            .unwrap()
+            .blocks
+            .into_iter()
+            .filter(|b| b.task.starts_with(prefix))
+            .collect()
         }
     }
 
@@ -1713,6 +1818,175 @@ mod tests {
         let travel = |(_, ics): &&(u64, String)| ics.contains("X-RECUPERO-TRAVEL");
         let on_server = world.stub.objects("/cal/");
         assert_eq!(on_server.values().filter(travel).count(), 2);
+    }
+
+    /// The names of the files in the data directory that start with
+    /// `blocks.json`.
+    fn ledger_files(world: &World) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(world.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(LEDGER_FILE_NAME))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_unusable_ledger_is_kept_and_nothing_is_written_until_it_is_dealt_with() {
+        for (broken, reason) in [
+            (r#"{"schema_version": 1, "blo"#, "EOF while parsing"),
+            (r#"{"schema_version": 2}"#, "format version 2"),
+        ] {
+            // Arrange
+            let mut world = World::new();
+            world.run(monday(7, 0));
+            let path = world.dir.path().join(LEDGER_FILE_NAME);
+            let good = std::fs::read_to_string(&path).unwrap();
+            let on_server = world.stub.objects("/cal/");
+            std::fs::write(&path, broken).unwrap();
+            world.add_task("/first/", "first-3", 1);
+
+            // Act and assert: also after another restart.
+            for _ in 0..2 {
+                world.restart();
+                for _ in 0..2 {
+                    let (_, plan) = world.try_run(monday(7, 0));
+                    let writes = plan.writes.unwrap();
+                    assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+                    let files = ledger_files(&world);
+                    assert_eq!(files.len(), 1);
+                    let file = &files[0];
+                    assert!(file.starts_with("blocks.json.unreadable-"));
+                    let error = writes.error.unwrap();
+                    assert!(error.contains(file) && error.contains(reason));
+                    let kept = std::fs::read_to_string(world.dir.path().join(file)).unwrap();
+                    assert_eq!(kept, broken);
+                    assert_eq!(world.stub.objects("/cal/"), on_server);
+                }
+            }
+
+            // Repaired and renamed, it is used again without a restart.
+            let aside = world.dir.path().join(&ledger_files(&world)[0]);
+            std::fs::write(&aside, &good).unwrap();
+            std::fs::rename(&aside, &path).unwrap();
+            let (_, plan) = world.run(monday(7, 0));
+            assert_eq!(plan.writes.unwrap().block_count, 5, "one for first-3");
+
+            // Deleted instead: a new one, which finds the blocks again.
+            std::fs::remove_file(&path).unwrap();
+            world.restart();
+            let (_, plan) = world.run(monday(7, 0));
+            assert_eq!(plan.writes.unwrap().created, 0);
+            assert_eq!(world.stub.objects("/cal/").len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_preview_leaves_an_unusable_ledger_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEDGER_FILE_NAME);
+        std::fs::write(&path, "?").unwrap();
+        let error = Ledger::load(&path, "home", "/cal/", false).unwrap_err();
+        assert!(
+            error.contains("blocks.json in the data directory"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"?");
+    }
+
+    /// Blocks that cannot be read, made so by `spoil`, given the world and
+    /// the hrefs of one block that has ended and one that has not.
+    fn unreadable_blocks_stay(spoil: impl Fn(&World, &[String; 2])) {
+        for restart in [false, true] {
+            // Arrange
+            let mut world = World::new();
+            world.run(monday(7, 0));
+            let blocks = world.blocks("first");
+            let hrefs = [blocks[0].href.clone(), blocks[1].href.clone()];
+            let now = blocks[0].end;
+            assert!(blocks[1].start > now);
+            world.run(now);
+            let before = world.blocks("");
+            spoil(&world, &hrefs);
+            let on_server = world.stub.objects("/cal/");
+
+            // Act: something else to plan, more urgent than all others.
+            world.add_task("/second/", "second-0", 1);
+            if restart {
+                world.restart();
+            }
+            for _ in 0..2 {
+                let (_, plan) = world.run(now);
+
+                // Assert
+                let after = world.blocks("first");
+                let old: Vec<_> = before.iter().filter(|b| hrefs.contains(&b.href)).collect();
+                assert_eq!(after.iter().collect::<Vec<_>>(), old, "restart={restart}");
+                let writes = plan.writes.unwrap();
+                assert_eq!((writes.deleted, writes.conflicts), (0, 0));
+                let now_there = world.stub.objects("/cal/");
+                assert_eq!(now_there.len(), 5, "one new block, for second-0");
+                for href in &hrefs {
+                    assert_eq!(now_there.get(href), on_server.get(href));
+                }
+                let error = plan.error.unwrap();
+                assert!(error.contains("the block object ") && error.contains(" and 1 more"));
+            }
+
+            // Also when their to-dos are done.
+            world.stub.remove("/first/", "first-1.ics");
+            world.stub.remove("/first/", "first-2.ics");
+            world.run(now);
+            assert_eq!(world.blocks("first").len(), 2);
+
+            // Readable again: gone like those of any to-do that is done.
+            world.stub.recover();
+            for href in &hrefs {
+                let (_, ics) = &world.stub.objects("/cal/")[href];
+                if !ics.contains("END:VCALENDAR") {
+                    return;
+                }
+            }
+            let (_, plan) = world.run(now);
+            assert_eq!(world.blocks("first").len(), 0, "restart={restart}");
+            assert_eq!(plan.error, None);
+        }
+    }
+
+    #[test]
+    fn a_block_with_broken_data_is_not_taken_for_deleted() {
+        unreadable_blocks_stay(|world, hrefs| {
+            for href in hrefs {
+                let name = href.strip_prefix("/cal/").unwrap();
+                world
+                    .stub
+                    .put("/cal/", name, "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n");
+            }
+        });
+    }
+
+    #[test]
+    fn a_block_the_server_fails_on_is_not_taken_for_deleted() {
+        unreadable_blocks_stay(|world, hrefs| {
+            // Changed on the server, so that it is asked for at all.
+            for href in hrefs {
+                let (_, ics) = world.stub.objects("/cal/").remove(href).unwrap();
+                world
+                    .stub
+                    .put("/cal/", href.strip_prefix("/cal/").unwrap(), &ics);
+            }
+            let hrefs = hrefs.clone();
+            world.stub.fail(move |seen| {
+                let all = seen.path == "/cal/" && seen.body.contains("calendar-data");
+                let query = all && seen.body.contains("calendar-query");
+                (query
+                    || hrefs
+                        .iter()
+                        .any(|h| seen.method == "REPORT" && seen.body.contains(h)))
+                .then(|| Reply::status(500))
+            });
+        });
     }
 
     /// Plans the sandbox scenario `full-week` (seed date 2027-03-28, the
