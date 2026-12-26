@@ -1,8 +1,8 @@
 //! `instance.json` and its backups. Every save is checked with the
 //! worker's own [`recupero_config::parse`], refused if the file changed
 //! since it was loaded (unless forced), preceded by a backup of the file as
-//! it was, and written atomically. The worker picks the new file up by
-//! itself.
+//! it was (if it changes), and written atomically. The worker picks the new
+//! file up by itself.
 
 use std::fs;
 use std::io;
@@ -14,6 +14,37 @@ use serde::Serialize;
 
 /// Suffix of a backup: `instance.json.<UTC time>.backup`.
 const BACKUP_SUFFIX: &str = ".backup";
+
+/// Which backups are kept: `0` (all of them), `30d` (those of the last 30
+/// days) or `30` (the newest 30).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Retention {
+    #[default]
+    All,
+    Days(u32),
+    Newest(u32),
+}
+
+impl std::str::FromStr for Retention {
+    type Err = String;
+
+    /// Empty, as an empty environment variable, keeps all too.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        if s.is_empty() || s == "0" {
+            return Ok(Self::All);
+        }
+        let (digits, days) = s.strip_suffix('d').map_or((s, false), |n| (n, true));
+        match digits.parse::<u32>() {
+            Ok(n) if n > 0 && digits.bytes().all(|b| b.is_ascii_digit()) => {
+                Ok(if days { Self::Days(n) } else { Self::Newest(n) })
+            }
+            _ => Err(format!(
+                "expected 0, a number of backups such as 30, or of days such as 30d, not {s:?}"
+            )),
+        }
+    }
+}
 
 /// The file as it is now.
 #[derive(Debug, Serialize)]
@@ -53,6 +84,7 @@ pub enum SaveError {
 
 pub struct Store {
     dir: PathBuf,
+    retention: Retention,
     /// One save at a time.
     saving: Mutex<()>,
 }
@@ -116,9 +148,10 @@ fn describe(bytes: Option<&[u8]>) -> Current {
 }
 
 impl Store {
-    pub fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path, retention: Retention) -> Self {
         Self {
             dir: dir.to_owned(),
+            retention,
             saving: Mutex::new(()),
         }
     }
@@ -165,11 +198,15 @@ impl Store {
         }
         // The backup keeps the bytes exactly as they were, even if they are
         // not UTF-8, so that a restore brings back the very same file.
-        if let Some(old) = &old {
+        if let Some(old) = old.as_deref().filter(|old| *old != bytes) {
             self.backup(old)
                 .map_err(|e| SaveError::Io(format!("cannot write the backup: {e}")))?;
         }
         write_atomic(&self.path(), bytes).map_err(|e| SaveError::Io(e.to_string()))?;
+        // The configuration is saved: a failure here only leaves too many.
+        if let Err(e) = self.prune(jiff::Timestamp::now()) {
+            eprintln!("warning: cannot remove old backups: {e}");
+        }
         let hash = content_hash(bytes);
         eprintln!("configuration saved ({hash})");
         Ok(hash)
@@ -187,6 +224,33 @@ impl Store {
         }
         write_atomic(&self.dir.join(&name), bytes)?;
         Ok(name)
+    }
+
+    /// Removes the backups the retention setting no longer keeps at `now`.
+    fn prune(&self, now: jiff::Timestamp) -> io::Result<()> {
+        let old: Vec<Backup> = match self.retention {
+            Retention::All => return Ok(()),
+            Retention::Newest(n) => self
+                .backups()?
+                .into_iter()
+                .skip(usize::try_from(n).unwrap_or(usize::MAX))
+                .collect(),
+            Retention::Days(days) => {
+                let oldest = now.as_second() - i64::from(days) * 24 * 60 * 60;
+                self.backups()?
+                    .into_iter()
+                    .filter(|b| {
+                        b.created
+                            .parse::<jiff::Timestamp>()
+                            .is_ok_and(|t| t.as_second() < oldest)
+                    })
+                    .collect()
+            }
+        };
+        for backup in old {
+            self.delete_backup(&backup.name)?;
+        }
+        Ok(())
     }
 
     /// All backups, newest first.
@@ -269,7 +333,7 @@ mod tests {
     #[test]
     fn saves_checks_and_backs_up() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
+        let store = Store::new(dir.path(), Retention::All);
         assert!(!store.current().unwrap().exists);
 
         // Invalid: refused with the path of the problem.
@@ -321,9 +385,66 @@ mod tests {
     }
 
     #[test]
+    fn the_retention_setting_has_three_forms() {
+        assert_eq!("0".parse(), Ok(Retention::All));
+        assert_eq!("".parse(), Ok(Retention::All));
+        assert_eq!("30".parse(), Ok(Retention::Newest(30)));
+        assert_eq!("30d".parse(), Ok(Retention::Days(30)));
+        for wrong in ["-1", "+1", "0d", "d", "30w", "all", "1.5", "30 d"] {
+            let error = wrong.parse::<Retention>().unwrap_err();
+            assert!(error.contains("expected 0"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_save_makes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path(), Retention::All);
+        let hash = store.save(ONE.as_bytes(), None, false).unwrap();
+        store.save(ONE.as_bytes(), Some(&hash), false).unwrap();
+        assert!(store.backups().unwrap().is_empty());
+    }
+
+    /// The names of backups made at these days of December 2026, and the
+    /// days still there after a save.
+    fn days_kept(retention: Retention, days: &[u8]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        for day in days {
+            let name = format!("instance.json.202612{day:02}T000000Z.backup");
+            fs::write(dir.path().join(name), ONE).unwrap();
+        }
+        let store = Store::new(dir.path(), retention);
+        store.save(TWO.as_bytes(), None, false).unwrap();
+        store
+            .backups()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.created[8..10].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_save_removes_the_backups_beyond_the_setting() {
+        assert_eq!(days_kept(Retention::All, &[1, 2, 3]), ["03", "02", "01"]);
+        assert_eq!(days_kept(Retention::Newest(2), &[1, 2, 3]), ["03", "02"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let old = "instance.json.20200101T000000Z.backup";
+        fs::write(dir.path().join(old), ONE).unwrap();
+        let store = Store::new(dir.path(), Retention::Days(30));
+        store.save(ONE.as_bytes(), None, false).unwrap();
+        let hash = store.current().unwrap().hash.unwrap();
+        // The backup made now stays.
+        store.save(TWO.as_bytes(), Some(&hash), false).unwrap();
+        let backups = store.backups().unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_ne!(backups[0].name, old);
+    }
+
+    #[test]
     fn a_backup_keeps_the_exact_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
+        let store = Store::new(dir.path(), Retention::All);
         // Not UTF-8: a backup made from the shown text would lose these.
         let odd = b"{\"schema_version\": 3, \"timezone\": \"UTC\"} \xff\xfe\n";
         fs::write(dir.path().join(INSTANCE_FILE_NAME), odd).unwrap();
