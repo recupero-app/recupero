@@ -268,7 +268,7 @@
 				{ name: 'password_secret_file', key: 'password', type: 'secret', required: true },
 			],
 			extra: (item) => (missingSecrets().indexOf(item.password && item.password.secret_file) >= 0 ? t('secret_missing') : ''),
-			actions: (item) => [RC.button(t('test_connection'), () => RC.views.caldavTest(item))],
+			actions: (item) => [RC.button(t('test_connection'), RC.busy(() => RC.views.caldavTest(item)))],
 		}],
 		sources: [{
 			list: 'task_sources', key: 'id', label: (s) => s.id + ' – ' + s.account + (s.collection ? ' ' + s.collection : ''),
@@ -390,6 +390,35 @@
 			],
 		}],
 	};
+
+	/* ---------- where a path of the configuration is edited ---------- */
+
+	const label = (name) => (name.charAt(0).toUpperCase() + name.slice(1)).replace(/_/g, ' ');
+	const under = (path, key) => path === key || path.startsWith(key + '.') || path.startsWith(key + '[');
+
+	/* The page, entry and field of a path the backend rejected, such as
+	   `planning.rhythms[0].work_minutes`; null if no form holds it. */
+	function locate(path, instance) {
+		const sections = Object.keys(SPECS).flatMap((page) => SPECS[page].map((section) => ({ page: page, section: section, base: section.list || section.object })))
+			.sort((a, b) => b.base.length - a.base.length);
+		for (const { page, section, base } of sections) {
+			if (base && !under(path, base)) continue;
+			let rest = base ? path.slice(base.length).replace(/^\./, '') : path;
+			const parts = [t('page_' + page)];
+			const index = section.list ? /^\[(\d+)\]\.?/.exec(rest) : null;
+			if (index) {
+				const item = (getPath(instance, base) || [])[Number(index[1])];
+				parts.push(item && item[section.key] ? String(item[section.key]) : '#' + (Number(index[1]) + 1));
+				rest = rest.slice(index[0].length);
+			}
+			const field = section.fields.find((f) => under(rest, f.key));
+			if (field) parts.push(label(field.name));
+			// The top level holds only the fields its form names.
+			if (!base && !field) continue;
+			return { page: page, parts: parts };
+		}
+		return null;
+	}
 
 	/* ---------- helpers for options ---------- */
 
@@ -1405,7 +1434,13 @@
 
 	RC.onPage(async (main) => {
 		const spec = SPECS[RC.page];
-		if (!spec || !RC.config.instance) return;
+		if (!spec) return;
+		// Without the configuration there is nothing to show or to change.
+		if (RC.loadError) {
+			main.querySelectorAll('form[data-mdp-form]').forEach((form) => form.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; }));
+			return;
+		}
+		if (!RC.config.instance) return;
 		if (RC.page === 'accounts') {
 			const { status, data } = await RC.api('GET', '/api/status');
 			if (status === 200) RC.status = data;
@@ -1464,5 +1499,5 @@
 	// A script's own `behavior` wins over CSS, so the setting is asked here.
 	RC.scrollBehavior = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
-	RC.configui = { specs: SPECS, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
+	RC.configui = { specs: SPECS, locate: locate, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();
