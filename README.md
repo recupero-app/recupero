@@ -330,7 +330,8 @@ two.
   cookie (`HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS; see
   *Secure cookie* below). Give them as files
   (`RECUPERO_WEB_TOKEN_FILE`, `RECUPERO_WEB_TOTP_FILE`, the TOTP secret in
-  base32), or the UI makes them at its first start, prints them once to its
+  base32; a token of at least 16 characters and a secret of at least
+  128 bits, that is 26 base32 characters, or the UI does not start), or the UI makes them at its first start, prints them once to its
   log and keeps them in its state volume (`/state/login.json`; delete it to
   start over). Each code works once, also across restarts: the last one
   used is kept in `/state/totp-step`, and if it cannot be saved, the login
