@@ -158,7 +158,12 @@ pub fn run(options: &Options) -> Result<(), String> {
                 }
             }
             if watch.plan_due(generation, Instant::now(), &instance.sync) {
-                let (status, _) = scheduler.plan(&instance, &syncer.tasks(), Timestamp::now());
+                let (status, _) = scheduler.plan(
+                    &instance,
+                    &syncer.tasks(),
+                    &syncer.unread(),
+                    Timestamp::now(),
+                );
                 let retry = status.writes.as_ref().is_some_and(|w| w.conflicts > 0);
                 shared.set_view(scheduler.view(), loader.sync.as_ref());
                 let write_error = status.writes.as_ref().and_then(|w| w.error.as_deref());
