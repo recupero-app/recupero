@@ -105,6 +105,9 @@ impl Calendars {
         self.known
             .retain(|id, _| instance.calendars.iter().any(|c| c.id.as_str() == id));
         for config in &instance.calendars {
+            if heartbeat.stopping() {
+                break; // nothing is planned from this read
+            }
             let Some(account) = instance.accounts.iter().find(|a| a.id() == &config.account) else {
                 continue; // validation guarantees the account exists
             };

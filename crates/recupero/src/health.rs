@@ -3,18 +3,20 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Proof of life of the worker loop. The loop beats on every pass; the
-/// endpoint reports healthy as long as the last beat is recent.
+/// endpoint reports healthy as long as the last beat is recent. It also
+/// tells the loop, wherever it is, that the worker is to stop.
 #[derive(Clone)]
 pub struct Heartbeat {
     last: Arc<AtomicU64>,
     max_age: Duration,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Heartbeat {
@@ -22,11 +24,21 @@ impl Heartbeat {
         Self {
             last: Arc::new(AtomicU64::new(now())),
             max_age,
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn beat(&self) {
         self.last.store(now(), Ordering::Relaxed);
+    }
+
+    /// Asks the loop to stop at the next point where nothing is half done.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Relaxed)
     }
 
     fn is_alive(&self) -> bool {
