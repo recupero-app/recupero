@@ -10,6 +10,8 @@ mod client;
 mod color;
 mod controls;
 mod event;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 mod ical;
 mod recur;
 mod task;

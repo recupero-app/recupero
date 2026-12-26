@@ -1,0 +1,88 @@
+# Fuzzes the parsers of server data (fuzz/) once a week, with the nightly
+# toolchain of fuzz/rust-toolchain.toml. Pull requests do not fuzz: the `ci`
+# workflow replays the stored inputs in fuzz/seeds/ with `cargo test`.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  SECONDS_PER_TARGET: 300
+
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version is kept in .github/tools/Cargo.toml, where Dependabot
+      # updates it; crates.io checks the source, its lock file pins the rest.
+      - name: Install cargo-fuzz
+        run: |
+          requirement="$(cargo metadata --manifest-path .github/tools/Cargo.toml \
+              --no-deps --format-version 1 \
+            | jq -r '.packages[0].dependencies[] | select(.name == "cargo-fuzz") | .req')"
+          case "$requirement" in
+            =[0-9]*) ;;
+            *)
+              echo "::error::cargo-fuzz needs an exact version in .github/tools/Cargo.toml, not '$requirement'."
+              exit 1
+              ;;
+          esac
+          cargo install --locked --version "${requirement#=}" cargo-fuzz
+
+      - name: Install the nightly toolchain
+        working-directory: fuzz
+        run: rustup toolchain install
+
+      # The inputs earlier runs found, so that each week starts where the
+      # last one ended.
+      - name: Restore the corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-
+
+      # Every target runs, even after another one found something.
+      - name: Fuzz every target
+        working-directory: fuzz
+        run: |
+          failed=""
+          targets="$(cargo fuzz list --fuzz-dir .)"
+          for target in $targets; do
+            echo "::group::$target"
+            mkdir -p "corpus/$target"
+            cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
+              -max_total_time="$SECONDS_PER_TARGET" -timeout=10 || failed="$failed $target"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Findings in:$failed"
+            exit 1
+          fi
+
+      - name: Keep the inputs of findings
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fuzz-findings
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -19,6 +19,8 @@ sandbox-tests = []
 # `recupero_caldav::test_server`, a small HTTP server for the tests of the
 # crates that use this one.
 test-server = []
+# `recupero_caldav::fuzz`, the parsers as the fuzz targets in fuzz/ call them.
+fuzzing = []
 
 [dependencies]
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }

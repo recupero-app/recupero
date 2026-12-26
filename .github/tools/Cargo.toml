@@ -9,5 +9,6 @@ publish = false
 
 [dependencies]
 cargo-cyclonedx = "=0.5.10"
+cargo-fuzz = "=0.13.2"
 
 [workspace]

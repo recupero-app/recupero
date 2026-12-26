@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+ <response>
+  <href>/c/a.ics</href>
+  <propstat>
+   <prop><getetag>"1"</getetag><c:calendar-data><![CDATA[BEGIN:VCALENDAR
+END:VCALENDAR
+]]></c:calendar-data></prop>
+   <status>HTTP/1.1 200 OK</status>
+  </propstat>
+ </response>
+ <response><href>/c/b.ics</href><status>HTTP/1.1 404 Not Found</status></response>
+ <sync-token>http://sabre.io/ns/sync/7</sync-token>
+</multistatus>

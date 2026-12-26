@@ -597,6 +597,25 @@ cargo test --workspace --locked
 docker build --tag recupero .
 ```
 
+The parsers of server data (calendar objects, `multistatus` answers,
+recurrence rules, durations) are fuzzed with
+[cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html); the targets
+are in [`fuzz/`](fuzz/). `cargo test` replays the stored inputs in
+`fuzz/seeds/`, and a weekly workflow fuzzes every target. To run one
+locally (Linux or macOS, with rustup; the nightly toolchain of
+`fuzz/rust-toolchain.toml` is used inside `fuzz/`):
+
+```sh
+cargo install --locked cargo-fuzz
+cd fuzz
+mkdir -p corpus/ical
+cargo fuzz run --fuzz-dir . ical corpus/ical seeds/ical -- -max_total_time=300
+```
+
+The other targets are `xml`, `recurrence` and `duration`. A finding is
+written to `fuzz/artifacts/`; fix it and add the input to
+`fuzz/seeds/<target>/`, so that it stays fixed.
+
 Both binaries carry the version of their build: `RECUPERO_VERSION` at
 compile time, which the image workflows pass as a build argument (`0.1.0` for
 a release, `edge (<short commit>)` for an edge build). Without it, a build
