@@ -226,6 +226,14 @@ events into your calendar. It replans when something changes. What works:
     color) stays as you left it, for good. Only deleting it lets Recupero plan
     that time anew. A block that has the marker but no hash counts as
     edited.
+    - That includes a block that has already ended and is moved to a later
+      time: it is to be done then and no longer counts as time spent.
+    - Times without a time zone, as some calendar apps save them, are read
+      in the `timezone` of `instance.json`.
+    - A block made an all-day event takes the working hours of its context
+      on that day, from the first to the last, or on the first of several
+      days that has any. On a day without working hours it keeps its length,
+      from the start of the day, and the log warns.
   - A block you **lengthen** gives the task that much more time: its other
     blocks keep their length, and the blocks after it move later, those
     starting within `planning.freeze_minutes` too.

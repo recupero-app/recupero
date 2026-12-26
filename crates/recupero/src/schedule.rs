@@ -140,7 +140,7 @@ impl Scheduler {
             let mut copy = ledger.clone();
             let units: BTreeSet<UnitKey> =
                 ledger.blocks.iter().map(blocks::LedgerBlock::key).collect();
-            let reach = self.reach(target);
+            let reach = self.reach(instance, target);
             changed |=
                 blocks::reconcile_within(&mut copy, &events, &units, &BTreeSet::new(), now, &reach)
                     .any();
@@ -159,9 +159,11 @@ impl Scheduler {
         self.ledger.as_ref()
     }
 
-    /// How far the last read of `target` shows which blocks are gone.
-    fn reach(&self, target: &Calendar) -> blocks::Reach {
+    /// How the last read of `target` is to be taken.
+    fn reach(&self, instance: &Instance, target: &Calendar) -> blocks::Reach {
         blocks::Reach {
+            tz: settings(instance).time_zone,
+            hours: BTreeMap::new(),
             from: self.calendars.known_from(target.id.as_str()),
             gone: self.gone.clone(),
             unreadable: self.calendars.unreadable(target.id.as_str()),
@@ -189,7 +191,12 @@ impl Scheduler {
         self.load_ledger(instance);
         let target = instance.target();
         let sources = sources(instance, tasks, unread);
-        let (mut open, purge, errand_keys) = self.unit_sets(instance, &tz, tasks);
+        let UnitSets {
+            mut open,
+            purge,
+            errands,
+            hours,
+        } = self.unit_sets(instance, &settings, tasks);
 
         // Busy time, and the trips to and from events, which depend on the
         // events alone.
@@ -202,11 +209,8 @@ impl Scheduler {
             (busy, trips, content, busy_view)
         };
         // Every kind of trip wanted, before the user's decisions count.
-        let travel_keys: BTreeSet<UnitKey> = trips
-            .iter()
-            .map(|w| w.key.clone())
-            .chain(errand_keys)
-            .collect();
+        let travel_keys: BTreeSet<UnitKey> =
+            trips.iter().map(|w| w.key.clone()).chain(errands).collect();
         open.extend(travel_keys.iter().cloned());
         if let Some(ledger) = &self.ledger {
             open.extend(ledger.held(&sources));
@@ -214,7 +218,9 @@ impl Scheduler {
         }
 
         let before = self.ledger.clone();
-        let readable = self.reconcile(target, &open, &purge, now);
+        let mut reach = target.map_or_default(|t| self.reach(instance, t));
+        reach.hours = hours;
+        let readable = self.reconcile(target, &open, &purge, &reach, now);
         let unreadable = self.unreadable_blocks(target);
         let unreadable_error = self.note_unreadable(target, &unreadable);
 
@@ -388,31 +394,47 @@ impl Scheduler {
 
     /// The units still to be planned, those whose past blocks are to be
     /// deleted (`writing.delete_past_blocks`: the units of the ledger's
-    /// blocks that are done, travel included), and the keys of the trips
-    /// the open errands may have.
+    /// blocks that are done, travel included), the keys of the trips the
+    /// open errands may have, and the working hours of each unit.
     fn unit_sets(
         &self,
         instance: &Instance,
-        tz: &TimeZone,
+        settings: &planner::Settings,
         tasks: &[(&str, &Task)],
-    ) -> (BTreeSet<UnitKey>, BTreeSet<UnitKey>, BTreeSet<UnitKey>) {
+    ) -> UnitSets {
         // Which units there are does not depend on the time spent.
-        let all = units(instance, tz, tasks, &BTreeMap::new(), &BTreeMap::new());
+        let all = units(
+            instance,
+            &settings.time_zone,
+            tasks,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
         let errands = travel::errand_keys(&all).collect();
+        let hours = all
+            .iter()
+            .map(|u| (u.key.clone(), week(&settings.contexts[u.task.context])))
+            .collect();
         let open = all.into_iter().map(|u| u.key).collect();
+        let mut sets = UnitSets {
+            open,
+            purge: BTreeSet::new(),
+            errands,
+            hours,
+        };
         if !instance.writing.delete_past_blocks {
-            return (open, BTreeSet::new(), errands);
+            return sets;
         }
         let by_uid: BTreeMap<&str, &Task> =
             tasks.iter().map(|(_, t)| (t.uid.as_str(), *t)).collect();
-        let purge = self
+        sets.purge = self
             .ledger
             .iter()
             .flat_map(|l| &l.blocks)
             .map(blocks::LedgerBlock::key)
             .filter(|k| is_done(&by_uid, k))
             .collect();
-        (open, purge, errands)
+        sets
     }
 
     /// Sends `ops` to the target calendar, or only counts them (dry run,
@@ -477,12 +499,12 @@ impl Scheduler {
         target: Option<&Calendar>,
         open: &BTreeSet<UnitKey>,
         purge: &BTreeSet<UnitKey>,
+        reach: &blocks::Reach,
         now: Timestamp,
     ) -> bool {
-        let reach = target.map_or_default(|t| self.reach(t));
         let events = target.and_then(|t| self.calendars.current_events(t.id.as_str()));
         if let (Some(ledger), Some(events)) = (self.ledger.as_mut(), &events) {
-            let found = blocks::reconcile_within(ledger, events, open, purge, now, &reach);
+            let found = blocks::reconcile_within(ledger, events, open, purge, now, reach);
             self.gone.clear();
             // A preview changes only its own copy of the ledger.
             if found.any() && self.persist {
@@ -492,6 +514,12 @@ impl Scheduler {
                     found.changed,
                     found.released,
                     found.adopted
+                );
+            }
+            if found.without_hours > 0 && self.persist {
+                log!(
+                    "warning: target calendar: {} block(s) made an all-day event on a day without working hours; each counts with the length it had, from the start of the day",
+                    found.without_hours
                 );
             }
         }
@@ -572,6 +600,23 @@ impl Scheduler {
             }
         }
     }
+}
+
+/// See [`Scheduler::unit_sets`].
+struct UnitSets {
+    open: BTreeSet<UnitKey>,
+    purge: BTreeSet<UnitKey>,
+    errands: BTreeSet<UnitKey>,
+    hours: BTreeMap<UnitKey, blocks::Week>,
+}
+
+/// When the working hours of `context` begin and end on each weekday.
+fn week(context: &planner::Context) -> blocks::Week {
+    std::array::from_fn(|i| {
+        let windows = &context.week[i].windows;
+        let start = windows.iter().map(|w| w.start).min()?;
+        Some((start, windows.iter().map(|w| w.end).max()?))
+    })
 }
 
 /// A client for the account of `calendar`.
@@ -1295,7 +1340,7 @@ mod tests {
         let reach = blocks::Reach {
             from: Some(local(monday, 7, 0)),
             gone: BTreeSet::new(),
-            unreadable: BTreeSet::new(),
+            ..blocks::Reach::default()
         };
 
         // The event entered afterwards: the blocks still count as done.
@@ -1719,6 +1764,47 @@ mod tests {
             assert_eq!(world.blocks(""), before, "restart={restart}");
             assert!(sync.error.unwrap().contains("fails on 1 to-do(s)"));
             assert_eq!(!world.syncer.unread().is_empty(), restart);
+        }
+    }
+
+    #[test]
+    fn an_ended_block_moved_ahead_is_planned_around_and_counts() {
+        // Arrange: first-1 of an hour is planned; its first block has ended.
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        let blocks = world.blocks("first-1");
+        let moved = blocks[0].clone();
+        let now = moved.end;
+        let length = moved.end.duration_since(moved.start);
+        let total = |blocks: &[blocks::LedgerBlock]| {
+            blocks.iter().fold(SignedDuration::ZERO, |sum, b| {
+                sum + b.end.duration_since(b.start)
+            })
+        };
+        let before = total(&blocks);
+
+        // Act: dragged to tomorrow, 10:00.
+        let (_, ics) = world.stub.objects("/cal/").remove(&moved.href).unwrap();
+        let stamp = |t: Timestamp| t.strftime("%Y%m%dT%H%M%SZ").to_string();
+        let to = monday(10, 0) + SignedDuration::from_hours(24);
+        let ics = ics
+            .replace(&stamp(moved.start), &stamp(to))
+            .replace(&stamp(moved.end), &stamp(to + length));
+        let name = moved.href.strip_prefix("/cal/").unwrap();
+        world.stub.put("/cal/", name, &ics);
+        world.run(now);
+        world.run(now);
+
+        // Assert: it stays there, nothing overlaps it, and its to-do gets
+        // neither more nor less time.
+        let after = world.blocks("first-1");
+        let there = after.iter().find(|b| b.href == moved.href).unwrap();
+        assert!(there.fixed);
+        assert_eq!((there.start, there.end), (to, to + length));
+        assert_eq!(world.stub.objects("/cal/")[&moved.href].1, ics);
+        assert_eq!(total(&after), before);
+        for b in world.blocks("").iter().filter(|b| b.href != moved.href) {
+            assert!(b.end <= there.start || b.start >= there.end);
         }
     }
 
@@ -2244,7 +2330,7 @@ mod tests {
         assert_eq!(on_server.len(), plan.blocks.len());
         for e in &on_server {
             assert!(e.uid.starts_with("recupero-"));
-            let hash = crate::blocks::block_hash(&e.hash_input().unwrap());
+            let hash = crate::blocks::block_hash(&e.hash_input(&TimeZone::UTC).unwrap());
             assert_eq!(e.recupero_hash.as_deref(), Some(hash.as_str()));
             assert!(e.categories.iter().any(|c| c == "Recupero"));
         }
@@ -2566,7 +2652,7 @@ mod tests {
             // The hash Recupero wrote matches the event as it is read.
             assert_eq!(
                 e.recupero_hash.as_deref(),
-                Some(block_hash(&e.hash_input().unwrap()).as_str())
+                Some(block_hash(&e.hash_input(&TimeZone::UTC).unwrap()).as_str())
             );
         }
         let units = blocks_of(child);
@@ -2859,7 +2945,7 @@ mod tests {
             assert!(e.summary.as_deref().unwrap().starts_with("Travel"));
             assert_eq!(
                 e.recupero_hash.as_deref(),
-                Some(block_hash(&e.hash_input().unwrap()).as_str())
+                Some(block_hash(&e.hash_input(&TimeZone::UTC).unwrap()).as_str())
             );
         }
         let block_of = |uid: &str| {
@@ -2911,7 +2997,8 @@ mod tests {
             .map(span)
             .collect();
         let untouched = |e: &&Event| {
-            e.recupero_hash.as_deref() == Some(block_hash(&e.hash_input().unwrap()).as_str())
+            e.recupero_hash.as_deref()
+                == Some(block_hash(&e.hash_input(&TimeZone::UTC).unwrap()).as_str())
         };
         for e in trips
             .iter()

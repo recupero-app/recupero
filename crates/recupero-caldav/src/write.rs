@@ -102,12 +102,12 @@ pub fn hash_input(fields: &HashFields<'_>) -> String {
 
 impl Event {
     /// What `X-RECUPERO-HASH` would be a hash of if the block were as it is
-    /// now; see [`hash_input`]. `None` without the marker or without a
-    /// time span.
+    /// now, times without a time zone read in `tz`; see [`hash_input`].
+    /// `None` without the marker or without a time span.
     #[must_use]
-    pub fn hash_input(&self) -> Option<String> {
+    pub fn hash_input(&self, tz: &TimeZone) -> Option<String> {
         let task_uid = self.recupero_task.as_deref()?;
-        let (start, end) = self.span(&TimeZone::UTC)?;
+        let (start, end) = self.span(tz)?;
         Some(hash_input(&HashFields {
             uid: &self.uid,
             task_uid,
@@ -290,7 +290,7 @@ mod tests {
         assert!(!e.transparent);
         assert_eq!(e.span(&TimeZone::UTC), Some((block.start, block.end)));
         // What is read hashes like what was written.
-        assert_eq!(e.hash_input(), Some(block.hash_input()));
+        assert_eq!(e.hash_input(&TimeZone::UTC), Some(block.hash_input()));
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
                    BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
                    END:VEVENT\r\nEND:VCALENDAR\r\n";
         let e = &parse_events("/c/x.ics", ics).unwrap()[0];
-        assert_eq!(e.hash_input(), Some(written));
+        assert_eq!(e.hash_input(&TimeZone::UTC), Some(written));
     }
 
     #[test]
