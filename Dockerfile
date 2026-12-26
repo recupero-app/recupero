@@ -8,7 +8,7 @@
 # The site of the UI: markdown-pages.js and its libraries, pinned in
 # ui/package-lock.json, plus the pages in ui/site. Platform-independent, so
 # it is built once on the build machine.
-FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS site
+FROM --platform=$BUILDPLATFORM docker.io/library/node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS site
 # npm fetches markdown-pages.js from its git tag.
 RUN apk add --no-cache git
 WORKDIR /ui
@@ -25,12 +25,14 @@ FROM site AS site-sbom
 RUN node scripts/sbom.mjs site /out/site > /out/site.cdx.json
 
 FROM scratch AS web-sbom
-COPY --from=site-sbom /out/site.cdx.json /
+COPY --link --from=site-sbom /out/site.cdx.json /
 
 # The build stage runs on the build machine and cross-compiles for the target
 # platform, so no emulation is needed and every platform can be built from
 # the same Rust image.
-FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+# A pipe in a RUN fails when any of its commands fails.
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 # clang and llvm-ar compile the C and assembly parts of ring (TLS) for every
 # target; one clang serves all of them.
 RUN apk add --no-cache musl-dev clang llvm
@@ -79,16 +81,17 @@ LABEL org.opencontainers.image.title="Recupero Web" \
       org.opencontainers.image.description="Web interface of Recupero, the self-hosted calendar assistant" \
       org.opencontainers.image.source="https://github.com/recupero-app/recupero" \
       org.opencontainers.image.licenses="MIT"
-COPY --from=build /out/recupero-web /recupero-web
-COPY --from=site /out/site /site
+COPY --link --from=build /out/recupero-web /recupero-web
+COPY --link --from=site /out/site /site
 # Owned by the unprivileged user, so that fresh named volumes are writable.
-COPY --from=build --chown=65532:65532 /out/web-root/ /
+COPY --link --from=build --chown=65532:65532 /out/web-root/ /
 USER 65532:65532
 # /config holds instance.json and its backups, /state the generated login.
 # /api-key is where the worker's API key is mounted, read-only.
 VOLUME ["/config", "/state"]
 ENV RECUPERO_WEB_ADDR=0.0.0.0:8082
 EXPOSE 8082
+# Kept for `docker run`. No TZ: the time zone comes from instance.json.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD ["/recupero-web", "healthcheck"]
 ENTRYPOINT ["/recupero-web"]
@@ -102,13 +105,14 @@ LABEL org.opencontainers.image.title="Recupero" \
       org.opencontainers.image.description="Self-hosted calendar assistant that schedules tasks into your calendar" \
       org.opencontainers.image.source="https://github.com/recupero-app/recupero" \
       org.opencontainers.image.licenses="MIT"
-COPY --from=build /out/recupero /recupero
+COPY --link --from=build /out/recupero /recupero
 # Owned by the unprivileged user, so that fresh named volumes are writable.
-COPY --from=build --chown=65532:65532 /out/root/ /
+COPY --link --from=build --chown=65532:65532 /out/root/ /
 USER 65532:65532
 # /api-key holds the key of the internal API, which the UI mounts read-only.
 VOLUME ["/config", "/data", "/status", "/api-key"]
 EXPOSE 8080
+# Kept for `docker run`. No TZ: the time zone comes from instance.json.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD ["/recupero", "healthcheck"]
 ENTRYPOINT ["/recupero"]
