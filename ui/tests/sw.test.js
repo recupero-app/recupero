@@ -87,3 +87,18 @@ test('every script and style the task page loads is in the shell', () => {
 	const urls = shell.shellUrls(scope);
 	refs.forEach((ref) => assert.ok(urls.includes(ref), ref));
 });
+
+test('the installed app keeps its identity and has the login and the settings in its scope', () => {
+	// Arrange
+	const file = scope + 'manifest.webmanifest';
+	const manifest = JSON.parse(fs.readFileSync(path.join(site, 'pwa', 'manifest.webmanifest'), 'utf8'));
+
+	// Act
+	const appScope = new URL(manifest.scope, file).href;
+
+	// Assert: `id` is read against the origin of `start_url`, so it stays as it was.
+	assert.deepStrictEqual([manifest.id, manifest.start_url], ['./', './']);
+	['', '?page=login', 'pwa/'].forEach((p) => assert.ok(new URL(p, appScope).href.startsWith(appScope), p));
+	assert.strictEqual(appScope, new URL('/', file).href);
+	[manifest.theme_color, manifest.background_color].forEach((colour) => assert.match(colour, /^#[0-9a-f]{6}$/));
+});
