@@ -79,6 +79,8 @@ pub struct Throttle {
     global_left: u32,
     /// When `global_left` last grew (or the throttle started).
     global_since: Instant,
+    /// What is locked, for the log.
+    what: &'static str,
 }
 
 impl Throttle {
@@ -87,7 +89,15 @@ impl Throttle {
             clients: HashMap::new(),
             global_left: GLOBAL_BURST,
             global_since: now,
+            what: "login",
         }
+    }
+
+    /// Names what this throttle locks in its log lines.
+    #[must_use]
+    pub fn named(mut self, what: &'static str) -> Self {
+        self.what = what;
+        self
     }
 
     fn refill(&mut self, now: Instant) {
@@ -95,6 +105,9 @@ impl Throttle {
         let earned = elapsed.as_secs() / GLOBAL_REFILL.as_secs();
         if earned == 0 {
             return;
+        }
+        if self.global_left == 0 {
+            eprintln!("{}: the lock for all clients ended", self.what);
         }
         let left = u64::from(self.global_left) + earned;
         if left >= u64::from(GLOBAL_BURST) {
@@ -109,13 +122,14 @@ impl Throttle {
 
     /// Whether `client` may try a login now; if not, how long to wait.
     pub fn check(&mut self, client: Client, now: Instant) -> Result<(), Duration> {
-        if let Some(until) = self
-            .clients
-            .get(&client)
-            .and_then(|e| e.locked_until)
-            .filter(|until| now < *until)
+        if let Some(entry) = self.clients.get_mut(&client)
+            && let Some(until) = entry.locked_until
         {
-            return Err(until - now);
+            if now < until {
+                return Err(until - now);
+            }
+            entry.locked_until = None;
+            eprintln!("{}: the lock of a client ended", self.what);
         }
         self.refill(now);
         if self.global_left == 0 {
@@ -130,6 +144,9 @@ impl Throttle {
     /// Records a failed login of `client`.
     pub fn failure(&mut self, client: Client, now: Instant) {
         self.refill(now);
+        if self.global_left == 1 {
+            eprintln!("warning: {}: locked for all clients", self.what);
+        }
         self.global_left = self.global_left.saturating_sub(1);
         if !self.clients.contains_key(&client) {
             self.make_room(now);
@@ -145,7 +162,13 @@ impl Throttle {
         entry.failures = entry.failures.saturating_add(1);
         entry.last_failure = now;
         if entry.failures >= FREE_FAILURES {
-            entry.locked_until = Some(now + lockout(entry.failures));
+            let wait = lockout(entry.failures);
+            entry.locked_until = Some(now + wait);
+            eprintln!(
+                "warning: {}: a client is locked for {} s",
+                self.what,
+                wait.as_secs()
+            );
         }
     }
 

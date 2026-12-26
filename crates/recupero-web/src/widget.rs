@@ -55,7 +55,7 @@ impl WidgetAccess {
         Ok(Self {
             token_file: token_file.to_owned(),
             titles,
-            throttle: Mutex::new(Throttle::new(Instant::now())),
+            throttle: Mutex::new(Throttle::new(Instant::now()).named("widget token")),
         })
     }
 
