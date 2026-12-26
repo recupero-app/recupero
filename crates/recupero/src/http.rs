@@ -8,7 +8,6 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -125,7 +124,7 @@ where
                 continue;
             }
             let handler = Arc::clone(&handler);
-            // Frees the slot when the request is done, even if it panicked.
+            // Frees the slot when the request is done.
             let slot = Slot(Arc::clone(&active));
             // If the thread cannot be spawned, the closure and with it the
             // slot are dropped here.
@@ -213,10 +212,7 @@ fn handle<H: Fn(Request) -> Response>(
     // write past its deadline fails, so a slow client never keeps its slot
     // past the deadlines.
     let response = match read_request(stream, deadlines) {
-        // A bug in a handler answers 500 instead of leaving the client
-        // without an answer.
-        Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handler(request)))
-            .unwrap_or_else(|_| Response::empty(500)),
+        Ok(request) => handler(request),
         Err(status) => Response::empty(status),
     };
     write_response(stream, &response, deadlines.write)
@@ -385,21 +381,6 @@ mod tests {
             response.ends_with("[\"\\\"etag-1\\\"\",null,2]\n"),
             "{response}"
         );
-    }
-
-    #[test]
-    fn a_panicking_handler_answers_500_and_frees_its_slot() {
-        let addr = serve("127.0.0.1:0".parse().unwrap(), "test", |r: Request| {
-            assert!(r.path != "/panic", "handler bug");
-            Response::empty(204)
-        })
-        .unwrap();
-        for _ in 0..=MAX_CONNECTIONS {
-            let response = send(addr, b"GET /panic HTTP/1.1\r\n\r\n");
-            assert!(response.starts_with("HTTP/1.1 500 "), "{response}");
-        }
-        let response = send(addr, b"GET /ok HTTP/1.1\r\n\r\n");
-        assert!(response.starts_with("HTTP/1.1 204 "), "{response}");
     }
 
     const SHORT: Deadlines = Deadlines {
