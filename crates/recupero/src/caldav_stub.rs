@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use recupero_caldav::test_server::{Reply, Seen, TestServer};
 
+/// Looks at each request first and may answer it instead.
+type Fault = dyn Fn(&Seen) -> Option<Reply> + Send;
+
 /// The objects by href, each with the number its `ETag` is made of.
 type Objects = BTreeMap<String, (u64, String)>;
 
@@ -19,6 +22,7 @@ struct State {
     /// Counts writes: the change token of every collection, and the next
     /// `ETag`.
     writes: u64,
+    fault: Option<Box<Fault>>,
 }
 
 pub struct Stub {
@@ -35,6 +39,7 @@ impl Stub {
                 .map(|&(path, component)| (path.to_owned(), (component, Objects::new())))
                 .collect(),
             writes: 0,
+            fault: None,
         }));
         let shared = Arc::clone(&state);
         Self {
@@ -50,6 +55,26 @@ impl Stub {
     /// Writes the object `name` into the collection at `path`.
     pub fn put(&self, path: &str, name: &str, ics: &str) {
         assert!(lock(&self.state).put(&format!("{path}{name}"), ics));
+    }
+
+    /// Removes the object `name` from the collection at `path`.
+    pub fn remove(&self, path: &str, name: &str) {
+        assert!(lock(&self.state).remove(&format!("{path}{name}")));
+    }
+
+    /// From now on, `fault` may answer a request instead of the server.
+    pub fn fail(&self, fault: impl Fn(&Seen) -> Option<Reply> + Send + 'static) {
+        lock(&self.state).fault = Some(Box::new(fault));
+    }
+
+    /// Every request is answered as it should be again.
+    pub fn recover(&self) {
+        lock(&self.state).fault = None;
+    }
+
+    /// How many requests the server got so far.
+    pub fn requests(&self) -> usize {
+        self.server.seen().len()
     }
 
     /// The objects of the collection at `path`, by href.
@@ -93,7 +118,26 @@ impl State {
         true
     }
 
+    fn remove(&mut self, href: &str) -> bool {
+        self.writes += 1;
+        self.siblings(href).and_then(|o| o.remove(href)).is_some()
+    }
+
+    fn collection(&self, path: &str) -> Option<String> {
+        let (component, _) = self.collections.get(path)?;
+        Some(response(
+            path,
+            &format!(
+                r#"<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set><c:comp name="{component}"/></c:supported-calendar-component-set><cs:getctag xmlns:cs="http://calendarserver.org/ns/">{}</cs:getctag>"#,
+                self.writes
+            ),
+        ))
+    }
+
     fn answer(&mut self, seen: &Seen) -> Reply {
+        if let Some(reply) = self.fault.as_ref().and_then(|fault| fault(seen)) {
+            return reply;
+        }
         let path = seen.path.as_str();
         match seen.method.as_str() {
             "PUT" if self.put(path, &seen.body) => Reply {
@@ -101,21 +145,18 @@ impl State {
                 headers: vec![("ETag".to_owned(), format!("\"{}\"", self.writes))],
                 body: String::new(),
             },
-            "DELETE" => {
-                self.writes += 1;
-                match self.siblings(path).and_then(|o| o.remove(path)) {
-                    Some(_) => Reply::status(204),
-                    None => Reply::status(404),
-                }
+            "DELETE" if self.remove(path) => Reply::status(204),
+            // The root is the account's principal and home at once.
+            "PROPFIND" if path == "/" => {
+                let mut out = response(
+                    "/",
+                    "<d:current-user-principal><d:href>/</d:href></d:current-user-principal><c:calendar-home-set><d:href>/</d:href></c:calendar-home-set>",
+                );
+                out.extend(self.collections.keys().filter_map(|p| self.collection(p)));
+                Reply::multistatus(&out)
             }
-            "PROPFIND" => match self.collections.get(path) {
-                Some((component, _)) => Reply::multistatus(&response(
-                    path,
-                    &format!(
-                        r#"<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set><c:comp name="{component}"/></c:supported-calendar-component-set><cs:getctag xmlns:cs="http://calendarserver.org/ns/">{}</cs:getctag>"#,
-                        self.writes
-                    ),
-                )),
+            "PROPFIND" => match self.collection(path) {
+                Some(collection) => Reply::multistatus(&collection),
                 None => Reply::status(404),
             },
             "REPORT" => match self.collections.get(path) {

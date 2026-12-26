@@ -3,16 +3,20 @@
 //! Each read asks the server for every task list's change token first. Of a
 //! list that changed, only the changed to-dos are fetched: the server lists
 //! them (`sync-collection`), or else the `ETag`s of all to-dos are compared.
-//! An unchanged list costs one small request. A failing source keeps its
-//! last known to-dos and is tried again at the next check; it never stops
-//! the worker. Of a source that was never read, nothing is known: its blocks
-//! are left as they are until it is (see [`Syncer::unread`]).
+//! An unchanged list costs one small request. Each list is read on its own:
+//! one that fails, like a source that fails as a whole, keeps its last known
+//! to-dos, and so does a single to-do the server fails on. They are tried
+//! again at the next check and never stop the worker. Of what was never
+//! read, nothing is known: the blocks that may belong to it are left as they
+//! are until it is (see [`Syncer::unread`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use recupero_caldav::{Agent, Client, Content, Task, agent, parse_task};
+use recupero_caldav::{
+    Agent, Client, Collection, Content, Delta, Fallback, Task, agent, parse_task,
+};
 use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus};
 
 use crate::health::Heartbeat;
@@ -23,15 +27,43 @@ use crate::worker::now;
 /// in `status.json`: what that means for the calendar.
 const NEVER_READ: &str =
     "not read successfully yet, so the blocks of its to-dos are kept unchanged";
+/// The same for a source of which only a part has never been read.
+const PARTLY_READ: &str =
+    "not read completely yet, so the blocks of to-dos it may still have are kept unchanged";
 
 /// The to-dos of one task list, as of its change token.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct List {
+    /// Whether it was ever read; if not, nothing is known about its to-dos.
+    read: bool,
+    /// Why the last read failed; the to-dos are then those of an earlier one.
+    error: Option<String>,
+    /// `None` also while the server fails on an object, so that the next
+    /// check asks for it again.
     token: Option<String>,
     sync_token: Option<String>,
     tasks: Vec<Task>,
     /// Objects that could not be read as to-dos, with their `ETag`s.
     skipped: BTreeMap<String, Option<String>>,
+    /// Objects the server failed on at the last read. Those read before are
+    /// still in `tasks` or `skipped`, as they were.
+    failed: BTreeSet<String>,
+    /// Requests the server failed on at the last read, and what was done
+    /// instead; kept to log only what is new.
+    fallbacks: Vec<Fallback>,
+    /// Why the server did not tell the changes when last asked to.
+    sync_error: Option<String>,
+}
+
+impl List {
+    fn has(&self, href: &str) -> bool {
+        self.skipped.contains_key(href) || self.tasks.iter().any(|t| t.href == href)
+    }
+
+    /// Whether it may hold to-dos that have never been read.
+    fn unread(&self) -> bool {
+        !self.read || self.failed.iter().any(|href| !self.has(href))
+    }
 }
 
 /// What is known about one task source.
@@ -47,8 +79,61 @@ struct Source {
 }
 
 impl Source {
+    fn new(account: &Account, config: &TaskSource) -> Self {
+        Self {
+            account: account.clone(),
+            config: config.clone(),
+            lists: BTreeMap::new(),
+            last_success_at: None,
+            error: None,
+        }
+    }
+
     fn tasks(&self) -> impl Iterator<Item = &Task> {
         self.lists.values().flat_map(|l| &l.tasks)
+    }
+
+    /// Whether it may hold to-dos that have never been read.
+    fn unread(&self) -> bool {
+        self.lists.is_empty() || self.lists.values().any(List::unread)
+    }
+
+    /// What went wrong at the last read, with what that means; `error` is
+    /// the reason if the source failed as a whole.
+    fn describe(&self, error: Option<String>) -> Option<String> {
+        let mut parts: Vec<String> = error.into_iter().collect();
+        if parts.is_empty() {
+            for (path, list) in &self.lists {
+                // A single configured list needs no name.
+                let name = match self.config.collection {
+                    Some(_) => String::new(),
+                    None => format!("{}: ", list_label(path)),
+                };
+                if let Some(error) = &list.error {
+                    parts.push(format!("{name}{error}"));
+                } else if !list.failed.is_empty() {
+                    parts.push(format!(
+                        "{name}the server fails on {} to-do(s), see the log; those read before are kept",
+                        list.failed.len()
+                    ));
+                }
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        if self.unread() {
+            let nothing_read = !self.lists.values().any(|l| l.read);
+            parts.push(
+                if nothing_read {
+                    NEVER_READ
+                } else {
+                    PARTLY_READ
+                }
+                .to_owned(),
+            );
+        }
+        Some(parts.join("; "))
     }
 }
 
@@ -70,11 +155,11 @@ impl Syncer {
     }
 
     /// Changes whenever a to-do changes, appears or disappears, the color of
-    /// its list changes, or a source is read for the first time.
+    /// its list changes, or a source is read completely for the first time.
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for (id, source) in &self.sources {
-            (id, source.last_success_at.is_some()).hash(&mut hasher);
+            (id, source.unread()).hash(&mut hasher);
             for task in source.tasks() {
                 (id, &task.href, &task.uid, &task.etag, &task.list_color).hash(&mut hasher);
                 if task.etag.is_none() {
@@ -85,13 +170,13 @@ impl Syncer {
         hasher.finish()
     }
 
-    /// Ids of the task sources that have not been read successfully since the
-    /// start or since their configuration changed: nothing is known about
-    /// their to-dos, not even that there are none.
+    /// Ids of the task sources that have not been read completely since the
+    /// start or since their configuration changed: they may have to-dos
+    /// nothing is known about, in a list or an object the server failed on.
     pub fn unread(&self) -> BTreeSet<&str> {
         self.sources
             .iter()
-            .filter(|(_, s)| s.last_success_at.is_none())
+            .filter(|(_, s)| s.unread())
             .map(|(id, _)| id.as_str())
             .collect()
     }
@@ -117,43 +202,28 @@ impl Syncer {
             let source = self
                 .sources
                 .entry(config.id.as_str().to_owned())
-                .or_insert_with(|| Source {
-                    account: account.clone(),
-                    config: config.clone(),
-                    lists: BTreeMap::new(),
-                    last_success_at: None,
-                    error: None,
-                });
+                .or_insert_with(|| Source::new(account, config));
             if &source.account != account || &source.config != config {
-                *source = Source {
-                    account: account.clone(),
-                    config: config.clone(),
-                    lists: BTreeMap::new(),
-                    last_success_at: None,
-                    error: None,
-                };
+                *source = Source::new(account, config);
             }
 
             let before = (source.tasks().count(), source.error.clone());
-            match read(
+            let read = read(
                 &self.agent,
                 &self.secrets_dir,
                 account,
                 config,
                 &source.lists,
-            ) {
+            );
+            source.error = match read {
                 Ok(lists) => {
-                    for path in lists.keys() {
-                        redact::add_collection(path, &format!("<tasks:{}>", config.id));
-                    }
                     source.lists = lists;
-                    source.last_success_at = Some(now());
-                    source.error = None;
+                    source.describe(None)
                 }
-                Err(error) if source.last_success_at.is_none() => {
-                    source.error = Some(format!("{error}; {NEVER_READ}"));
-                }
-                Err(error) => source.error = Some(error),
+                Err(error) => source.describe(Some(error)),
+            };
+            if source.error.is_none() {
+                source.last_success_at = Some(now());
             }
             log_change(config, source, &before);
             heartbeat.beat();
@@ -167,7 +237,8 @@ impl Syncer {
             .iter()
             .map(|(id, s)| TaskSourceStatus {
                 id: id.clone(),
-                list_count: u32::try_from(s.lists.len()).unwrap_or(u32::MAX),
+                list_count: u32::try_from(s.lists.values().filter(|l| l.read).count())
+                    .unwrap_or(u32::MAX),
                 task_count: count(s.tasks()),
                 open_task_count: count(s.tasks().filter(|t| t.is_open())),
                 skipped_count: s
@@ -242,12 +313,15 @@ fn log_change(config: &TaskSource, source: &Source, before: &(usize, Option<Stri
     }
 }
 
-/// Reads one task source. Lists whose change token is unchanged are taken
-/// from `known` without fetching their to-dos again.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass over the lists, each read in full, by delta or not at all"
-)]
+/// Names a task list without its path, which may hold the user name: like
+/// [`object_label`], as in `list 3f9a1c2e ("shop…")`.
+fn list_label(path: &str) -> String {
+    object_label(path).replacen("object", "list", 1)
+}
+
+/// Reads one task source: each of its lists on its own, so that one that
+/// fails costs the others nothing. A list that failed is as in `known`,
+/// with the error. Fails if the lists cannot be told.
 fn read(
     agent: &Agent,
     secrets_dir: &Path,
@@ -280,87 +354,133 @@ fn read(
         lists
     };
 
-    let skipped = |href: &str, error: &recupero_caldav::ParseError| {
-        log!(
-            "warning: task source \"{}\": skipped {}: {error}",
-            config.id,
-            object_label(href)
-        );
-    };
-    let mut lists = BTreeMap::new();
-    for collection in collections {
-        if let Some(list) = known.get(&collection.href) {
-            if list.token.is_some() && list.token == collection.change_token {
-                lists.insert(
-                    collection.href,
-                    colored(list.clone(), collection.color.as_ref()),
-                );
-                continue;
-            }
-            // Only what changed.
-            let mut list = list.clone();
-            let etags: BTreeMap<String, Option<String>> = list
-                .tasks
-                .iter()
-                .map(|t| (t.href.clone(), t.etag.clone()))
-                .chain(list.skipped.clone())
-                .collect();
-            let delta = client
-                .delta(
-                    &collection.href,
-                    Content::Todos,
-                    list.sync_token.as_deref(),
-                    &etags,
-                )
-                .map_err(|e| e.to_string())?;
-            let gone: Vec<&str> = delta
-                .removed
-                .iter()
-                .map(String::as_str)
-                .chain(delta.changed.iter().map(|o| o.href.as_str()))
-                .collect();
-            list.tasks.retain(|t| !gone.contains(&t.href.as_str()));
-            list.skipped.retain(|h, _| !gone.contains(&h.as_str()));
-            for object in &delta.changed {
-                match parse_task(&object.href, object.etag.as_deref(), &object.data) {
-                    Ok(Some(task)) => list.tasks.push(task),
-                    Ok(None) => {}
-                    Err(error) => {
-                        skipped(&object.href, &error);
-                        list.skipped
-                            .insert(object.href.clone(), object.etag.clone());
-                    }
-                }
-            }
-            list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
-            list.token = collection.change_token;
-            list.sync_token = delta.sync_token.or(collection.sync_token);
-            lists.insert(collection.href, colored(list, collection.color.as_ref()));
-            continue;
-        }
-        let objects = client
-            .vtodo_objects(&collection.href)
-            .map_err(|e| e.to_string())?;
-        let mut list = List {
-            token: collection.change_token,
-            sync_token: collection.sync_token,
-            tasks: Vec::new(),
-            skipped: BTreeMap::new(),
-        };
-        for object in objects {
-            match parse_task(&object.href, object.etag.as_deref(), &object.data) {
-                Ok(Some(task)) => list.tasks.push(task),
-                Ok(None) => {}
-                Err(error) => {
-                    skipped(&object.href, &error);
-                    list.skipped.insert(object.href, object.etag);
-                }
-            }
-        }
-        list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
-        lists.insert(collection.href, colored(list, collection.color.as_ref()));
+    Ok(collections
+        .into_iter()
+        .map(|collection| {
+            redact::add_collection(&collection.href, &format!("<tasks:{}>", config.id));
+            let known = known.get(&collection.href);
+            let list = read_list(&client, config, &collection, known).unwrap_or_else(|error| {
+                let mut list = known.cloned().unwrap_or_default();
+                list.error = Some(error.to_string());
+                list
+            });
+            (collection.href, colored(list, collection.color.as_ref()))
+        })
+        .collect())
+}
+
+/// Reads one task list. If its change token is that of `known`, its to-dos
+/// are not fetched again; if it was read before, only what changed is.
+fn read_list(
+    client: &Client,
+    config: &TaskSource,
+    collection: &Collection,
+    known: Option<&List>,
+) -> Result<List, recupero_caldav::Error> {
+    let known = known.filter(|l| l.read);
+    if let Some(list) = known
+        && list.token.is_some()
+        && list.token == collection.change_token
+    {
+        return Ok(List {
+            error: None,
+            ..list.clone()
+        });
     }
-    Ok(lists)
+    let mut list = known.cloned().unwrap_or_default();
+    let delta = if list.read {
+        let etags: BTreeMap<String, Option<String>> = list
+            .tasks
+            .iter()
+            .map(|t| (t.href.clone(), t.etag.clone()))
+            .chain(list.skipped.clone())
+            .collect();
+        client.delta(
+            &collection.href,
+            Content::Todos,
+            list.sync_token.as_deref(),
+            &etags,
+        )?
+    } else {
+        client.all_todos(&collection.href)?
+    };
+    log_workarounds(config, &list, &delta);
+
+    let gone: BTreeSet<&str> = delta
+        .removed
+        .iter()
+        .map(String::as_str)
+        .chain(delta.changed.iter().map(|o| o.href.as_str()))
+        .collect();
+    list.tasks.retain(|t| !gone.contains(t.href.as_str()));
+    list.skipped.retain(|h, _| !gone.contains(h.as_str()));
+    for object in delta.changed {
+        match parse_task(&object.href, object.etag.as_deref(), &object.data) {
+            Ok(Some(task)) => list.tasks.push(task),
+            Ok(None) => {}
+            Err(error) => {
+                log!(
+                    "warning: task source \"{}\": skipped {}: {error}",
+                    config.id,
+                    object_label(&object.href)
+                );
+                list.skipped.insert(object.href, object.etag);
+            }
+        }
+    }
+    list.tasks.sort_by(|a, b| a.uid.cmp(&b.uid));
+    list.failed = delta.failed.into_iter().map(|(href, _)| href).collect();
+    list.fallbacks = delta.fallbacks;
+    list.sync_error = delta.sync_error.map(|e| e.to_string());
+    if list.failed.is_empty() {
+        list.token.clone_from(&collection.change_token);
+        list.sync_token = delta.sync_token.or_else(|| collection.sync_token.clone());
+    } else {
+        // The next check asks for the changes since the same point again:
+        // what was read is known by its `ETag`, the rest is fetched.
+        list.token = None;
+    }
+    list.read = true;
+    list.error = None;
+    Ok(list)
+}
+
+/// Logs what the server failed on while a list was read, as far as that was
+/// not so at the last read, `before`.
+fn log_workarounds(config: &TaskSource, before: &List, delta: &Delta) {
+    let id = &config.id;
+    let sync_error = delta.sync_error.as_ref().map(ToString::to_string);
+    if let Some(error) = &sync_error
+        && before.sync_error != sync_error
+    {
+        log!("warning: task source \"{id}\": {error}; all to-dos are compared instead");
+    }
+    let new: Vec<&Fallback> = delta
+        .fallbacks
+        .iter()
+        .filter(|f| !before.fallbacks.contains(f) && !f.skipped())
+        .collect();
+    if !new.is_empty() {
+        let texts: Vec<String> = new.iter().map(ToString::to_string).collect();
+        log!(
+            "warning: task source \"{id}\": the server failed on {} request(s): {}",
+            new.len(),
+            texts.join("; ")
+        );
+    }
+    for (href, reason) in &delta.failed {
+        if !before.failed.contains(href) {
+            let kept = if before.has(href) {
+                "it is kept as last read"
+            } else {
+                "it was never read"
+            };
+            log!(
+                "warning: task source \"{id}\": {}: {reason}; {kept}",
+                object_label(href)
+            );
+        }
+    }
 }
 
 /// The list with its color in each of its to-dos. Also for a list whose
@@ -375,6 +495,8 @@ fn colored(mut list: List, color: Option<&String>) -> List {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caldav_stub::Stub;
+    use recupero_caldav::test_server::{Reply, Seen};
     use recupero_config::parse;
     use std::time::Duration;
 
@@ -416,6 +538,181 @@ mod tests {
         let status = syncer.run(&instance("http://127.0.0.1:9/", "alex", "pw"), &heartbeat);
         let error = status.sources[0].error.as_deref().unwrap();
         assert!(error.contains("connection failed"), "{error}");
+    }
+
+    /// An account with the discovered lists `/one/` and `/two/`, of two
+    /// to-dos each.
+    struct Lists {
+        stub: Stub,
+        _dir: tempfile::TempDir,
+        instance: Instance,
+        syncer: Syncer,
+    }
+
+    impl Lists {
+        fn new() -> Self {
+            let stub = Stub::start(&[("/one/", "VTODO"), ("/two/", "VTODO")]);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("pw"), "x\n").unwrap();
+            let lists = Self {
+                instance: instance(&stub.url(), "alex", "pw"),
+                syncer: Syncer::new(dir.path()),
+                _dir: dir,
+                stub,
+            };
+            for (path, uid) in [
+                ("/one/", "a"),
+                ("/one/", "b"),
+                ("/two/", "c"),
+                ("/two/", "d"),
+            ] {
+                lists.put(path, uid, uid);
+            }
+            lists
+        }
+
+        fn put(&self, path: &str, uid: &str, summary: &str) {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+                 UID:{uid}\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:{summary}\r\n\
+                 END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            self.stub.put(path, &format!("{uid}.ics"), &ics);
+        }
+
+        fn run(&mut self) -> TaskSourceStatus {
+            let heartbeat = Heartbeat::new(Duration::from_secs(60));
+            let mut status = self.syncer.run(&self.instance, &heartbeat);
+            status.sources.remove(0)
+        }
+
+        /// The titles of the known to-dos.
+        fn titles(&self) -> Vec<String> {
+            let tasks = self.syncer.tasks();
+            let mut titles: Vec<String> = tasks
+                .iter()
+                .map(|(_, t)| t.summary.clone().unwrap_or_default())
+                .collect();
+            titles.sort();
+            titles
+        }
+
+        fn unread(&self) -> bool {
+            !self.syncer.unread().is_empty()
+        }
+    }
+
+    /// Fails every report on `path` with `status`.
+    fn reports_on(path: &'static str, status: u16) -> impl Fn(&Seen) -> Option<Reply> {
+        move |seen| (seen.method == "REPORT" && seen.path == path).then(|| Reply::status(status))
+    }
+
+    /// Fails every request for the data of the object at `href`.
+    fn data_of(href: &'static str) -> impl Fn(&Seen) -> Option<Reply> {
+        move |seen| {
+            let all = seen.body.contains("calendar-query") && seen.body.contains("calendar-data");
+            (all || seen.body.contains(href)).then(|| Reply::status(500))
+        }
+    }
+
+    #[test]
+    fn a_failing_list_keeps_its_to_dos_and_costs_the_others_nothing() {
+        let mut lists = Lists::new();
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["a", "b", "c", "d"]);
+        let quiet = lists.stub.requests();
+        lists.run();
+        // The way to the lists, and nothing for the lists themselves.
+        assert_eq!(lists.stub.requests() - quiet, 3);
+
+        lists.put("/one/", "a", "a2");
+        lists.put("/two/", "c", "c2");
+        lists.stub.fail(reports_on("/one/", 403));
+        let status = lists.run();
+        assert_eq!(lists.titles(), ["a", "b", "c2", "d"]);
+        assert_eq!((status.list_count, status.task_count), (2, 4));
+        let error = status.error.unwrap();
+        assert!(
+            error.starts_with(&format!("{}: ", list_label("/one/"))) && error.contains("HTTP 403"),
+            "{error}"
+        );
+        assert!(!error.contains(&list_label("/two/")), "{error}");
+        assert!(!lists.unread(), "all lists were read before");
+
+        lists.stub.recover();
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["a2", "b", "c2", "d"]);
+    }
+
+    #[test]
+    fn a_list_never_read_leaves_the_source_unread() {
+        let mut lists = Lists::new();
+        lists.stub.fail(reports_on("/one/", 403));
+        let status = lists.run();
+        assert_eq!(lists.titles(), ["c", "d"]);
+        assert_eq!((status.list_count, status.last_success_at), (1, None));
+        let error = status.error.unwrap();
+        assert!(error.ends_with(PARTLY_READ), "{error}");
+        assert!(lists.unread());
+        let before = lists.syncer.fingerprint();
+
+        lists.stub.recover();
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["a", "b", "c", "d"]);
+        assert!(!lists.unread());
+        assert_ne!(lists.syncer.fingerprint(), before);
+    }
+
+    #[test]
+    fn a_to_do_the_server_fails_on_is_kept_as_it_was() {
+        let mut lists = Lists::new();
+        lists.run();
+        lists.put("/one/", "a", "a2");
+        lists.put("/one/", "b", "b2");
+        lists.stub.fail(data_of("/one/a.ics"));
+        for _ in 0..2 {
+            let status = lists.run();
+            assert_eq!(lists.titles(), ["a", "b2", "c", "d"]);
+            let error = status.error.unwrap();
+            assert!(error.starts_with(&list_label("/one/")), "{error}");
+            assert!(error.contains("fails on 1 to-do(s)"), "{error}");
+            assert!(!lists.unread());
+        }
+
+        // Nothing changes on the server, yet the to-do is asked for again.
+        lists.stub.recover();
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["a2", "b2", "c", "d"]);
+
+        // One that is gone is not taken for one that failed.
+        lists.stub.remove("/one/", "a.ics");
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["b2", "c", "d"]);
+    }
+
+    #[test]
+    fn a_first_read_the_server_fails_on_finds_the_other_to_dos() {
+        let mut lists = Lists::new();
+        lists.stub.fail(data_of("/one/a.ics"));
+        let status = lists.run();
+        assert_eq!(lists.titles(), ["b", "c", "d"]);
+        assert!(status.error.unwrap().ends_with(PARTLY_READ));
+        assert!(lists.unread(), "one to-do is known to be missing");
+
+        lists.stub.recover();
+        assert_eq!(lists.run().error, None);
+        assert_eq!(lists.titles(), ["a", "b", "c", "d"]);
+        assert!(!lists.unread());
+    }
+
+    #[test]
+    fn a_query_that_fails_as_such_is_no_error_if_all_to_dos_are_read() {
+        let mut lists = Lists::new();
+        lists.stub.fail(data_of("no such object"));
+        let status = lists.run();
+        assert_eq!(status.error, None);
+        assert!(status.last_success_at.is_some());
+        assert_eq!(lists.titles(), ["a", "b", "c", "d"]);
     }
 
     #[test]
