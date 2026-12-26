@@ -319,8 +319,15 @@ pub struct Trip {
 /// to it ([`Leg::To`]); if only the way back is wanted, it goes right after
 /// the first one and belongs to that ([`Leg::Back`]). Otherwise the user
 /// comes from elsewhere before an appointment and goes back after it, as
-/// far as `legs` want those trips. Appointments at a place without travel
-/// time (zero both ways) are left out. Trips are never shortened: one may
+/// far as `legs` want those trips.
+///
+/// Of appointments that overlap, the one that ends last counts for what
+/// comes after: the next trip starts there, and so does the way back. One
+/// inside another is reached from the outer one with a trip there if its
+/// place is another one, but gets no way back of its own.
+///
+/// Appointments at a place without travel time (zero both ways) are left
+/// out. Trips are never shortened: one may
 /// overlap an appointment that is too close.
 #[must_use]
 pub fn trips(
@@ -364,16 +371,21 @@ pub fn trips(
     };
     let place = |i: usize| Some(appointments[i].place.as_str());
     let day = |t: Timestamp| tz.to_datetime(t).date();
+    let within = |p: usize, i: usize| appointments[i].end <= appointments[p].end;
+    let follows = |p: usize, i: usize| {
+        let (p, i) = (&appointments[p], &appointments[i]);
+        i.start < p.end || day(p.end) == day(i.start)
+    };
 
     let mut previous: Option<usize> = None;
     for &i in &order {
         match previous {
-            Some(p) if day(appointments[p].end) == day(appointments[i].start) => {
+            Some(p) if follows(p, i) => {
                 if !same_place(&appointments[p].place, &appointments[i].place) {
                     let d = times.duration(place(p), place(i));
                     if legs.to {
                         push(i, Leg::To, (Some(p), Some(i)), d);
-                    } else if legs.back {
+                    } else if legs.back && !within(p, i) {
                         push(p, Leg::Back, (Some(p), Some(i)), d);
                     }
                 }
@@ -397,7 +409,11 @@ pub fn trips(
                 }
             }
         }
-        previous = Some(i);
+        // The user is where the appointment that ends last is, not the one
+        // that starts last: a shorter one inside it ends no visit.
+        previous = previous
+            .filter(|&p| appointments[p].end > appointments[i].end)
+            .or(Some(i));
     }
     if let Some(p) = previous
         && legs.back

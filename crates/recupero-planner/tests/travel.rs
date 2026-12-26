@@ -324,6 +324,95 @@ fn another_place_the_same_day_is_one_trip_from_a_to_b() {
 }
 
 #[test]
+fn an_appointment_inside_another_one_does_not_end_the_visit() {
+    // At the same place: no trip between them, home after the outer one.
+    let a = [
+        appointment(at(4, 9, 0), at(4, 17, 0), "Main Street 1"),
+        appointment(at(4, 10, 0), at(4, 11, 0), "Main Street 1"),
+    ];
+    assert_eq!(
+        legs_of(&a, BOTH),
+        [
+            (0, Leg::To, at(4, 8, 15), at(4, 9, 0)),
+            (0, Leg::Back, at(4, 17, 0), at(4, 17, 45)),
+        ]
+    );
+    // At another place: a trip there, but home still after the outer one.
+    let a = [
+        appointment(at(4, 9, 0), at(4, 17, 0), "Main Street 1"),
+        appointment(at(4, 11, 0), at(4, 12, 0), "Dentist"),
+    ];
+    assert_eq!(
+        legs_of(&a, BOTH),
+        [
+            (0, Leg::To, at(4, 8, 15), at(4, 9, 0)),
+            (1, Leg::To, at(4, 10, 15), at(4, 11, 0)),
+            (0, Leg::Back, at(4, 17, 0), at(4, 17, 45)),
+        ]
+    );
+    // Only the way back wanted: none from the outer one to the inner one,
+    // which is over by then.
+    let back = Legs {
+        to: false,
+        back: true,
+    };
+    assert_eq!(
+        legs_of(&a, back),
+        [(0, Leg::Back, at(4, 17, 0), at(4, 17, 45))]
+    );
+}
+
+#[test]
+fn the_next_trip_starts_from_the_appointment_that_ends_last() {
+    let a = [
+        appointment(at(4, 9, 0), at(4, 15, 0), "Main Street 1"),
+        appointment(at(4, 10, 0), at(4, 11, 0), "Dentist"),
+        appointment(at(4, 16, 0), at(4, 17, 0), "Dentist"),
+    ];
+    let got = trips(&a, &times(), BOTH, &tz());
+    let ways: Vec<_> = got.iter().map(|t| (t.from, t.to)).collect();
+    assert_eq!(
+        ways,
+        [
+            (None, Some(0)),
+            (Some(0), Some(1)),
+            (Some(0), Some(2)),
+            (Some(2), None),
+        ]
+    );
+}
+
+#[test]
+fn overlapping_appointments_go_home_after_the_latest_end() {
+    let a = [
+        appointment(at(4, 9, 0), at(4, 12, 0), "Main Street 1"),
+        appointment(at(4, 11, 0), at(4, 14, 0), "Dentist"),
+    ];
+    assert_eq!(
+        legs_of(&a, BOTH),
+        [
+            (0, Leg::To, at(4, 8, 15), at(4, 9, 0)),
+            (1, Leg::To, at(4, 10, 15), at(4, 11, 0)),
+            (1, Leg::Back, at(4, 14, 0), at(4, 14, 20)),
+        ]
+    );
+}
+
+#[test]
+fn an_appointment_within_one_of_several_days_adds_no_trip_home() {
+    let a = [
+        appointment(at(4, 9, 0), at(6, 17, 0), "Main Street 1"),
+        appointment(at(5, 10, 0), at(5, 11, 0), "Main Street 1"),
+    ];
+    assert_eq!(
+        legs_of(&a, BOTH),
+        [
+            (0, Leg::To, at(4, 8, 15), at(4, 9, 0)),
+            (0, Leg::Back, at(6, 17, 0), at(6, 17, 45)),
+        ]
+    );
+}
+#[test]
 fn another_day_starts_from_elsewhere() {
     let a = [
         appointment(at(4, 10, 0), at(4, 11, 0), "Dentist"),
