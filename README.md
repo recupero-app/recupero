@@ -136,7 +136,9 @@ events into your calendar. It replans when something changes. What works:
     - Events the same day are chained: at the same place there is no trip
       between them; at another place one trip from the first to the
       second, right before the second, instead of a way back and a way
-      there.
+      there. If events overlap, the next trip and the way back start from
+      the one that ends last: a meeting inside a day at a customer's does
+      not send you home early.
     - Errands at the same place in the same context (checklist items of a
       to-do, subtasks, different to-dos) that lie back to back are one
       visit: one way there before the first, one way back after the last,
