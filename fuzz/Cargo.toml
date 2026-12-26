@@ -1,0 +1,46 @@
+# Fuzz targets for the parsers of server data. A workspace of its own: it
+# needs the nightly toolchain of rust-toolchain.toml next to it, which the
+# normal build never uses. See the README, section Development.
+[package]
+name = "recupero-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+recupero-caldav = { path = "../crates/recupero-caldav", features = ["fuzzing"] }
+
+[[bin]]
+name = "ical"
+path = "fuzz_targets/ical.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recurrence"
+path = "fuzz_targets/recurrence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "duration"
+path = "fuzz_targets/duration.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
