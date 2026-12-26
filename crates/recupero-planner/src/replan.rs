@@ -222,7 +222,7 @@ fn attempt(input: &Input<'_>, keep_movable: bool) -> Plan {
         let t = index[e.uid.as_str()];
         let task = &tasks[t];
         let length = e.end.duration_since(e.start);
-        let start = push_back(&pinned, t, task, e.start, length, settings.buffer);
+        let start = push_back(&pinned, tasks, t, e.start, length, settings.buffer);
         let end = start.checked_add(length).unwrap_or(start);
         let shifted = start != e.start;
         let in_time = task
@@ -331,17 +331,26 @@ fn adopt(plan: &mut Plan, existing: &[Existing]) {
 /// Where a frozen block of task `t` that starts at `start` can begin
 /// without reaching into a `pinned` block: `start` itself, or later, behind
 /// the blocks in the way. The gap kept is the buffer, or between blocks of
-/// the same task with a rhythm, its break.
+/// the same task with a rhythm, its break. Blocks at the same place in the
+/// same context need none: they are one visit.
 fn push_back(
     pinned: &[(Option<usize>, Timestamp, Timestamp)],
+    tasks: &[Task],
     t: usize,
-    task: &Task,
     mut start: Timestamp,
     length: SignedDuration,
     buffer: SignedDuration,
 ) -> Timestamp {
-    let gap = |other: Option<usize>| match task.worked_in() {
-        Some(rhythm) if other == Some(t) => rhythm.short_break,
+    let task = &tasks[t];
+    let same_visit = |other: usize| {
+        let other = &tasks[other];
+        task.travel.place.is_some()
+            && other.travel.place == task.travel.place
+            && other.context == task.context
+    };
+    let gap = |other: Option<usize>| match (other, task.worked_in()) {
+        (Some(o), Some(rhythm)) if o == t => rhythm.short_break,
+        (Some(o), _) if same_visit(o) => SignedDuration::ZERO,
         _ => buffer,
     };
     let add = |t: Timestamp, d: SignedDuration| t.checked_add(d).unwrap_or(Timestamp::MAX);

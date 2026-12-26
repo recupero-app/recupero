@@ -234,8 +234,8 @@ pub struct Travel {
     /// Which place the block is at, as a number the caller chooses: one per
     /// [same place](crate::same_place). Blocks at the same place in the
     /// same context that lie back to back are one visit: travel only before
-    /// the first and after the last, see the crate documentation. `None`:
-    /// each block travels on its own.
+    /// the first and after the last, see the crate documentation. Set it only
+    /// with travel time. `None`: each block travels on its own.
     pub place: Option<u32>,
 }
 
