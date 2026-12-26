@@ -338,7 +338,7 @@
 			el('label', { for: id, text: labelText }),
 			control,
 			hint ? el('small', { id: hintId, class: 'rc-muted', text: hint }) : null,
-			el('small', { class: 'rc-field-error', 'data-error-for': control.getAttribute('name') || '', hidden: true }),
+			el('small', { id: id + '-error', class: 'rc-field-error', 'data-error-for': control.getAttribute('name') || '', hidden: true }),
 		]);
 	}
 
@@ -395,7 +395,7 @@
 					el('input', { name: 'window_end', type: 'time', value: fields.window_end, 'aria-label': t('tasks_window_to') }),
 				]),
 				el('small', { class: 'rc-muted', text: t('tasks_window_hint') }),
-				el('small', { class: 'rc-field-error', 'data-error-for': 'window_start', hidden: true }),
+				el('small', { id: id('window') + '-error', class: 'rc-field-error', 'data-error-for': 'window_start', hidden: true }),
 			]),
 		]);
 		return box;
@@ -417,9 +417,37 @@
 		});
 		node.querySelectorAll('input[name], select[name]').forEach((input) => {
 			const name = input.name === 'window_end' ? 'window_start' : input.name;
+			/* The field's hint stays its description; an error is added to it. */
+			const error = node.querySelector('[data-error-for="' + name + '"]').id;
+			const described = (input.getAttribute('aria-describedby') || '').split(' ').filter((x) => x && x !== error);
+			if (errors[name]) described.push(error);
+			if (described.length) input.setAttribute('aria-describedby', described.join(' '));
+			else input.removeAttribute('aria-describedby');
 			if (errors[name]) input.setAttribute('aria-invalid', 'true');
 			else input.removeAttribute('aria-invalid');
 		});
+	}
+
+	/* What tells a control of a to-do apart from the others, to find it
+	   again once the to-do is rendered anew. */
+	const controlKey = (control) => control.tagName + ' ' + (control.getAttribute('name') || control.getAttribute('aria-label') || (control.tagName === 'SUMMARY' ? '' : control.textContent));
+
+	/* The key of the control in `item` that has the focus, or null. */
+	function focusKey(item) {
+		const control = document.activeElement;
+		return control && item.contains(control) ? controlKey(control) : null;
+	}
+
+	/* Focuses that control again, or the to-do's heading if it is gone. */
+	function restoreFocus(item, key) {
+		const controls = [...item.querySelectorAll('summary, button, input, select')];
+		(controls.find((control) => controlKey(control) === key) || controls[0]).focus();
+	}
+
+	/* Fills the to-do's status region after it is on the page: screen readers
+	   announce a change of a region, not one that arrives already filled. */
+	function announce(item, text, kind) {
+		window.setTimeout(() => RC.message(item.querySelector('.rc-task-out'), text, kind), 100);
 	}
 
 	async function save(node, out, button) {
@@ -428,6 +456,7 @@
 		showErrors(node.item, read.errors);
 		if (Object.keys(read.errors).length) {
 			RC.message(out, t('tasks_fix_fields'), 'error');
+			node.item.querySelector('[aria-invalid="true"]').focus();
 			return;
 		}
 		const body = changes(task.controls, read.controls);
@@ -437,6 +466,8 @@
 			guard();
 			return;
 		}
+		/* Disabling the button takes the focus from it, so note it first. */
+		const focused = focusKey(node.item);
 		button.disabled = true;
 		RC.message(out, t('saving'));
 		const { status, data } = await RC.api('PUT', '/api/tasks/' + encodeURIComponent(task.uid) + '/controls', body, { 'If-Match': task.etag });
@@ -444,15 +475,23 @@
 		if (status === 200 && data && data.uid === task.uid) {
 			state.drafts.delete(task.uid);
 			guard();
-			RC.message(replace(node, data, true).querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
+			announce(replace(node, data, true, focused), t('tasks_saved'), 'ok');
 			return;
 		}
+		if (focused) restoreFocus(node.item, focused);
 		const key = refusal(status);
 		const detail = data && data.error ? data.error + (data.path ? ' (' + data.path + ')' : '') : String(status);
 		out.replaceChildren(el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
 			t(key, { message: detail }),
 			key === 'tasks_conflict' || key === 'tasks_gone' ? RC.button(t('tasks_reload'), () => load()) : null,
 		]));
+	}
+
+	/* Adds what a button acts on to its name, as every to-do and block has
+	   buttons with the same text. */
+	function named(button, object) {
+		button.setAttribute('aria-label', button.textContent + ': ' + object);
+		return button;
 	}
 
 	function renderTask(node, open) {
@@ -468,8 +507,10 @@
 			task.parent ? [t('tasks_parent'), parent ? parent.task.title : task.parent] : null,
 			[t('tasks_source'), task.source],
 		].filter(Boolean);
-		const out = el('div', { class: 'rc-task-out', 'aria-live': 'polite' });
-		const saveButton = el('button', { type: 'button', text: t('tasks_save'), disabled: !task.etag });
+		/* The space keeps the empty region rendered (`:empty` hides it), so it
+		   is there before its first message. */
+		const out = el('div', { class: 'rc-task-out', 'aria-live': 'polite' }, [' ']);
+		const saveButton = named(el('button', { type: 'button', text: t('tasks_save'), disabled: !task.etag }), task.title || task.uid);
 		const item = el('details', { class: 'rc-task', 'data-uid': task.uid, open: open || state.drafts.has(task.uid) }, [
 			el('summary', {}, [
 				el('span', { class: 'rc-task-title', text: task.title || task.uid }),
@@ -484,11 +525,11 @@
 			form(task, n),
 			el('div', { class: 'rc-actions' }, [
 				saveButton,
-				RC.button(t('tasks_reset'), () => {
+				named(RC.button(t('tasks_reset'), () => {
 					state.drafts.delete(task.uid);
 					guard();
 					replace(node, node.task, true);
-				}),
+				}), task.title || task.uid),
 			]),
 			out,
 		]);
@@ -506,7 +547,7 @@
 
 	/* Puts `task` anew in the place of the node's element, hidden and marked
 	   as it was. Returns the new element. */
-	function replace(node, task, open) {
+	function replace(node, task, open, focused = focusKey(node.item)) {
 		const at = state.tasks.indexOf(node.task);
 		if (at >= 0) state.tasks[at] = task;
 		node.task = task;
@@ -518,12 +559,13 @@
 		if (node.box === old) node.box = fresh;
 		node.item = fresh;
 		old.replaceWith(fresh);
+		if (focused) restoreFocus(fresh, focused);
 		return fresh;
 	}
 
 	/* The same after blocks were deleted, with `text` below the to-do. */
 	function refresh(node, task, text) {
-		RC.message(replace(node, task, true).querySelector('.rc-task-out'), text, 'ok');
+		announce(replace(node, task, true), text, 'ok');
 	}
 
 	function refused(out, status, data) {
@@ -575,7 +617,7 @@
 				el('span', { class: 'rc-task-badge', text: t(BLOCK_STATES[where]) }),
 				block.travel ? el('span', { class: 'rc-task-badge', text: t('tasks_block_travel') }) : null,
 				block.fixed ? el('span', { class: 'rc-task-badge', text: t('tasks_block_fixed') }) : null,
-				RC.button(t('tasks_reschedule'), () => reschedule(node, block, out)),
+				named(RC.button(t('tasks_reschedule'), () => reschedule(node, block, out)), RC.time(block.start)),
 			]);
 		});
 		const begun = begunBlocks(task, now);
@@ -583,7 +625,7 @@
 			el('span', { class: 'rc-task-label', id: id, text: t('tasks_blocks') }),
 			el('ul', {}, rows),
 			begun.length ? el('div', { class: 'rc-actions' }, [
-				RC.button(t('tasks_reset_progress'), () => resetProgress(node, out)),
+				named(RC.button(t('tasks_reset_progress'), () => resetProgress(node, out)), task.title || task.uid),
 				el('small', { class: 'rc-muted', text: t('tasks_reset_progress_hint') }),
 			]) : null,
 		]);

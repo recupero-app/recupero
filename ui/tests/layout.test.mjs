@@ -456,6 +456,49 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
+// What a screen reader and a keyboard get from the task area: every button
+// has a name of its own, headings start at the page's, an invalid field is
+// described by its error and focused, and a save keeps the focus.
+const WITH_BLOCKS = [
+	Object.assign({}, TASKS[0], { blocks: [
+		{ uid: 'k1', start: '2099-01-05T09:00:00Z', end: '2099-01-05T10:00:00Z' },
+		{ uid: 'k2', start: '2099-01-06T09:00:00Z', end: '2099-01-06T10:00:00Z' },
+	] }),
+	TASKS[1],
+];
+
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: task area names, errors and focus`, async (t) => {
+		const saved = Object.assign({}, WITH_BLOCKS[0], { etag: '"v2"', controls: { min_part_minutes: 45 } });
+		const { browser, page } = await taskPage(browserType, (route) => route.fulfill({ json: saved }), WITH_BLOCKS);
+		t.after(() => browser.close());
+		assert.equal(await page.title(), 'Tasks | Recupero');
+		const levels = await page.evaluate(() => [...document.querySelectorAll('main h1, main h2, main h3')].map((h) => Number(h.tagName[1])));
+		assert.ok(levels[0] === 1 && levels.every((level, i) => !i || level <= levels[i - 1] + 1), `heading order: ${levels}`);
+
+		for (const summary of await page.locator('details.rc-task > summary').all()) await summary.click();
+		const names = await page.locator('details.rc-task button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label') || b.textContent));
+		assert.equal(new Set(names).size, names.length, `button names: ${names.join(' | ')}`);
+
+		const first = page.locator('details.rc-task[data-uid="write@1"]');
+		const shortest = first.getByLabel('Shortest part');
+		const hint = await shortest.getAttribute('aria-describedby');
+		await shortest.fill('soon');
+		await first.getByRole('button', { name: /^Save:/ }).press('Enter');
+		assert.ok(await shortest.evaluate((el) => el === document.activeElement), 'the invalid field has the focus');
+		const described = await shortest.evaluate((el) => el.getAttribute('aria-describedby').split(' ').map((id) => document.getElementById(id).textContent));
+		assert.equal(described.length, hint.split(' ').length + 1);
+		assert.notEqual(described.at(-1), '');
+
+		await shortest.fill('45 min');
+		await first.getByRole('button', { name: /^Save:/ }).press('Enter');
+		await first.locator('.rc-task-out [role="status"]').getByText('Saved').waitFor();
+		assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /^Save:/);
+		await first.getByRole('button', { name: /^Undo changes:/ }).press('Enter');
+		assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /^Undo changes:/);
+	});
+}
+
 // Installing: the manifest's icons and the apple-touch-icon are served as
 // PNGs of the sizes they claim.
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
