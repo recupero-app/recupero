@@ -8,7 +8,7 @@
 # The site of the UI: markdown-pages.js and its libraries, pinned in
 # ui/package-lock.json, plus the pages in ui/site. Platform-independent, so
 # it is built once on the build machine.
-FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS site
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS site
 # npm fetches markdown-pages.js from its git tag.
 RUN apk add --no-cache git
 WORKDIR /ui
@@ -30,7 +30,7 @@ COPY --from=site-sbom /out/site.cdx.json /
 # The build stage runs on the build machine and cross-compiles for the target
 # platform, so no emulation is needed and every platform can be built from
 # the same Rust image.
-FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.24@sha256:8dff9d92dbf2ec89a5f1dca2cc9f1e8fff245268023e8697a1c219c5c175f31d AS build
 # clang and llvm-ar compile the C and assembly parts of ring (TLS) for every
 # target; one clang serves all of them.
 RUN apk add --no-cache musl-dev clang llvm
