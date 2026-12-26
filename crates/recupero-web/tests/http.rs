@@ -84,7 +84,7 @@ fn start_full(
     ] {
         fs::write(site.join(name), bytes).unwrap();
     }
-    fs::write(dir.path().join("token"), "test-token\n").unwrap();
+    fs::write(dir.path().join("token"), "test-token-0123456\n").unwrap();
     fs::write(dir.path().join("api-key"), "k".repeat(64)).unwrap();
     fs::write(dir.path().join("widget-token"), WIDGET_TOKEN).unwrap();
     let secret = random(20);
@@ -278,7 +278,7 @@ impl Running {
             "POST",
             "/api/login",
             &[("Origin", &self.base)],
-            Some(json!({"token": "test-token", "code": code})),
+            Some(json!({"token": "test-token-0123456", "code": code})),
         );
         assert_eq!(status, 200, "{body}");
         let cookie = headers["set-cookie"].to_str().unwrap();
@@ -318,7 +318,7 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
             .0,
         401
     );
-    let foreign = json!({"token": "test-token", "code": code});
+    let foreign = json!({"token": "test-token-0123456", "code": code});
     assert_eq!(
         ui.send(
             "POST",
@@ -684,7 +684,7 @@ fn lock_out(ui: &Running, client: &str, other: &str) -> (u16, ureq::http::Header
         let headers = [origin, ("X-Forwarded-For", client)];
         assert_eq!(ui.send("POST", "/api/login", &headers, Some(wrong)).0, 401);
     }
-    let right = || Some(json!({"token": "test-token", "code": code()}));
+    let right = || Some(json!({"token": "test-token-0123456", "code": code()}));
     let headers = [origin, ("X-Forwarded-For", client)];
     let (status, locked, _) = ui.send("POST", "/api/login", &headers, right());
     let headers = [origin, ("X-Forwarded-For", other)];
@@ -733,7 +733,7 @@ fn session_cookies(
     let mut headers = headers.to_vec();
     headers.push(("Origin", &ui.base));
     let code = format!("{:06}", totp(&ui.secret, current_step()));
-    let body = json!({"token": "test-token", "code": code});
+    let body = json!({"token": "test-token-0123456", "code": code});
     let (status, login, _) = ui.send("POST", "/api/login", &headers, Some(body));
     assert_eq!(status, 200);
     let (status, logout, _) = ui.send("POST", "/api/logout", &headers, None);
