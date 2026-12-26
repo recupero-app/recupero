@@ -463,6 +463,22 @@
 		return [el('div', { class: 'rc-plan-bar' }, [pager, summary, switcher]), body];
 	}
 
+	// The button that deletes the temporary calendar `id`. It stays usable
+	// after a failure; a calendar that is already gone counts as deleted.
+	function discardCalendar(id) {
+		const note = el('span', { role: 'status' });
+		const button = RC.button(t('preview_discard_calendar'), async () => {
+			button.disabled = true;
+			const { status, data } = await RC.api('DELETE', '/api/preview/' + encodeURIComponent(id));
+			const gone = status === 204 || status === 404;
+			button.disabled = gone;
+			note.className = 'rc-msg ' + (gone ? 'rc-ok' : 'rc-error');
+			note.textContent = gone ? t('preview_discarded') : t('preview_discard_failed', { message: (data && data.error) || status });
+		});
+		return [button, ' ', note];
+	}
+	views.discardCalendar = discardCalendar;
+
 	views.preview = function (root) {
 		const draft = RC.draftInstance();
 		const checkbox = el('input', { type: 'checkbox', id: 'rc-preview-calendar' });
@@ -482,11 +498,7 @@
 				if (cal.error && !cal.path) {
 					out.push(el('p', { class: 'rc-msg rc-warn', text: t('preview_calendar_failed', { message: cal.error }) }));
 				} else {
-					const discard = RC.button(t('preview_discard_calendar'), async () => {
-						await RC.api('DELETE', '/api/preview/' + encodeURIComponent(cal.id));
-						discard.disabled = true;
-					});
-					out.push(el('p', { class: 'rc-msg rc-ok' }, [t('preview_calendar_made', { path: cal.path, expires: RC.time(cal.expires_at) }), ' ', discard]));
+					out.push(el('p', { class: 'rc-msg rc-ok' }, [t('preview_calendar_made', { path: cal.path, expires: RC.time(cal.expires_at) }), ' ', ...discardCalendar(cal.id)]));
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
