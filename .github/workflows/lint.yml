@@ -36,9 +36,8 @@ jobs:
       - name: Run the Docker build checks
         run: docker build --check .
 
+      # The image is pinned in .github/hadolint/Dockerfile.
       - name: Lint the Dockerfile
-        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387  # v3.5.0
-        with:
-          dockerfile: Dockerfile
-          # The action's own default, `info`, would override .hadolint.yaml.
-          failure-threshold: warning
+        run: |
+          image="$(sed -n 's/^FROM //p' .github/hadolint/Dockerfile)"
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src "$image" hadolint Dockerfile
