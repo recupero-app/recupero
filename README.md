@@ -309,9 +309,13 @@ two.
   whole file with the worker's own rules (`recupero_config::parse`) before
   it writes it, atomically. The worker picks it up by itself. If the file
   was changed meanwhile, for example by hand, the UI shows the difference
-  and saves only on *Overwrite anyway*. Before every save it keeps the file
-  as it was as `instance.json.<UTC time>.backup`; the history page lists,
-  compares, restores and deletes them. There is no limit.
+  and saves only on *Overwrite anyway*. Before every save that changes the
+  file, it keeps the file as it was as `instance.json.<UTC time>.backup`; the
+  history page lists, compares, restores and deletes them.
+- **Backup retention:** by default all backups are kept. `RECUPERO_WEB_BACKUPS`
+  (`--backups`) limits them: `30` keeps the newest 30, `30d` those of the last
+  30 days, `0` all of them. Older ones are removed at the next save. An
+  unknown value stops the UI at start.
 - **Secrets:** the UI only names secret files; it never shows or stores a
   password. The worker reports secret files that are missing
   (`config.missing_secrets` in `status.json`). See

@@ -14,9 +14,29 @@ use ureq::{Agent, Body};
 /// Largest answer taken from the worker.
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 
+/// How long the worker may take to answer a read: it answers from memory.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a change or a connection test may take: the worker talks to the
+/// `CalDAV` server.
+const CHANGE_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// How long a preview may take: it reads every calendar and plans.
+const PREVIEW_TIMEOUT: Duration = Duration::from_mins(3);
+
+fn timeout_for(method: &str, path: &str) -> Duration {
+    match (method, path) {
+        ("GET", _) => READ_TIMEOUT,
+        ("POST", "/preview") => PREVIEW_TIMEOUT,
+        _ => CHANGE_TIMEOUT,
+    }
+}
+
 pub struct Worker {
     base: String,
     agent: Agent,
+    /// [`READ_TIMEOUT`]; shorter in tests.
+    read_timeout: Duration,
     key_file: PathBuf,
     /// The key as last read; read again when the worker refuses it.
     key: Mutex<Option<String>>,
@@ -37,13 +57,12 @@ impl Worker {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
-            // A preview reads every calendar and plans.
-            .timeout_global(Some(Duration::from_mins(3)))
             .build()
             .new_agent();
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),
             agent,
+            read_timeout: READ_TIMEOUT,
             key_file: key_file.to_owned(),
             key: Mutex::new(None),
         })
@@ -113,21 +132,46 @@ impl Worker {
         if !matches!(method, "GET" | "DELETE" | "POST" | "PUT") {
             return Err(format!("unsupported method {method}"));
         }
-        let mut response = self.authorized(|authorization| match (method, if_match) {
-            ("PUT", Some(if_match)) => self
+        let timeout = match timeout_for(method, path) {
+            READ_TIMEOUT => self.read_timeout,
+            other => other,
+        };
+        let content = body.unwrap_or_default();
+        let mut response = self.authorized(|authorization| match method {
+            "GET" => self
                 .agent
-                .put(&url)
+                .get(&url)
                 .header("Authorization", authorization)
-                .header("Content-Type", "application/json")
-                .header("If-Match", if_match)
-                .send(body.unwrap_or_default()),
-            ("PUT", None) => self
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .call(),
+            "DELETE" => self
                 .agent
-                .put(&url)
+                .delete(&url)
                 .header("Authorization", authorization)
-                .header("Content-Type", "application/json")
-                .send(body.unwrap_or_default()),
-            (method, _) => self.send_plain(method, &url, authorization, body),
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .call(),
+            _ => {
+                let mut request = if method == "PUT" {
+                    self.agent.put(&url)
+                } else {
+                    self.agent.post(&url)
+                };
+                request = request
+                    .header("Authorization", authorization)
+                    .header("Content-Type", "application/json");
+                if let (true, Some(if_match)) = (method == "PUT", if_match) {
+                    request = request.header("If-Match", if_match);
+                }
+                request
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .send(content)
+            }
         })?;
         let status = response.status().as_u16();
         let etag = response
@@ -142,33 +186,6 @@ impl Worker {
             .read_to_vec()
             .map_err(|e| format!("cannot read the worker's answer: {e}"))?;
         Ok(Reply { status, body, etag })
-    }
-
-    fn send_plain(
-        &self,
-        method: &str,
-        url: &str,
-        authorization: &str,
-        body: Option<&[u8]>,
-    ) -> Result<Response<Body>, ureq::Error> {
-        match method {
-            "GET" => self
-                .agent
-                .get(url)
-                .header("Authorization", authorization)
-                .call(),
-            "DELETE" => self
-                .agent
-                .delete(url)
-                .header("Authorization", authorization)
-                .call(),
-            _ => self
-                .agent
-                .post(url)
-                .header("Authorization", authorization)
-                .header("Content-Type", "application/json")
-                .send(body.unwrap_or_default()),
-        }
     }
 }
 
@@ -355,6 +372,41 @@ mod tests {
         assert_eq!(get, (200, br#"{"categories":[]}"#.to_vec()));
         assert_eq!(post.0, 200);
         assert_eq!(*worker.seen.lock().unwrap(), vec![bearer(KEY), bearer(KEY)]);
+    }
+
+    #[test]
+    fn only_the_preview_waits_long() {
+        assert_eq!(timeout_for("GET", "/status"), READ_TIMEOUT);
+        assert_eq!(timeout_for("GET", "/plan"), READ_TIMEOUT);
+        assert_eq!(timeout_for("GET", "/tasks"), READ_TIMEOUT);
+        assert_eq!(timeout_for("POST", "/preview"), PREVIEW_TIMEOUT);
+        assert_eq!(timeout_for("DELETE", "/preview/x"), CHANGE_TIMEOUT);
+        assert!(READ_TIMEOUT <= Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_silent_worker_fails_a_read_within_the_read_timeout() {
+        // Arrange: the connection is taken and never answered.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        std::fs::write(&file, KEY).unwrap();
+        let mut client = Worker::new(&url, &file).unwrap();
+        client.read_timeout = Duration::from_millis(200);
+        let begin = std::time::Instant::now();
+
+        // Act
+        let error = client.call("GET", "/status", None).unwrap_err();
+
+        // Assert
+        assert!(error.contains("not reachable"), "{error}");
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            begin.elapsed()
+        );
+        drop(listener);
     }
 
     #[test]

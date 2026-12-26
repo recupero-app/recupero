@@ -46,6 +46,8 @@ pub struct Options {
     pub widget_token_file: Option<PathBuf>,
     /// Whether the widget summary names the tasks of the blocks.
     pub widget_titles: bool,
+    /// Which backups of `instance.json` are kept.
+    pub backups: store::Retention,
 }
 
 /// Builds the app from `options`.
@@ -68,7 +70,7 @@ pub fn build(options: &Options) -> Result<Arc<app::App>, String> {
     })?;
     Ok(Arc::new(app::App {
         auth: auth::Auth::new(mode, options.secure_cookie),
-        store: store::Store::new(&options.config_dir),
+        store: store::Store::new(&options.config_dir, options.backups),
         worker: worker::Worker::new(&options.worker_url, &options.api_key_file)?,
         site,
         hosts,
