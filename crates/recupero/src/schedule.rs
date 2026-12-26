@@ -1652,6 +1652,37 @@ mod tests {
         assert_eq!(world.blocks("second").len(), 2);
     }
 
+    #[test]
+    fn replanning_after_a_trip_writes_no_second_travel_block() {
+        // Arrange: an event from 10:00 to 11:00 with a way there and back.
+        let mut world = World::new();
+        world.instance.planning.travel.enabled = true;
+        world.instance.planning.travel.default_minutes = 5;
+        world.stub.put(
+            "/cal/",
+            "dentist.ics",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
+             UID:dentist\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270104T100000Z\r\n\
+             DTEND:20270104T110000Z\r\nSUMMARY:Dentist\r\nLOCATION:Main Street 1\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        world.run(monday(7, 0));
+        let before = world.blocks("dentist");
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        // Act: during the event, after it, and after the way back.
+        world.run(monday(10, 30));
+        world.run(monday(11, 2));
+        world.run(monday(11, 30));
+        world.run(monday(11, 31));
+
+        // Assert
+        assert_eq!(world.blocks("dentist"), before);
+        let travel = |(_, ics): &&(u64, String)| ics.contains("X-RECUPERO-TRAVEL");
+        let on_server = world.stub.objects("/cal/");
+        assert_eq!(on_server.values().filter(travel).count(), 2);
+    }
+
     /// Plans the sandbox scenario `full-week` (seed date 2027-03-28, the
     /// day the clocks change); see crates/recupero-caldav/tests/sandbox.rs.
     #[cfg(feature = "sandbox-tests")]
