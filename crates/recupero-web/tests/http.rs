@@ -97,6 +97,7 @@ fn start_full(
         trusted_proxies,
         widget_token_file: widget.then(|| dir.path().join("widget-token")),
         widget_titles: true,
+        backups: recupero_web::store::Retention::All,
     };
     let app = build(&options)?;
     std::thread::spawn(move || {

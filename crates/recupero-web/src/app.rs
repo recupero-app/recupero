@@ -302,10 +302,18 @@ async fn login(
     };
     let peer = peer(&extensions);
     let client = client(&app, peer, &headers);
-    match app
-        .auth
-        .login(client, &request.token, &request.code, auth::current_step())
-    {
+    // A successful login writes the used code to disk.
+    let checking = Arc::clone(&app);
+    let result = tokio::task::spawn_blocking(move || {
+        checking
+            .auth
+            .login(client, &request.token, &request.code, auth::current_step())
+    })
+    .await;
+    let Ok(result) = result else {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed");
+    };
+    match result {
         Ok(id) => {
             let csrf = app.auth.csrf(Some(&id));
             let mut response = ok_json(&json!({ "csrf": csrf }));
@@ -353,8 +361,15 @@ async fn logout(
     response
 }
 
+/// Runs `work`, which reads or writes files, off the runtime thread.
+async fn blocking(app: Arc<App>, work: impl FnOnce(&App) -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(move || work(&app))
+        .await
+        .unwrap_or_else(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"))
+}
+
 async fn get_config(State(app): State<Arc<App>>) -> Response {
-    match app.store.current() {
+    blocking(app, |app| match app.store.current() {
         Ok(current) => ok_json(&json!({
             "schema_version": recupero_config::SCHEMA_VERSION,
             "exists": current.exists,
@@ -364,7 +379,8 @@ async fn get_config(State(app): State<Arc<App>>) -> Response {
             "error": current.error,
         })),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -420,7 +436,10 @@ async fn put_config(State(app): State<Arc<App>>, body: JsonBody<SaveRequest>) ->
         (None, Some(text)) => text.into_bytes(),
         _ => return fail(StatusCode::BAD_REQUEST, "give either instance or text"),
     };
-    save(&app, &bytes, request.base_hash.as_deref(), request.force)
+    blocking(app, move |app| {
+        save(app, &bytes, request.base_hash.as_deref(), request.force)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -441,26 +460,29 @@ async fn validate(body: JsonBody<ValidateRequest>) -> Response {
 }
 
 async fn list_backups(State(app): State<Arc<App>>) -> Response {
-    match app.store.backups() {
+    blocking(app, |app| match app.store.backups() {
         Ok(list) => ok_json(&list),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+    })
+    .await
 }
 
 async fn get_backup(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
-    match app.store.read_backup(&name) {
+    blocking(app, move |app| match app.store.read_backup(&name) {
         Ok(Some(text)) => ok_json(&json!({ "name": name, "text": text })),
         Ok(None) => fail(StatusCode::NOT_FOUND, "no such backup"),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+    })
+    .await
 }
 
 async fn delete_backup(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
-    match app.store.delete_backup(&name) {
+    blocking(app, move |app| match app.store.delete_backup(&name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => fail(StatusCode::NOT_FOUND, "no such backup"),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -481,16 +503,17 @@ async fn restore_backup(
         Ok(Json(request)) => request,
         Err(e) => return rejected(&e),
     };
-    match app.store.read_backup(&name) {
+    blocking(app, move |app| match app.store.read_backup(&name) {
         Ok(Some(text)) => save(
-            &app,
+            app,
             text.as_bytes(),
             request.base_hash.as_deref(),
             request.force,
         ),
         Ok(None) => fail(StatusCode::NOT_FOUND, "no such backup"),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+    })
+    .await
 }
 
 /// Passes a request on to the worker and its answer back.
