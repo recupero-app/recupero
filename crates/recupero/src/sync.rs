@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn objects_are_labelled_without_path_or_uid() {
-        let href = "/dav.php/calendars/alex/tasks/alex@example.org-0042.ics";
+        let href = "/dav.php/calendars/alex/tasks/alex@example.test-0042.ics";
         let label = object_label(href);
         assert_eq!(label, object_label(href), "stable");
         assert!(label.starts_with("object "), "{label}");

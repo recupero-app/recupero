@@ -83,11 +83,11 @@ fn type_errors_point_at_the_value() {
 
 #[test]
 fn secrets_cannot_be_inlined_or_leave_the_directory() {
-    let error = error_after(|v| v["accounts"][0]["password"] = json!("hunter2"));
+    let error = error_after(|v| v["accounts"][0]["password"] = json!("zq7-test-secret"));
     // Accounts are tagged by `type`, so serde reports type errors inside one
     // at the account itself.
     assert_eq!(error.path.as_deref(), Some("/accounts/0"));
-    assert!(error.message.contains("hunter2"), "{error}");
+    assert!(error.message.contains("zq7-test-secret"), "{error}");
 
     let error = error_after(|v| v["accounts"][0]["password"]["secret_file"] = json!("../pw"));
     assert_eq!(
@@ -571,7 +571,7 @@ fn travel_is_read_with_defaults() {
     assert!(travel.enabled);
     assert_eq!(travel.default_minutes, 20);
     assert!(travel.outbound && travel.return_trip);
-    assert_eq!(travel.places[0].location, "Main Street 1");
+    assert_eq!(travel.places[0].location, "Musterstraße 1");
     assert_eq!(travel.places[1].minutes, 0);
     // `return` is spelled as in the document when written.
     let written = serde_json::to_value(&instance).unwrap();
@@ -606,11 +606,11 @@ fn travel_errors_point_at_the_value() {
             v["planning"]["travel"]["places"][1]["location"] = json!(" ");
         }),
         ("/planning/travel/places/1/location", |v| {
-            v["planning"]["travel"]["places"][1]["location"] = json!("main  STREET 1");
+            v["planning"]["travel"]["places"][1]["location"] = json!("MUSTERstraße  1");
         }),
         ("/planning/travel/places/1/location", |v| {
             v["planning"]["travel"]["places"][1]["location"] =
-                json!("<https://meet.example.org/x>");
+                json!("<https://meet.example.test/x>");
         }),
         ("/planning/travel/places/0/minutes", |v| {
             v["planning"]["travel"]["places"][0]["minutes"] = json!(481);
@@ -632,11 +632,11 @@ fn the_target_collection_is_found_under_any_id_and_account() {
         br#"{
         "schema_version": 1, "timezone": "UTC",
         "accounts": [
-            {"id": "home", "type": "caldav", "url": "https://dav.example.org/dav.php/",
+            {"id": "home", "type": "caldav", "url": "https://dav.example.test/dav.php/",
              "username": "alex", "password": {"secret_file": "pw"}},
-            {"id": "again", "type": "caldav", "url": "https://Dav.Example.org",
+            {"id": "again", "type": "caldav", "url": "https://Dav.Example.test",
              "username": "alex", "password": {"secret_file": "pw"}},
-            {"id": "elsewhere", "type": "caldav", "url": "https://dav.example.net/",
+            {"id": "elsewhere", "type": "caldav", "url": "https://dav.other.test/",
              "username": "alex", "password": {"secret_file": "pw"}}
         ],
         "calendars": [
@@ -686,7 +686,7 @@ fn notifications_are_off_unless_enabled() {
 fn ntfy_defaults_tell_only_problems_with_titles() {
     let instance = parse(
         br#"{"schema_version": 4, "timezone": "UTC",
-             "notifications": {"ntfy": {"url": "https://ntfy.sh", "topic": "t"}}}"#,
+             "notifications": {"ntfy": {"url": "https://ntfy.test", "topic": "t"}}}"#,
     )
     .unwrap();
     let ntfy = instance.notifications.ntfy.unwrap();
@@ -705,10 +705,10 @@ fn notification_errors_point_at_the_value() {
             v["notifications"]["ntfy"]["url"] = json!("ntfy:80");
         }),
         ("/notifications/ntfy/url", |v| {
-            v["notifications"]["ntfy"]["url"] = json!("https://user:pw@ntfy.sh");
+            v["notifications"]["ntfy"]["url"] = json!("https://user:pw@ntfy.test");
         }),
         ("/notifications/ntfy/url", |v| {
-            v["notifications"]["ntfy"]["url"] = json!("https://ntfy.sh/?auth=x");
+            v["notifications"]["ntfy"]["url"] = json!("https://ntfy.test/?auth=x");
         }),
         ("/notifications/ntfy/url", |v| {
             v["notifications"]["ntfy"]["url"] = json!("https:///topic");

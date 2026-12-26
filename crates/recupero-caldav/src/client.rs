@@ -1298,9 +1298,9 @@ mod tests {
     #[test]
     fn splits_urls() {
         assert_eq!(
-            split_url("HTTPS://dav.example.org:8443/dav.php").unwrap(),
+            split_url("HTTPS://dav.example.test:8443/dav.php").unwrap(),
             (
-                "https://dav.example.org:8443".to_owned(),
+                "https://dav.example.test:8443".to_owned(),
                 "/dav.php".to_owned()
             )
         );
@@ -1309,7 +1309,7 @@ mod tests {
             "/".to_owned()
         );
         for bad in [
-            "dav.example.org",
+            "dav.example.test",
             "ftp://x/",
             "https:///x",
             "https://u:p@x/",
@@ -1321,32 +1321,32 @@ mod tests {
 
     #[test]
     fn base_path_ends_with_a_slash() {
-        let (origin, path) = base("https://dav.example.org/dav.php").unwrap();
-        assert_eq!(origin, "https://dav.example.org");
+        let (origin, path) = base("https://dav.example.test/dav.php").unwrap();
+        assert_eq!(origin, "https://dav.example.test");
         assert_eq!(path, "/dav.php/");
-        assert_eq!(base("https://dav.example.org").unwrap().1, "/");
+        assert_eq!(base("https://dav.example.test").unwrap().1, "/");
         assert_eq!(
-            base("https://dav.example.org/dav.php/").unwrap().1,
+            base("https://dav.example.test/dav.php/").unwrap().1,
             "/dav.php/"
         );
     }
 
     #[test]
     fn resolves_hrefs_on_the_same_host_only() {
-        let resolve = |href| resolve("https://dav.example.org", "/dav.php/", href);
+        let resolve = |href| resolve("https://dav.example.test", "/dav.php/", href);
         assert_eq!(resolve("/x/").unwrap(), "/x/");
-        assert_eq!(resolve("https://DAV.example.org/y/").unwrap(), "/y/");
-        assert_eq!(resolve("https://dav.example.org").unwrap(), "/");
+        assert_eq!(resolve("https://DAV.example.test/y/").unwrap(), "/y/");
+        assert_eq!(resolve("https://dav.example.test").unwrap(), "/");
         assert_eq!(resolve("calendars/").unwrap(), "/dav.php/calendars/");
         // A scheme-relative href stays a path on the same host.
-        assert_eq!(resolve("//evil.example/x").unwrap(), "//evil.example/x");
+        assert_eq!(resolve("//evil.test/x").unwrap(), "//evil.test/x");
         for other in [
-            "https://evil.example/",
-            "http://dav.example.org/",
-            "https://dav.example.org:8443/",
-            "https://dav.example.org.evil.example/",
-            "https://dav.example.org@evil.example/",
-            "ftp://dav.example.org/",
+            "https://evil.test/",
+            "http://dav.example.test/",
+            "https://dav.example.test:8443/",
+            "https://dav.example.test.evil.test/",
+            "https://dav.example.test@evil.test/",
+            "ftp://dav.example.test/",
         ] {
             assert!(resolve(other).is_err(), "{other}");
         }

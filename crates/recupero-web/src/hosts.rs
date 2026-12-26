@@ -139,7 +139,7 @@ mod tests {
             "localhost:8083",
             "127.0.0.1",
             "[::1]",
-            "evil.example:8082",
+            "evil.test:8082",
             "127.0.0.2:8082",
             "localhost.:8082",
             "",
@@ -153,16 +153,16 @@ mod tests {
 
     #[test]
     fn entries_without_a_port_allow_any_port() {
-        let hosts = AllowedHosts::parse(&["ui.example.org", " 10.0.0.5:8443 "], 8082).unwrap();
-        assert!(hosts.allows("ui.example.org"));
-        assert!(hosts.allows("UI.example.org:443"));
-        assert!(hosts.allows("10.0.0.5:8443"));
-        assert!(!hosts.allows("10.0.0.5"));
+        let hosts = AllowedHosts::parse(&["ui.example.test", " 192.0.2.5:8443 "], 8082).unwrap();
+        assert!(hosts.allows("ui.example.test"));
+        assert!(hosts.allows("UI.example.test:443"));
+        assert!(hosts.allows("192.0.2.5:8443"));
+        assert!(!hosts.allows("192.0.2.5"));
         assert!(
             !hosts.allows("localhost:8082"),
             "the list replaces the default"
         );
-        assert!(!hosts.allows("ui.example.org.evil.example"));
+        assert!(!hosts.allows("ui.example.test.evil.test"));
     }
 
     #[test]
