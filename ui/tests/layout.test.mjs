@@ -279,16 +279,17 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
-// The task area: the UI under test has no saved account, so the task area
-// sends the browser to the accounts page; the sidebar links to it.
+// The task area: the UI under test has nothing saved, so a visit that starts
+// in the task area goes to the Status page; the sidebar links back.
 for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
-	test(`${name}: task area without an account`, async (t) => {
+	test(`${name}: task area before the setup`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
 		const page = await browser.newPage();
 
 		await page.goto(new URL('pwa/', url).href);
-		await page.waitForURL((at) => at.searchParams.get('page') === 'accounts');
+		await page.waitForURL((at) => at.pathname === '/');
+		await page.locator('ol.rc-steps li').nth(3).waitFor();
 		const link = page.locator('#sidebar a.rc-switch');
 		await link.waitFor();
 
@@ -296,13 +297,13 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 	});
 }
 
-// The task area with an account and two to-dos. The answers of /api/config
+// The task area with a complete setup and two to-dos. The answers of /api/config
 // and /api/tasks are made up here, as the UI under test has no worker; a
 // save is caught before it would reach one. Service workers are off, so
 // that every request is seen.
 const CONFIG = {
 	schema_version: 3, exists: true, hash: 'h1', text: '{}', error: null,
-	instance: { schema_version: 3, timezone: 'UTC', accounts: [{ id: 'home' }], planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } },
+	instance: { schema_version: 3, timezone: 'UTC', accounts: [{ id: 'home' }], task_sources: [{ id: 'todos' }], calendars: [{ id: 'main', role: 'target' }], planning: { contexts: [{ id: 'work' }, { id: 'home' }], rhythms: [{ id: 'pomodoro' }] } },
 };
 const EFFECTIVE = { excluded: false, estimate_minutes: 120, estimate_source: 'estimated-duration', context: 'work', split: true, min_part_minutes: 30, travel_before_minutes: 0, travel_after_minutes: 0 };
 const TASKS = [
@@ -762,5 +763,25 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(await guarded(), true);
 		await first.getByRole('button', { name: 'Undo changes' }).click();
 		assert.equal(await guarded(), false);
+	});
+}
+
+// Opened again later in a visit, the task area of an incomplete setup names
+// the next step where the list would be.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: an empty task area names the next setup step`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const context = await browser.newContext({ serviceWorkers: 'block' });
+		await context.addInitScript(() => sessionStorage.setItem('recupero-entered', '1'));
+		const page = await context.newPage();
+		const instance = Object.assign({}, CONFIG.instance, { task_sources: [] });
+		await page.route('**/api/config', (route) => route.fulfill({ json: Object.assign({}, CONFIG, { instance }) }));
+		await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: [] } }));
+		await page.goto(new URL('pwa/', url).href);
+
+		const link = page.locator('.rc-task-list a');
+		await link.waitFor();
+		assert.equal(new URL(await link.evaluate((a) => a.href)).search, '?page=sources');
 	});
 }

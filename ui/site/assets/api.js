@@ -96,6 +96,17 @@
 		return { status: response.status, data: data };
 	};
 
+	/* The next step of an incomplete setup as a sentence with a link to it;
+	   null once the worker can plan. */
+	RC.setupHint = function () {
+		const step = window.RecuperoEntry.missingStep(RC.config.file);
+		if (!step) return null;
+		return RC.el('p', { class: 'rc-msg rc-warn' }, [
+			RC.t('setup_missing') + ' ',
+			RC.el('a', { href: RC.root + '?page=' + step.page, text: RC.t('setup_' + step.id) }),
+		]);
+	};
+
 	/* ---------- the configuration being edited ---------- */
 
 	// The draft survives page changes (sessionStorage), so several pages can
@@ -332,16 +343,17 @@
 		const first = window.RecuperoEntry.firstPage(sessionStorage);
 		if (RC.page === 'login' && RC.area === 'settings') return;
 		const file = await RC.loadConfig();
-		// The task area needs a saved account; without one, set it up first.
+		// A visit starts in the PWA area once the setup is complete, else on
+		// the Status page. Later in the visit both can be opened.
+		const complete = !window.RecuperoEntry.missingStep(file);
 		if (RC.area === 'tasks') {
-			if (file && !window.RecuperoEntry.hasAccount(file)) {
-				window.location.replace(RC.root + '?page=accounts');
+			if (first && file && !complete) {
+				window.location.replace(RC.root);
 				await new Promise(() => {});
 			}
 			return;
 		}
-		// A visit starts in the PWA area once an account is saved.
-		if (first && RC.page === '' && window.RecuperoEntry.hasAccount(file)) {
+		if (first && RC.page === '' && complete) {
 			window.location.replace('pwa/');
 			await new Promise(() => {});
 		}

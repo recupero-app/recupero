@@ -600,6 +600,10 @@
 		return node.box;
 	}
 
+	/* While the setup is incomplete there is nothing to plan yet: the next
+	   step, else null. */
+	const setupHint = () => (RC.config.file ? RC.setupHint() : null);
+
 	/* Hides what the filter leaves out; the elements stay, so an open to-do
 	   stays open and keeps what is typed in it. A to-do shown only for a
 	   matching subtask is marked, so the filter's hits stand out. */
@@ -620,7 +624,8 @@
 		if (shown) {
 			if (none) none.remove();
 		} else if (!none) {
-			list.appendChild(el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
+			const hint = state.tasks.length ? null : setupHint();
+			list.appendChild(hint || el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
 		}
 	}
 
@@ -657,7 +662,9 @@
 			const text = status === 0 ? t('tasks_offline')
 				: status === 503 ? t('tasks_not_read')
 					: t('worker_unreachable', { message: (data && data.error) || status });
-			RC.message(message, text, status === 503 ? 'warn' : 'error');
+			const hint = status === 503 ? setupHint() : null;
+			if (hint) message.replaceChildren(hint);
+			else RC.message(message, text, status === 503 ? 'warn' : 'error');
 			return;
 		}
 		message.replaceChildren();

@@ -277,7 +277,8 @@ container of its own; Recupero works without it.
 It has two areas behind one login: the configuration pages described
 below, and the task area under `/pwa/` (from `ui/site/pwa/`) for
 fine-tuning single to-dos. After the login a visit starts in the task area,
-or on the configuration pages as long as no CalDAV account is saved.
+or on the Status page, which lists the setup steps, until an account, a
+task list and a target calendar are saved.
 *Tasks* in the sidebar and *Settings* in the task area switch between the
 two.
 
