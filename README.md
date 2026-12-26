@@ -191,6 +191,15 @@ events into your calendar. It replans when something changes. What works:
   block. Recupero only ever changes or deletes its own blocks, and only
   conditionally (`If-None-Match`/`If-Match`): a block changed on the server
   meanwhile is read again, never overwritten.
+  - If `blocks.json` cannot be read, or a newer version of Recupero wrote
+    it, it is renamed to `blocks.json.unreadable-<time>`, and Recupero
+    writes nothing to the target calendar; the log and `status.json` say
+    so. Repair it and rename it to `blocks.json`, or delete it to start
+    anew: Recupero then finds its blocks in the calendar again, but no
+    longer knows the time spent more than a few days ago.
+  - A block that is in the calendar but cannot be read (broken data, or the
+    server fails on it) is not taken for deleted: it stays as it is until it
+    can be read, and `status.json` names it.
   - A block gets a `COLOR` (RFC 7986): the to-do's own `COLOR`, else its
     task list's `calendar-color` (Apple's iCal namespace), else none.
     `COLOR` takes a CSS3 color name, so a hex value becomes the nearest of

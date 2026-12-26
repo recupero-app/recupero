@@ -10,7 +10,7 @@
 //! A failing calendar keeps its last known events and is tried again at
 //! the next check.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Content, Event, Fallback, agent, parse_events_in};
 use recupero_config::{Account, Calendar, CalendarRole, CalendarStatus, Instance};
 
+use crate::blocks::UID_PREFIX;
 use crate::health::Heartbeat;
 use crate::redact::log;
 use crate::worker::now;
@@ -46,6 +47,10 @@ struct Known {
     range: Option<(Timestamp, Timestamp)>,
     /// Events by calendar object (href), with the object's `ETag`.
     objects: BTreeMap<String, (Option<String>, Vec<Event>)>,
+    /// Objects that are there but could not be read: the server fails on
+    /// them, or their data makes no sense. Of an object read before, the
+    /// events are still known if the server fails on it.
+    unreadable: BTreeSet<String>,
     last_success_at: Option<String>,
     error: Option<String>,
     /// What the server failed on for the objects as they are known, and
@@ -160,6 +165,12 @@ impl Calendars {
             .map(|k| k.events().collect())
     }
 
+    /// The objects of one calendar that are there but could not be read, by
+    /// href.
+    pub fn unreadable(&self, id: &str) -> BTreeSet<String> {
+        self.known.get(id).map_or_default(|k| k.unreadable.clone())
+    }
+
     /// Since when the events of one calendar are known, if its last read
     /// succeeded.
     pub fn known_from(&self, id: &str) -> Option<Timestamp> {
@@ -254,6 +265,7 @@ impl Known {
             sync_token: None,
             range: None,
             objects: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
             last_success_at: None,
             error: None,
             fallbacks: Vec::new(),
@@ -321,16 +333,27 @@ fn read(
         );
     }
 
+    // Whether the server failed on one of Recupero's blocks this time.
+    let block_failed;
     if let (true, Some((start, end))) = (covered, known.range) {
-        known.sync_token = read_changes(&client, known, &path, (start, end), &mut fallbacks)?
-            .or(collection.sync_token);
+        let (token, failed) = read_changes(&client, known, &path, (start, end), &mut fallbacks)?;
+        block_failed = failed;
+        if !block_failed {
+            known.sync_token = token.or(collection.sync_token);
+        }
     } else {
         let end = to.checked_add(MARGIN).unwrap_or(to);
         let read = client.events(&path, from, end).map_err(|e| e.to_string())?;
         fallbacks.extend(read.fallbacks);
         for (href, error) in &read.skipped {
-            log_skipped(&known.config, href, error);
+            if !known.unreadable.contains(href) {
+                log_skipped(&known.config, href, error);
+            }
         }
+        known.unreadable = read.skipped.into_iter().map(|(href, _)| href).collect();
+        block_failed = fallbacks
+            .iter()
+            .any(|f| f.skipped() && f.object.as_deref().is_some_and(is_block));
         known.objects.clear();
         for event in read.events {
             known
@@ -341,9 +364,18 @@ fn read(
                 .push(event);
         }
         known.range = Some((from, end));
-        known.sync_token = collection.sync_token;
+        known.sync_token = if block_failed {
+            None
+        } else {
+            collection.sync_token
+        };
     }
-    known.token = collection.change_token;
+    // Without a change token the next check asks for that block again.
+    known.token = if block_failed {
+        None
+    } else {
+        collection.change_token
+    };
     if fallbacks.iter().any(Fallback::expansion_broken) {
         if known.expansion_broken_at.is_none() || retry_expansion {
             known.expansion_broken_at = Some(started);
@@ -355,14 +387,16 @@ fn read(
 }
 
 /// Reads what changed in a calendar whose events are known for `range`:
-/// the objects the server lists as changed, with what it failed on.
+/// the objects the server lists as changed, with what it failed on. Returns
+/// the token for the next time and whether the server failed on one of
+/// Recupero's blocks.
 fn read_changes(
     client: &Client,
     known: &mut Known,
     path: &str,
     (start, end): (Timestamp, Timestamp),
     fallbacks: &mut Vec<Fallback>,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, bool), String> {
     // Only what changed.
     let etags: BTreeMap<String, Option<String>> = known
         .objects
@@ -379,7 +413,7 @@ fn read_changes(
         .map_err(|e| e.to_string())?;
     // What the server failed on for objects it did not send again is
     // still so.
-    let fetched: std::collections::BTreeSet<&str> = delta
+    let fetched: BTreeSet<&str> = delta
         .changed
         .iter()
         .map(|o| o.href.as_str())
@@ -400,22 +434,37 @@ fn read_changes(
     fallbacks.extend(delta.fallbacks);
     for href in &delta.removed {
         known.objects.remove(href);
+        known.unreadable.remove(href);
     }
+    known
+        .unreadable
+        .extend(delta.failed.iter().map(|(href, _)| href.clone()));
+    let block_failed = delta.failed.iter().any(|(href, _)| is_block(href));
     for object in delta.changed {
         match parse_events_in(&object.href, &object.data, start, end) {
             Ok(mut events) => {
                 for e in &mut events {
                     e.etag.clone_from(&object.etag);
                 }
+                known.unreadable.remove(&object.href);
                 known.objects.insert(object.href, (object.etag, events));
             }
             Err(error) => {
-                log_skipped(&known.config, &object.href, &error);
                 known.objects.remove(&object.href);
+                if known.unreadable.insert(object.href.clone()) {
+                    log_skipped(&known.config, &object.href, &error);
+                }
             }
         }
     }
-    Ok(delta.sync_token)
+    Ok((delta.sync_token, block_failed))
+}
+
+/// Whether the object at `href` has the name of one of Recupero's blocks.
+fn is_block(href: &str) -> bool {
+    href.rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with(UID_PREFIX))
 }
 
 /// A fallback as a log line, naming the object it is about the way the

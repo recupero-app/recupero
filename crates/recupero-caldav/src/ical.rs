@@ -243,7 +243,8 @@ fn master_vtodo(ics: &str) -> Result<Option<Vec<Property>>, ParseError> {
 
 /// The properties of every `component` (an upper-case name such as
 /// `VEVENT`) directly inside `VCALENDAR`, in order, each without those of
-/// nested components such as `VALARM`.
+/// nested components such as `VALARM`. Fails if the data ends inside one: it
+/// was cut off, and is not an object without any.
 pub(crate) fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>>, ParseError> {
     let mut stack: Vec<String> = Vec::new();
     let mut found = Vec::new();
@@ -282,6 +283,9 @@ pub(crate) fn components(ics: &str, component: &str) -> Result<Vec<Vec<Property>
                 }
             }
         }
+    }
+    if current.is_some() {
+        return Err(error(format!("ends inside a {component}")));
     }
     Ok(found)
 }
@@ -618,6 +622,18 @@ mod tests {
         let t = task(&wrap("UID:a\r\nLOCATION: Post office \r\nGEO:52.5;13.4"));
         assert_eq!(t.location.as_deref(), Some("Post office"));
         assert_eq!(t.geo.as_deref(), Some("52.5;13.4"));
+    }
+
+    #[test]
+    fn data_cut_off_inside_a_component_is_an_error() {
+        let whole = wrap("UID:a\r\nSUMMARY:x");
+        let cut = &whole[..whole.find("END:VTODO").unwrap()];
+        let error = parse_task("/a.ics", None, cut).unwrap_err();
+        assert!(error.to_string().contains("ends inside a VTODO"), "{error}");
+        // What was read completely counts, and so does an object without any.
+        let cut = whole.strip_suffix("END:VCALENDAR\r\n").unwrap_or(&whole);
+        assert!(parse_task("/a.ics", None, cut).unwrap().is_some());
+        assert_eq!(parse_events("/a.ics", &whole).unwrap(), []);
     }
 
     #[test]
