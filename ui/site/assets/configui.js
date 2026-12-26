@@ -1144,8 +1144,16 @@
 			const copy = RC.clone(before) || {};
 			if (!readForm(form, section, copy)) return;
 			if (same(copy, before) || (before === undefined && !Object.keys(copy).length)) return;
-			if (section.object) setPath(RC.config.instance, section.object, copy);
-			else Object.assign(RC.config.instance, copy);
+			if (before === undefined) {
+				setPath(RC.config.instance, section.object, copy);
+			} else {
+				// Only the form's own keys, into the object that is there: the
+				// lists below it stay the arrays their tables work on.
+				section.fields.forEach((f) => {
+					const value = getPath(copy, f.key);
+					if (!same(value, getPath(before, f.key))) setPath(before, f.key, value);
+				});
+			}
 			RC.changed();
 		};
 		form.addEventListener('change', apply);
@@ -1402,6 +1410,11 @@
 			if (status === 200) RC.status = data;
 		}
 		const forms = Array.from(main.querySelectorAll('form[data-mdp-form]'));
+		// Nothing is edited over a file that cannot be read.
+		if (RC.config.broken) {
+			forms.forEach((form) => form.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; }));
+			return;
+		}
 		spec.forEach((section, i) => {
 			const form = forms[i];
 			if (!form) return;

@@ -89,3 +89,25 @@ test('remove takes the entry out of the list', async () => {
 	assert.deepStrictEqual(rhythmIds(ui.RC), ['long']);
 	assert.strictEqual(ui.rows(LIST).length, 1);
 });
+
+test('an entry can be removed after a setting beside the list changed', async () => {
+	const ui = await openForms('planning', saved());
+	ui.type(OBJECT, 'horizon_days', '21');
+
+	ui.act(LIST, 0, 'remove');
+
+	assert.deepStrictEqual(rhythmIds(ui.RC), ['long']);
+	assert.strictEqual(ui.RC.config.instance.planning.horizon_days, 21);
+});
+
+test('an entry can be edited after a setting beside the list changed', async () => {
+	const ui = await openForms('planning', saved());
+	ui.type(OBJECT, 'horizon_days', '21');
+	ui.act(LIST, 1, 'edit');
+	ui.type(LIST, 'work_minutes', '60');
+
+	ui.submit(LIST);
+
+	assert.deepStrictEqual(rhythmIds(ui.RC), ['short', 'long']);
+	assert.strictEqual(ui.RC.config.instance.planning.rhythms[1].work_minutes, 60);
+});

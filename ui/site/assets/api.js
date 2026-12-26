@@ -100,8 +100,9 @@
 
 	// The draft survives page changes (sessionStorage), so several pages can
 	// be edited and saved at once. It remembers the hash of the file it
-	// started from, to notice changes made meanwhile.
-	RC.config = { file: null, instance: null, base: null, dirty: false };
+	// started from, to notice changes made meanwhile. `broken` is the problem
+	// of a file that cannot be read as a configuration.
+	RC.config = { file: null, instance: null, base: null, dirty: false, broken: null };
 
 	function defaultTimezone() {
 		try {
@@ -123,8 +124,12 @@
 		} catch (e) {
 			draft = null;
 		}
-		const fromFile = data.instance && typeof data.instance === 'object' ? data.instance : RC.emptyInstance();
-		if (draft && draft.instance) {
+		const readable = !!data.instance && typeof data.instance === 'object' && !Array.isArray(data.instance);
+		// A file that is there but unreadable must not look like a new
+		// installation. The forms stay off, and a draft waits for the repair.
+		RC.config.broken = data.exists && !readable ? data.error || { message: '' } : null;
+		const fromFile = readable ? data.instance : RC.emptyInstance();
+		if (draft && draft.instance && !RC.config.broken) {
 			RC.config.instance = draft.instance;
 			RC.config.base = draft.base === undefined ? null : draft.base;
 			RC.config.dirty = true;
@@ -140,6 +145,7 @@
 	};
 
 	RC.changed = function () {
+		if (RC.config.broken) return;
 		RC.config.dirty = true;
 		sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ base: RC.config.base, instance: RC.config.instance }));
 		RC.renderBar();
@@ -226,10 +232,13 @@
 		RC.message(target, RC.t('saving'));
 		const { status, data } = await RC.api('PUT', '/api/config', body);
 		if (status === 200) {
-			sessionStorage.removeItem(DRAFT_KEY);
+			// Repairing the file is no save of the draft, which stays.
+			if (!RC.config.broken) sessionStorage.removeItem(DRAFT_KEY);
+			RC.config.broken = null;
 			RC.config.base = data.hash;
 			RC.config.dirty = false;
 			RC.message(target, RC.t('saved'), 'ok');
+			RC.renderBar();
 			if (opts.onSaved) opts.onSaved(data.hash);
 			return true;
 		}
@@ -255,6 +264,19 @@
 	RC.renderBar = function () {
 		const bar = document.getElementById('rc-bar');
 		if (!bar) return;
+		if (RC.config.broken && RC.page !== 'login') {
+			const problem = RC.config.broken;
+			const message = (problem.path ? problem.path + ': ' : '') + problem.message;
+			bar.replaceChildren(
+				RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t('file_broken', { message: message }) }),
+				RC.el('div', { class: 'rc-actions' }, [
+					RC.el('a', { href: '?page=json', role: 'button', class: 'secondary', text: RC.t('file_repair') }),
+					RC.el('a', { href: '?page=history', role: 'button', class: 'secondary', text: RC.t('file_history') }),
+				]),
+			);
+			bar.hidden = false;
+			return;
+		}
 		if (!RC.config.dirty) {
 			// "Not saved yet" next to a form is out of date once saved; the
 			// bar, with its own message, goes away.
