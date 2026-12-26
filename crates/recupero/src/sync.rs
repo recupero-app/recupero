@@ -5,9 +5,10 @@
 //! them (`sync-collection`), or else the `ETag`s of all to-dos are compared.
 //! An unchanged list costs one small request. A failing source keeps its
 //! last known to-dos and is tried again at the next check; it never stops
-//! the worker.
+//! the worker. Of a source that was never read, nothing is known: its blocks
+//! are left as they are until it is (see [`Syncer::unread`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,11 @@ use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatu
 use crate::health::Heartbeat;
 use crate::redact::{self, log, object_label};
 use crate::worker::now;
+
+/// Added to the error of a source that has never been read, in the log and
+/// in `status.json`: what that means for the calendar.
+const NEVER_READ: &str =
+    "not read successfully yet, so the blocks of its to-dos are kept unchanged";
 
 /// The to-dos of one task list, as of its change token.
 #[derive(Clone)]
@@ -63,11 +69,12 @@ impl Syncer {
         }
     }
 
-    /// Changes whenever a to-do changes, appears or disappears, or the
-    /// color of its list changes.
+    /// Changes whenever a to-do changes, appears or disappears, the color of
+    /// its list changes, or a source is read for the first time.
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for (id, source) in &self.sources {
+            (id, source.last_success_at.is_some()).hash(&mut hasher);
             for task in source.tasks() {
                 (id, &task.href, &task.uid, &task.etag, &task.list_color).hash(&mut hasher);
                 if task.etag.is_none() {
@@ -76,6 +83,17 @@ impl Syncer {
             }
         }
         hasher.finish()
+    }
+
+    /// Ids of the task sources that have not been read successfully since the
+    /// start or since their configuration changed: nothing is known about
+    /// their to-dos, not even that there are none.
+    pub fn unread(&self) -> BTreeSet<&str> {
+        self.sources
+            .iter()
+            .filter(|(_, s)| s.last_success_at.is_none())
+            .map(|(id, _)| id.as_str())
+            .collect()
     }
 
     /// All known to-dos, completed ones included, with the id of their task
@@ -131,6 +149,9 @@ impl Syncer {
                     source.lists = lists;
                     source.last_success_at = Some(now());
                     source.error = None;
+                }
+                Err(error) if source.last_success_at.is_none() => {
+                    source.error = Some(format!("{error}; {NEVER_READ}"));
                 }
                 Err(error) => source.error = Some(error),
             }

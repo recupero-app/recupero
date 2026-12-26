@@ -85,6 +85,12 @@ pub struct LedgerBlock {
     /// may be the `UID` of an event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel: Option<String>,
+    /// Id of the task source the to-do was last seen in. None for travel to
+    /// or from an event, for blocks found again by their marker and for
+    /// those written before Recupero kept it, until a plan finds their to-do
+    /// (see [`Ledger::record_sources`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl LedgerBlock {
@@ -134,6 +140,31 @@ impl AvoidEntry {
     }
 }
 
+/// Where the known to-dos come from, and which task sources have been read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources<'a> {
+    /// The task source of each known to-do, by `UID`.
+    pub of: BTreeMap<&'a str, &'a str>,
+    /// The configured sources that have been read.
+    pub read: BTreeSet<&'a str>,
+    /// The configured sources that have not been read successfully yet:
+    /// nothing is known about their to-dos.
+    pub unread: BTreeSet<&'a str>,
+}
+
+impl Sources<'_> {
+    /// Whether the to-do `task`, last seen in `source`, may be in a source
+    /// that has not been read. While there is one, that also goes for a
+    /// to-do whose source is not known or no longer configured (its id may
+    /// have changed).
+    #[must_use]
+    pub fn undecided(&self, task: &str, source: Option<&str>) -> bool {
+        !self.unread.is_empty()
+            && !self.of.contains_key(task)
+            && source.is_none_or(|s| !self.read.contains(s))
+    }
+}
+
 impl Ledger {
     #[must_use]
     pub fn new(account: &str, collection: &str) -> Self {
@@ -180,6 +211,57 @@ impl Ledger {
         let mut json = serde_json::to_vec_pretty(self).expect("the ledger serialises to JSON");
         json.push(b'\n');
         write_atomic(path, &json)
+    }
+
+    /// The units whose blocks are held: their to-do may be in a task source
+    /// that has not been read yet (see [`Sources::undecided`]), so nobody
+    /// can say whether it is still open. A travel block without a source
+    /// follows the block it belongs to; without one, it is an event's.
+    #[must_use]
+    pub fn held(&self, sources: &Sources<'_>) -> BTreeSet<UnitKey> {
+        let undecided = |b: &&LedgerBlock| sources.undecided(&b.task, b.source.as_deref());
+        let mut held: BTreeSet<UnitKey> = self
+            .blocks
+            .iter()
+            .filter(|b| b.travel.is_none() || b.source.is_some())
+            .filter(undecided)
+            .map(LedgerBlock::key)
+            .collect();
+        let trips: Vec<UnitKey> = self
+            .blocks
+            .iter()
+            .filter(|b| b.travel.is_some() && b.source.is_none())
+            .map(LedgerBlock::key)
+            .filter(|k| {
+                held.contains(&UnitKey {
+                    travel: None,
+                    ..k.clone()
+                })
+            })
+            .collect();
+        held.extend(trips);
+        held
+    }
+
+    /// The units of the avoided times whose to-do may be in a task source
+    /// that has not been read yet.
+    pub fn held_avoid<'a>(
+        &'a self,
+        sources: &'a Sources<'_>,
+    ) -> impl Iterator<Item = UnitKey> + 'a {
+        self.avoid
+            .iter()
+            .filter(|a| sources.undecided(&a.task, None))
+            .map(AvoidEntry::key)
+    }
+
+    /// Notes with each block the task source its to-do is in now.
+    pub fn record_sources(&mut self, sources: &Sources<'_>) {
+        for b in &mut self.blocks {
+            if let Some(source) = sources.of.get(b.task.as_str()) {
+                b.source = Some((*source).to_owned());
+            }
+        }
     }
 
     /// Where to start reading the target calendar at `now`, so that
@@ -557,6 +639,7 @@ fn adopt(
             hash: event.recupero_hash.clone().unwrap_or_default(),
             written: (!fixed).then(|| end.duration_since(start)),
             travel,
+            source: None,
         });
     }
     adopted
@@ -692,8 +775,11 @@ const FIXED_REACH: SignedDuration = SignedDuration::from_hours(24);
 /// Takes out of `wanted` the trips the user already decided on: those in
 /// a time where the user deleted or cancelled a travel block of the same
 /// kind, and those a travel block changed by hand stands for (the nearest
-/// one of the same kind within a day). Returns those blocks' indexes in
-/// [`Ledger::blocks`] with the contexts of their trip.
+/// one of the same kind within a day). A travel block to or from an event
+/// does so even after it has ended: moved to an earlier time, it is still
+/// the trip to that event. An errand planned again needs a new trip.
+/// Returns those blocks' indexes in [`Ledger::blocks`] with the contexts
+/// of their trip.
 pub fn settle_travel(
     ledger: &Ledger,
     wanted: &mut Vec<Wanted>,
@@ -707,7 +793,7 @@ pub fn settle_travel(
     });
     let mut out = Vec::new();
     for (i, b) in ledger.blocks.iter().enumerate() {
-        if b.travel.is_none() || !b.fixed || b.end <= now {
+        if b.travel.is_none() || !b.fixed || (b.end <= now && b.source.is_some()) {
             continue;
         }
         let key = b.key();
@@ -729,19 +815,22 @@ pub fn settle_travel(
 /// by [`settle_travel`]). `keys` holds the kinds of all trips wanted,
 /// before settling: a travel block changed by hand stays while its kind is
 /// wanted, and goes, like every other travel block, when its event or
-/// block is gone. Blocks that have started are never moved or deleted.
+/// block is gone. Blocks that have started are never moved or deleted, nor
+/// are those of the units in `held` (see [`Ledger::held`]).
+/// A trip that has ended is left alone, whether it has a block or not.
 #[must_use]
 pub fn diff_travel(
     ledger: &Ledger,
     wanted: &[Wanted],
     keys: &BTreeSet<UnitKey>,
+    held: &BTreeSet<UnitKey>,
     content: &BTreeMap<UnitKey, Content>,
     now: Timestamp,
 ) -> Vec<Op> {
     let mut free: Vec<usize> = Vec::new();
     let mut deletes = Vec::new();
     for (i, b) in ledger.blocks.iter().enumerate() {
-        if b.travel.is_none() || b.end <= now {
+        if b.travel.is_none() || b.end <= now || held.contains(&b.key()) {
             continue;
         }
         if b.fixed {
@@ -757,7 +846,7 @@ pub fn diff_travel(
     let mut creates = Vec::new();
     let mut rest = Vec::new();
     // Where a block already is, it stays; its content may need writing.
-    for w in wanted {
+    for w in wanted.iter().filter(|w| w.end > now) {
         let same = free.iter().position(|&i| {
             let b = &ledger.blocks[i];
             b.key() == w.key && (b.start, b.end) == (w.start, w.end)
@@ -967,6 +1056,7 @@ fn create(
         hash,
         written: Some(span.1.duration_since(span.0)),
         travel: key.travel.map(|l| leg_name(l).to_owned()),
+        source: None,
         uid,
     });
     Ok(())
@@ -1061,6 +1151,7 @@ mod tests {
             sequence: 0,
             written: Some(end.duration_since(start)),
             travel: None,
+            source: None,
         }
     }
 
@@ -1609,7 +1700,7 @@ mod tests {
             .iter()
             .map(|k| (k.clone(), content("Travel")))
             .collect();
-        let ops = diff_travel(&l, &want, &keys, &c, ts(8, 0));
+        let ops = diff_travel(&l, &want, &keys, &none(), &c, ts(8, 0));
         assert_eq!(
             ops,
             [
@@ -1654,10 +1745,10 @@ mod tests {
         assert_eq!(settled, [(0, vec![0])]);
         let left: Vec<&str> = want.iter().map(|w| w.key.task.as_str()).collect();
         assert_eq!(left, ["c"]);
-        let ops = diff_travel(&l, &want, &keys, &BTreeMap::new(), ts(8, 0));
+        let ops = diff_travel(&l, &want, &keys, &none(), &BTreeMap::new(), ts(8, 0));
         assert!(matches!(ops.as_slice(), [Op::Create { .. }]), "{ops:?}");
         // Its event gone: the block changed by hand goes too.
-        let ops = diff_travel(&l, &[], &BTreeSet::new(), &BTreeMap::new(), ts(8, 0));
+        let ops = diff_travel(&l, &[], &none(), &none(), &BTreeMap::new(), ts(8, 0));
         assert_eq!(ops, [Op::Delete { index: 0 }]);
     }
 
@@ -1686,5 +1777,74 @@ mod tests {
             reconcile(&mut l, &[&odd], &open, &none(), ts(8, 0)).adopted,
             0
         );
+    }
+
+    #[test]
+    fn blocks_are_held_while_their_to_do_may_be_in_an_unread_source() {
+        let from = |source: &str, b: LedgerBlock| LedgerBlock {
+            source: Some(source.into()),
+            ..b
+        };
+        let (start, end) = (ts(9, 0), ts(10, 0));
+        let mut l = ledger(vec![
+            from("down", block("down", 1, start, end)),
+            from("up", block("gone", 2, start, end)),
+            // Its to-do is now known from a source that was read.
+            from("down", block("moved", 3, start, end)),
+            from("renamed", block("renamed", 4, start, end)),
+            block("old", 5, start, end),
+            travel_block("old", 6, ts(8, 40), ts(9, 0)),
+            // To an event: no block of its own.
+            travel_block("event", 7, start, end),
+        ]);
+        let mut sources = Sources {
+            of: BTreeMap::from([("moved", "up")]),
+            read: BTreeSet::from(["up"]),
+            unread: BTreeSet::from(["down"]),
+        };
+        let mut want = keys(&["down", "renamed", "old"]);
+        want.insert(trip_key("old", recupero_planner::Leg::To));
+        assert_eq!(l.held(&sources), want);
+        let ops = diff_travel(&l, &[], &none(), &want, &BTreeMap::new(), ts(8, 0));
+        assert_eq!(ops, [Op::Delete { index: 6 }]);
+
+        l.record_sources(&sources);
+        assert_eq!(l.blocks[2].source.as_deref(), Some("up"));
+        assert_eq!(l.blocks[4].source, None);
+
+        // Every source read: nothing is held.
+        sources.unread.clear();
+        assert_eq!(l.held(&sources), none());
+    }
+
+    #[test]
+    fn a_trip_that_has_ended_is_not_written_again() {
+        // The block of the first trip has ended; that of the same event's
+        // next occurrence is still to come and stays where it is.
+        let l = ledger(vec![
+            travel_block("a", 1, ts(9, 40), ts(10, 0)),
+            travel_block("a", 2, ts(14, 40), ts(15, 0)),
+        ]);
+        let want = [
+            wanted("a", ts(9, 40), ts(10, 0)),
+            wanted("a", ts(14, 40), ts(15, 0)),
+        ];
+        let keys = BTreeSet::from([want[0].key.clone()]);
+        let c = BTreeMap::from([(want[0].key.clone(), content("Travel"))]);
+        assert_eq!(diff_travel(&l, &want, &keys, &none(), &c, ts(10, 0)), []);
+    }
+
+    #[test]
+    fn a_trip_moved_earlier_by_hand_still_counts_once_it_has_ended() {
+        let mut moved = travel_block("a", 1, ts(8, 0), ts(8, 20));
+        moved.fixed = true;
+        let mut want = vec![wanted("a", ts(9, 40), ts(10, 0))];
+        settle_travel(&ledger(vec![moved.clone()]), &mut want, ts(9, 0));
+        assert_eq!(want, []);
+        // To an errand, which may have been planned again since.
+        moved.source = Some("todos".into());
+        let mut want = vec![wanted("a", ts(9, 40), ts(10, 0))];
+        settle_travel(&ledger(vec![moved]), &mut want, ts(9, 0));
+        assert_eq!(want.len(), 1);
     }
 }

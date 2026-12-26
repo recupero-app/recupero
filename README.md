@@ -205,6 +205,11 @@ events into your calendar. It replans when something changes. What works:
     reformats the event changes nothing. Alarms and `TRANSP` are not part
     of it. When the color of a to-do or its list changes, Recupero writes
     its blocks anew.
+  - While a task source has not been read successfully since the worker
+    started or its settings changed (a wrong path, a server that is down),
+    the blocks of its to-dos stay as they are and count as busy time; the
+    other sources are planned as usual. The log and `status.json` name the
+    source and the error.
   - A block you **move or edit** (time, title, a note, location, status,
     color) stays as you left it, for good. Only deleting it lets Recupero plan
     that time anew. A block that has the marker but no hash counts as
@@ -264,8 +269,9 @@ or on the configuration pages as long as no CalDAV account is saved.
 *Tasks* in the sidebar and *Settings* in the task area switch between the
 two.
 
-- **Task area:** lists the open to-dos as the worker last read them (the
-  soonest due first, with a filter) and shows and changes Recupero's
+- **Task area:** lists the open to-dos as the worker last read them (in the
+  order of their next planned block, then the soonest due first; with a
+  filter) and shows and changes Recupero's
   controls of each (`X-RECUPERO-*`: not planned, estimate, context, splitting,
   shortest part, longest block, rhythm, travel time, only on one day, time
   of day). A control that is not set says what applies instead. Durations

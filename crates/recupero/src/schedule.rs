@@ -159,8 +159,9 @@ impl Scheduler {
 
     /// Plans `tasks` (with the id of their task source) around the blocks
     /// already in the target calendar, writes the changes there and
-    /// `plan.json`, and reports the result. Uses the calendars as last read
-    /// by [`Scheduler::poll`].
+    /// `plan.json`, and reports the result. The blocks of to-dos that may be
+    /// in one of the `unread` task sources stay as they are and count as busy
+    /// time. Uses the calendars as last read by [`Scheduler::poll`].
     #[expect(
         clippy::too_many_lines,
         reason = "one pass from tasks to blocks, best read in order"
@@ -169,12 +170,14 @@ impl Scheduler {
         &mut self,
         instance: &Instance,
         tasks: &[(&str, &Task)],
+        unread: &BTreeSet<&str>,
         now: Timestamp,
     ) -> (PlanStatus, Plan) {
         let settings = settings(instance);
         let tz = settings.time_zone.clone();
         self.load_ledger(instance);
         let target = instance.target();
+        let sources = sources(instance, tasks, unread);
         let (mut open, purge, errand_keys) = self.unit_sets(instance, &tz, tasks);
 
         // Busy time, and the trips to and from events, which depend on the
@@ -194,12 +197,18 @@ impl Scheduler {
             .chain(errand_keys)
             .collect();
         open.extend(travel_keys.iter().cloned());
+        if let Some(ledger) = &self.ledger {
+            open.extend(ledger.held(&sources));
+            open.extend(ledger.held_avoid(&sources));
+        }
 
         let before = self.ledger.clone();
         let readable = self.reconcile(target, &open, &purge, now);
 
         let empty = Ledger::new("", "");
         let ledger = self.ledger.as_ref().unwrap_or(&empty);
+        // Again: blocks may have been found again by their marker.
+        let held = ledger.held(&sources);
         let units = units(instance, &tz, tasks, &ledger.spent(now), &ledger.extra());
         let keys: BTreeMap<String, UnitKey> = units
             .iter()
@@ -211,7 +220,16 @@ impl Scheduler {
             .collect();
         let uid = |key: &UnitKey| planner_uid(&uids, key);
         busy.extend(travel_busy_time(ledger, &mut trips, &travel_keys, now));
+        // What blocks changed by hand may not overlap: not held blocks, which
+        // are blocks like themselves.
+        let taken = busy.clone();
+        busy.extend(held_busy(ledger, &held, now));
         let (existing, indexes) = ledger.existing(now, uid);
+        let (existing, indexes): (Vec<_>, Vec<_>) = existing
+            .into_iter()
+            .zip(indexes)
+            .filter(|(_, i)| !held.contains(&ledger.blocks[*i].key()))
+            .unzip();
         let planned: Vec<planner::Task> = units.iter().map(|u| u.task.clone()).collect();
         let mut plan = planner::replan(
             &planned,
@@ -227,7 +245,7 @@ impl Scheduler {
         let mut content = content(&units);
         content.extend(trip_content);
 
-        let mut conflicts = plan_conflicts(&plan, &keys, ledger, &busy, now);
+        let mut conflicts = plan_conflicts(&plan, &keys, ledger, &taken, now);
         conflicts.extend(travel::overlaps(&plan, &keys, &trips));
 
         let mut writes = None;
@@ -237,6 +255,7 @@ impl Scheduler {
                 ledger,
                 &trips,
                 &travel_keys,
+                &held,
                 &content,
                 now,
             ));
@@ -244,6 +263,9 @@ impl Scheduler {
             writes = Some((target, applied));
         }
 
+        if let Some(ledger) = &mut self.ledger {
+            ledger.record_sources(&sources);
+        }
         if let Some(ledger) = &self.ledger
             && self.persist
             && self.ledger.as_ref() != before.as_ref()
@@ -570,6 +592,46 @@ fn add_errand_trips(
     trips.extend(errands);
     trips.sort_by(|a, b| (a.start, a.end, &a.key).cmp(&(b.start, b.end, &b.key)));
     content.extend(errand_content);
+}
+
+/// The task source of each to-do, and which sources have been read.
+fn sources<'a>(
+    instance: &'a Instance,
+    tasks: &[(&'a str, &'a Task)],
+    unread: &BTreeSet<&'a str>,
+) -> blocks::Sources<'a> {
+    blocks::Sources {
+        of: tasks
+            .iter()
+            .map(|&(source, t)| (t.uid.as_str(), source))
+            .collect(),
+        read: instance
+            .task_sources
+            .iter()
+            .map(|s| s.id.as_str())
+            .filter(|id| !unread.contains(id))
+            .collect(),
+        unread: unread.clone(),
+    }
+}
+
+/// The blocks of the units in `held` as busy time: they stay where they
+/// are, and the planner knows nothing else about them.
+fn held_busy<'a>(
+    ledger: &'a Ledger,
+    held: &'a BTreeSet<UnitKey>,
+    now: Timestamp,
+) -> impl Iterator<Item = planner::Busy> + 'a {
+    ledger
+        .blocks
+        .iter()
+        .filter(move |b| b.end > now && held.contains(&b.key()))
+        .map(|b| planner::Busy {
+            start: b.start,
+            end: b.end,
+            budget_of: Vec::new(),
+            travel: b.travel.is_some(),
+        })
 }
 
 /// The busy time of travel: the trips to and from events, less those the
@@ -917,6 +979,8 @@ mod tests {
     use recupero_config::parse;
     use recupero_planner::Split;
 
+    use crate::caldav_stub::Stub;
+    use crate::sync::Syncer;
     use crate::units::remaining;
 
     /// The open tasks as the planner sees them.
@@ -1111,6 +1175,7 @@ mod tests {
                 hash: String::new(),
                 written: None,
                 travel: None,
+                source: None,
             });
         }
         let mut meeting = event(
@@ -1381,6 +1446,243 @@ mod tests {
         assert_eq!(json["tasks"][0]["planned_minutes"], 60);
     }
 
+    /// Two task sources, `first` and `second`, and a target calendar on a
+    /// server in memory, with what a worker keeps between its runs.
+    struct World {
+        stub: Stub,
+        dir: tempfile::TempDir,
+        instance: Instance,
+        syncer: Syncer,
+        scheduler: Scheduler,
+    }
+
+    impl World {
+        /// Each source has two to-dos of an hour, ranked `first-1`,
+        /// `second-1`, `first-2`, `second-2`.
+        fn new() -> Self {
+            let stub = Stub::start(&[
+                ("/first/", "VTODO"),
+                ("/second/", "VTODO"),
+                ("/cal/", "VEVENT"),
+            ]);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("pw"), "x\n").unwrap();
+            let instance = parse(
+                json!({
+                    "schema_version": 1, "timezone": "UTC",
+                    "accounts": [{"id": "home", "type": "caldav", "url": stub.url(),
+                                  "username": "alex", "password": {"secret_file": "pw"}}],
+                    "task_sources": [
+                        {"id": "first", "account": "home", "collection": "/first/"},
+                        {"id": "second", "account": "home", "collection": "/second/"}
+                    ],
+                    "calendars": [{"id": "main", "account": "home",
+                                   "collection": "/cal/", "role": "target"}]
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            let world = Self {
+                syncer: Syncer::new(dir.path()),
+                scheduler: Scheduler::new(dir.path(), dir.path()),
+                stub,
+                dir,
+                instance,
+            };
+            world.add_task("/first/", "first-1", 1);
+            world.add_task("/second/", "second-1", 2);
+            world.add_task("/first/", "first-2", 3);
+            world.add_task("/second/", "second-2", 4);
+            world
+        }
+
+        fn add_task(&self, path: &str, uid: &str, priority: u8) {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+                 UID:{uid}\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:{uid}\r\n\
+                 PRIORITY:{priority}\r\nESTIMATED-DURATION:PT1H\r\n\
+                 END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            self.stub.put(path, &format!("{uid}.ics"), &ics);
+        }
+
+        /// The worker starts again: it knows what is on disk only.
+        fn restart(&mut self) {
+            self.syncer = Syncer::new(self.dir.path());
+            self.scheduler = Scheduler::new(self.dir.path(), self.dir.path());
+        }
+
+        fn run(&mut self, now: Timestamp) -> (recupero_config::SyncStatus, PlanStatus) {
+            let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+            let sync = self.syncer.run(&self.instance, &heartbeat);
+            self.scheduler.poll(&self.instance, now, &heartbeat);
+            let (plan, _) = self.scheduler.plan(
+                &self.instance,
+                &self.syncer.tasks(),
+                &self.syncer.unread(),
+                now,
+            );
+            assert_eq!(plan.writes.as_ref().unwrap().error, None);
+            (sync, plan)
+        }
+
+        /// The ledger's blocks of the to-dos whose `UID` starts with
+        /// `prefix`, as saved.
+        fn blocks(&self, prefix: &str) -> Vec<blocks::LedgerBlock> {
+            Ledger::load(&self.dir.path().join(LEDGER_FILE_NAME), "home", "/cal/")
+                .blocks
+                .into_iter()
+                .filter(|b| b.task.starts_with(prefix))
+                .collect()
+        }
+    }
+
+    fn monday(h: i8, m: i8) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(date(2027, 1, 4).at(h, m, 0, 0))
+            .unwrap()
+    }
+
+    #[test]
+    fn blocks_of_a_source_not_read_yet_are_kept_and_planned_around() {
+        // Arrange: blocks of both sources; that of first-1 has ended.
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        let before = world.blocks("first");
+        assert_eq!(before.len(), 2, "{before:?}");
+        assert!(before.iter().all(|b| b.source.as_deref() == Some("first")));
+        let now = before[0].end;
+        assert!(before[1].start > now);
+        let on_server = world.stub.objects("/cal/");
+
+        // Act: after a restart the first source cannot be read, and the
+        // second one has a new, urgent to-do.
+        world.stub.rename("/first/", "/moved/");
+        world.add_task("/second/", "second-3", 1);
+        world.restart();
+        let (sync, _) = world.run(now);
+
+        // Assert
+        assert_eq!(world.blocks("first"), before);
+        let after = world.stub.objects("/cal/");
+        for b in &before {
+            assert_eq!(after.get(&b.href), on_server.get(&b.href));
+        }
+        let others = world.blocks("second");
+        assert!(others.iter().any(|b| b.task == "second-3"), "{others:?}");
+        for b in &others {
+            assert!(
+                b.end <= before[1].start || b.start >= before[1].end,
+                "{b:?} overlaps {:?}",
+                before[1]
+            );
+        }
+        let held = sync.sources.iter().find(|s| s.id == "first").unwrap();
+        let error = held.error.as_deref().unwrap();
+        assert!(error.contains("HTTP 404"), "{error}");
+        assert!(error.contains("blocks of its to-dos are kept"), "{error}");
+        assert!(sync.error.unwrap().starts_with("task source \"first\""));
+    }
+
+    #[test]
+    fn a_corrected_path_goes_on_without_duplicate_blocks() {
+        // Arrange: the path of the first source is wrong for one run.
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        let before = world.blocks("");
+        let now = world.blocks("first")[0].end;
+        let good = world.instance.clone();
+        world.instance.task_sources[0].collection = Some("/wrong/".into());
+        let (_, status) = world.run(now);
+        assert_eq!(status.writes.unwrap().deleted, 0);
+
+        // Act
+        world.instance = good;
+        let (sync, status) = world.run(now);
+
+        // Assert
+        assert_eq!(sync.error, None);
+        let writes = status.writes.unwrap();
+        assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+        assert_eq!(world.blocks(""), before);
+    }
+
+    #[test]
+    fn a_ledger_without_sources_is_held_and_then_gains_them() {
+        // Arrange: a ledger as written before it kept the source.
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        let path = world.dir.path().join(LEDGER_FILE_NAME);
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for block in old["blocks"].as_array_mut().unwrap() {
+            block.as_object_mut().unwrap().remove("source").unwrap();
+        }
+        std::fs::write(&path, old.to_string()).unwrap();
+        let before = world.blocks("first");
+        assert!(before.iter().all(|b| b.source.is_none()));
+        let now = before[0].end;
+
+        // Act and assert: held while the first source cannot be read; the
+        // blocks of the other one gain their source.
+        world.stub.rename("/first/", "/moved/");
+        world.restart();
+        world.run(now);
+        assert_eq!(world.blocks("first"), before);
+        let others = world.blocks("second");
+        assert!(others.iter().all(|b| b.source.as_deref() == Some("second")));
+
+        // Read again: they gain it too.
+        world.stub.rename("/moved/", "/first/");
+        world.run(now);
+        let after = world.blocks("first");
+        assert_eq!(after.len(), before.len());
+        assert!(after.iter().all(|b| b.source.as_deref() == Some("first")));
+    }
+
+    #[test]
+    fn a_source_taken_out_of_the_configuration_loses_its_blocks() {
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        world.stub.rename("/first/", "/moved/");
+        world.instance.task_sources.remove(0);
+        world.run(monday(7, 0));
+        assert_eq!(world.blocks("first"), []);
+        assert_eq!(world.blocks("second").len(), 2);
+    }
+
+    #[test]
+    fn replanning_after_a_trip_writes_no_second_travel_block() {
+        // Arrange: an event from 10:00 to 11:00 with a way there and back.
+        let mut world = World::new();
+        world.instance.planning.travel.enabled = true;
+        world.instance.planning.travel.default_minutes = 5;
+        world.stub.put(
+            "/cal/",
+            "dentist.ics",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
+             UID:dentist\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270104T100000Z\r\n\
+             DTEND:20270104T110000Z\r\nSUMMARY:Dentist\r\nLOCATION:Main Street 1\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        world.run(monday(7, 0));
+        let before = world.blocks("dentist");
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        // Act: during the event, after it, and after the way back.
+        world.run(monday(10, 30));
+        world.run(monday(11, 2));
+        world.run(monday(11, 30));
+        world.run(monday(11, 31));
+
+        // Assert
+        assert_eq!(world.blocks("dentist"), before);
+        let travel = |(_, ics): &&(u64, String)| ics.contains("X-RECUPERO-TRAVEL");
+        let on_server = world.stub.objects("/cal/");
+        assert_eq!(on_server.values().filter(travel).count(), 2);
+    }
+
     /// Plans the sandbox scenario `full-week` (seed date 2027-03-28, the
     /// day the clocks change); see crates/recupero-caldav/tests/sandbox.rs.
     #[cfg(feature = "sandbox-tests")]
@@ -1388,8 +1690,6 @@ mod tests {
     #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
     fn plans_the_full_week_sandbox() {
         use std::time::Duration;
-
-        use crate::sync::Syncer;
 
         let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         if env("RECUPERO_SANDBOX_SCENARIO").as_deref() != Some("full-week") {
@@ -1458,7 +1758,7 @@ mod tests {
         let mut scheduler = Scheduler::new(dir.path(), dir.path());
         let now = local(seed, 7, 0);
         scheduler.poll(&instance, now, &heartbeat);
-        let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
+        let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
         assert_eq!(status.error, None, "{status:?}");
         assert!(dir.path().join(PLAN_FILE_NAME).is_file());
 
@@ -1543,8 +1843,6 @@ mod tests {
 
         use recupero_caldav::{Client, Condition, agent};
 
-        use crate::sync::Syncer;
-
         let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         if env("RECUPERO_SANDBOX_SCENARIO").is_some_and(|s| s != "default") {
             return;
@@ -1593,7 +1891,7 @@ mod tests {
             let sync = syncer.run(&instance, &heartbeat);
             assert_eq!(sync.error, None, "{sync:?}");
             let changed = scheduler.poll(&instance, now, &heartbeat);
-            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
+            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
             assert_eq!(status.error, None, "{status:?}");
             (changed, status, plan)
         };
@@ -1736,7 +2034,7 @@ mod tests {
                 Condition::Matches(object.etag.as_deref().unwrap()),
             )
             .unwrap();
-        let (status, _) = scheduler.plan(&instance, &syncer.tasks(), now);
+        let (status, _) = scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
         let writes = status.writes.unwrap();
         assert_eq!(writes.conflicts, 1, "{writes:?}");
         assert!(
@@ -1784,7 +2082,8 @@ mod tests {
         let later = end;
         let planned = |scheduler: &mut Scheduler| {
             scheduler.poll(&instance, later, &heartbeat);
-            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), later);
+            let (status, plan) =
+                scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), later);
             assert_eq!(status.error, None, "{status:?}");
             plan.tasks
                 .iter()
@@ -1870,7 +2169,7 @@ mod tests {
             let sync = syncer.run(&instance, &heartbeat);
             assert_eq!(sync.error, None, "{sync:?}");
             scheduler.poll(&instance, now, &heartbeat);
-            let (status, _) = scheduler.plan(&instance, &syncer.tasks(), now);
+            let (status, _) = scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
             assert_eq!(status.error, None, "{status:?}");
             let writes = status.writes.clone().unwrap();
             assert_eq!(writes.conflicts, 0, "{writes:?}");
@@ -2138,7 +2437,7 @@ mod tests {
             let sync = syncer.run(&instance, &heartbeat);
             assert_eq!(sync.error, None, "{sync:?}");
             scheduler.poll(&instance, now, &heartbeat);
-            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), now);
+            let (status, plan) = scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
             assert_eq!(status.error, None, "{status:?}");
             let writes = status.writes.clone().unwrap();
             assert_eq!(writes.conflicts, 0, "{writes:?}");
