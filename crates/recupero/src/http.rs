@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::redact::log;
+
 /// Longest request line or header line.
 const MAX_LINE: usize = 8 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -117,10 +119,12 @@ where
     let bound = listener.local_addr()?;
     let handler = Arc::new(handler);
     let active = Arc::new(AtomicUsize::new(0));
+    let server = name.to_owned();
     thread::Builder::new().name(name.into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 active.fetch_sub(1, Ordering::SeqCst);
+                log!("warning: {server}: too many connections, answered 503");
                 let _ = write_response(&stream, &Response::empty(503), REFUSE_DEADLINE);
                 continue;
             }
@@ -129,13 +133,16 @@ where
             let slot = Slot(Arc::clone(&active));
             // If the thread cannot be spawned, the closure and with it the
             // slot are dropped here.
-            let _ = thread::Builder::new()
+            let spawned = thread::Builder::new()
                 .name("api-request".into())
                 .spawn(move || {
                     let _slot = slot;
                     // A failed request only concerns its client.
                     let _ = handle(&stream, deadlines, handler.as_ref());
                 });
+            if let Err(e) = spawned {
+                log!("warning: {server}: cannot handle a request: {e}");
+            }
         }
     })?;
     Ok(bound)

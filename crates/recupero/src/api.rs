@@ -179,6 +179,9 @@ impl Shared {
 
     /// Deletes the temporary calendars whose time is up, or all of them.
     pub fn expire_previews(&self, all: bool) {
+        // A calendar that could not be deleted stays and is tried again
+        // after this.
+        const RETRY_AFTER: Duration = Duration::from_mins(10);
         let now = Instant::now();
         let expired: Vec<TempCalendar> = {
             let mut previews = lock(&self.previews);
@@ -188,12 +191,15 @@ impl Shared {
             *previews = kept;
             gone
         };
-        for preview in expired {
-            self.delete_calendar(&preview);
+        for mut preview in expired {
+            if self.delete_calendar(&preview).is_err() {
+                preview.expires = now + RETRY_AFTER;
+                lock(&self.previews).push(preview);
+            }
         }
     }
 
-    fn delete_calendar(&self, preview: &TempCalendar) {
+    fn delete_calendar(&self, preview: &TempCalendar) -> Result<(), String> {
         // The client's own error names the secret file: it stays out of the
         // log, which only says that the account cannot be used.
         let Ok(client) = client(&self.agent, &self.secrets_dir, &preview.account) else {
@@ -201,15 +207,21 @@ impl Shared {
                 "warning: cannot delete preview calendar {}: its account cannot be used",
                 preview.id
             );
-            return;
+            return Err("its account cannot be used".to_owned());
         };
         match client.delete_collection(&preview.path) {
-            Ok(()) => log!("preview calendar {} deleted", preview.id),
-            Err(e) => log!(
-                "warning: cannot delete preview calendar {}: {}",
-                preview.id,
-                log_error(&e)
-            ),
+            Ok(()) => {
+                log!("preview calendar {} deleted", preview.id);
+                Ok(())
+            }
+            Err(e) => {
+                let cause = log_error(&e);
+                log!(
+                    "warning: cannot delete preview calendar {}: {cause}",
+                    preview.id
+                );
+                Err(cause)
+            }
         }
     }
 
@@ -296,7 +308,11 @@ pub fn serve(addr: SocketAddr, shared: &Arc<Shared>, key: String) -> io::Result<
         {
             return error(401, "missing or wrong API key");
         }
-        route(&server, &request)
+        let response = route(&server, &request);
+        if let Some(line) = failure_line(&request.method, &request.path, &response) {
+            log!("{line}");
+        }
+        response
     })?;
     let cleaner = Arc::clone(shared);
     thread::Builder::new()
@@ -308,6 +324,19 @@ pub fn serve(addr: SocketAddr, shared: &Arc<Shared>, key: String) -> io::Result<
             }
         })?;
     Ok(bound)
+}
+
+/// The log line for a 5xx answer: the request's method and path and the
+/// cause the answer names, never a request's body or headers.
+fn failure_line(method: &str, path: &str, response: &Response) -> Option<String> {
+    (response.status >= 500).then(|| {
+        let cause = serde_json::from_slice::<ApiError>(&response.body)
+            .map_or_else(|_| "no cause given".to_owned(), |e| e.error);
+        format!(
+            "error: API {method} {path} answered {}: {cause}",
+            response.status
+        )
+    })
 }
 
 /// How often expired preview calendars are looked for.
@@ -370,10 +399,13 @@ fn route(shared: &Shared, request: &Request) -> Response {
                     .map(|i| previews.remove(i))
             };
             match found {
-                Some(preview) => {
-                    shared.delete_calendar(&preview);
-                    Response::empty(204)
-                }
+                Some(preview) => match shared.delete_calendar(&preview) {
+                    Ok(()) => Response::empty(204),
+                    Err(cause) => {
+                        lock(&shared.previews).push(preview);
+                        error(502, format!("cannot delete the preview calendar: {cause}"))
+                    }
+                },
                 None => error(404, "no such preview calendar"),
             }
         }
@@ -1444,6 +1476,50 @@ mod tests {
         assert_eq!(status, 422);
         let e: ApiError = serde_json::from_str(&answer).unwrap();
         assert_eq!(e.path.as_deref(), Some("/timezone"));
+    }
+
+    #[test]
+    fn a_handler_error_makes_a_log_line() {
+        let failed = error(502, "cannot write the to-do: PUT: HTTP 500");
+        assert_eq!(
+            failure_line("PUT", "/v1/tasks/a/controls", &failed).as_deref(),
+            Some(
+                "error: API PUT /v1/tasks/a/controls answered 502: cannot write the to-do: PUT: HTTP 500"
+            )
+        );
+        assert_eq!(failure_line("GET", "/v1/plan", &error(404, "x")), None);
+    }
+
+    #[test]
+    fn a_failed_delete_of_a_preview_calendar_can_be_repeated() {
+        // Arrange: the server refuses the first delete.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let server = TestServer::start(move |_| {
+            Reply::status(
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    500
+                } else {
+                    204
+                },
+            )
+        });
+        let (dir, shared, addr) = start();
+        std::fs::write(dir.path().join("pw"), password()).unwrap();
+        lock(&shared.previews).push(TempCalendar {
+            id: "ff".to_owned(),
+            account: serde_json::from_value(account("home", &server.url(), "pw")).unwrap(),
+            path: "/cal/u/recupero-preview-ff/".to_owned(),
+            expires: Instant::now() + Duration::from_hours(1),
+        });
+
+        // Act
+        let (first, answer) = call(addr, "DELETE", "/v1/preview/ff", "");
+        let (second, _) = call(addr, "DELETE", "/v1/preview/ff", "");
+
+        // Assert
+        assert_eq!((first, second), (502, 204), "{answer}");
+        assert!(answer.contains("HTTP 500"), "{answer}");
+        assert_eq!(call(addr, "DELETE", "/v1/preview/ff", "").0, 404);
     }
 
     #[test]

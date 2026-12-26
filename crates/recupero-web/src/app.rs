@@ -102,12 +102,54 @@ pub fn router(app: Arc<App>) -> Router {
             allowed_host,
         ))
         .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn(log_failures))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
 
+/// Why an answer is a 5xx, for the log.
+#[derive(Clone)]
+struct Cause(String);
+
+/// Like [`fail`], with a cause for the log that says more than `message`.
+fn fail_because(status: StatusCode, message: &str, cause: String) -> Response {
+    let mut response = fail(status, message);
+    response.extensions_mut().insert(Cause(cause));
+    response
+}
+
+/// The log line for a 5xx answer: the request's method and path and the
+/// cause, never a request's body or headers.
+fn failure_line(method: &str, path: &str, status: StatusCode, cause: &str) -> Option<String> {
+    status.is_server_error().then(|| {
+        format!(
+            "error: {method} {path} answered {}: {cause}",
+            status.as_u16()
+        )
+    })
+}
+
+/// Writes the line of [`failure_line`] for every 5xx answer.
+async fn log_failures(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = next.run(request).await;
+    let cause = response
+        .extensions()
+        .get::<Cause>()
+        .map_or("passed on from the worker", |c| c.0.as_str());
+    if let Some(line) = failure_line(method.as_str(), &path, response.status(), cause) {
+        eprintln!("{line}");
+    }
+    response
+}
+
 fn fail(status: StatusCode, message: &str) -> Response {
-    (status, axum::Json(json!({ "error": message }))).into_response()
+    let mut response = (status, axum::Json(json!({ "error": message }))).into_response();
+    if status.is_server_error() {
+        response.extensions_mut().insert(Cause(message.to_owned()));
+    }
+    response
 }
 
 /// A JSON request body as axum reads it: within the route's body limit
@@ -324,15 +366,11 @@ async fn login(
             fail(StatusCode::UNAUTHORIZED, "wrong token or code")
         }
         Err(LoginError::Locked(wait)) => too_many("too many failed logins; try again later", wait),
-        Err(LoginError::Unsaved) => {
-            eprintln!(
-                "error: login refused: the used TOTP step cannot be saved in the state directory"
-            );
-            fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the login cannot be saved; try again with the next code",
-            )
-        }
+        Err(LoginError::Unsaved) => fail_because(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the login cannot be saved; try again with the next code",
+            "login refused: the used TOTP step cannot be saved in the state directory".to_owned(),
+        ),
     }
 }
 
@@ -697,8 +735,7 @@ async fn widget(
     let ((status_code, status), (plan_code, plan)) = match result {
         Ok(Ok(answers)) => answers,
         Ok(Err(e)) => {
-            eprintln!("error: widget: {e}");
-            return fail(StatusCode::BAD_GATEWAY, "the worker is not reachable");
+            return fail_because(StatusCode::BAD_GATEWAY, "the worker is not reachable", e);
         }
         Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"),
     };
@@ -765,4 +802,22 @@ async fn versions(State(app): State<Arc<App>>) -> Response {
         "worker": worker.as_ref().map(|w| &w.version),
         "worker_reported_at": worker.as_ref().map(|w| &w.reported_at),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_error_makes_a_log_line() {
+        let line = failure_line("GET", "/api/plan", StatusCode::BAD_GATEWAY, "no worker");
+        assert_eq!(
+            line.as_deref(),
+            Some("error: GET /api/plan answered 502: no worker")
+        );
+        assert_eq!(
+            failure_line("GET", "/api/plan", StatusCode::NOT_FOUND, "x"),
+            None
+        );
+    }
 }
