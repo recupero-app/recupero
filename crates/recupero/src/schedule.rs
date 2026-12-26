@@ -53,6 +53,8 @@ pub struct Scheduler {
     /// [`Calendars::fingerprint`] after the last read.
     fingerprint: Option<u64>,
     last_write_at: Option<String>,
+    /// Tells a write phase that the worker is to stop.
+    heartbeat: Heartbeat,
     /// Whether the scheduler writes: blocks to the target calendar, the
     /// ledger and `plan.json`. A preview reads only.
     persist: bool,
@@ -100,7 +102,13 @@ impl Scheduler {
             unreadable: BTreeSet::new(),
             fingerprint: None,
             last_write_at: None,
+            heartbeat: Heartbeat::new(std::time::Duration::MAX),
         }
+    }
+
+    /// Lets `heartbeat` tell a write phase that the worker is to stop.
+    pub fn attend(&mut self, heartbeat: &Heartbeat) {
+        self.heartbeat = heartbeat.clone();
     }
 
     /// The `CATEGORIES` of the events as last read, one list per event;
@@ -297,12 +305,8 @@ impl Scheduler {
         if let Some(ledger) = &self.ledger
             && self.persist
             && self.ledger.as_ref() != before.as_ref()
-            && let Err(error) = ledger.save(&self.ledger_path)
         {
-            log!(
-                "warning: cannot write {}: {error}",
-                self.ledger_path.display()
-            );
+            save_ledger(ledger, &self.ledger_path);
         }
 
         let write_status = writes.map(|(target, applied)| {
@@ -468,7 +472,9 @@ impl Scheduler {
         match client(&self.agent, &self.secrets_dir, instance, target) {
             Ok(client) => {
                 let ledger = self.ledger.as_mut().expect("loaded with a target");
-                blocks::apply(&client, ledger, ops, content, now)
+                let path = &self.ledger_path;
+                let save = |ledger: &Ledger| save_ledger(ledger, path);
+                blocks::apply(&client, ledger, ops, content, now, &self.heartbeat, save)
             }
             Err(error) => blocks::Applied {
                 error: Some(error),
@@ -544,6 +550,12 @@ impl Scheduler {
                 applied.deleted
             );
         }
+        if applied.postponed > 0 {
+            log!(
+                "target calendar: {} write(s) postponed, the worker stops",
+                applied.postponed
+            );
+        }
         if !applied.conflicts.is_empty() {
             log!(
                 "target calendar: {} block(s) changed on the server meanwhile; reading again",
@@ -599,6 +611,12 @@ impl Scheduler {
                 }
             }
         }
+    }
+}
+
+fn save_ledger(ledger: &Ledger, path: &Path) {
+    if let Err(error) = ledger.save(path) {
+        log!("warning: cannot write {}: {error}", path.display());
     }
 }
 
@@ -1765,6 +1783,69 @@ mod tests {
             assert!(sync.error.unwrap().contains("fails on 1 to-do(s)"));
             assert_eq!(!world.syncer.unread().is_empty(), restart);
         }
+    }
+
+    #[test]
+    fn a_stop_while_writing_leaves_a_ledger_of_what_was_written() {
+        // Arrange: the writes of the second plan delete, move and create
+        // blocks; each looks at the ledger on disk as a kill would leave it.
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        world.stub.remove("/first/", "first-1.ics");
+        world.stub.remove("/second/", "second-2.ics");
+        world.add_task("/second/", "second-0", 1);
+        world.add_task("/second/", "second-9", 9);
+        let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+        world.scheduler.attend(&heartbeat);
+        let ledger = world.dir.path().join(LEDGER_FILE_NAME);
+        let hrefs = move || -> BTreeSet<String> {
+            let ledger = Ledger::load(&ledger, "home", "/cal/", false).unwrap();
+            ledger.blocks.into_iter().map(|b| b.href).collect()
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let on_disk = hrefs.clone();
+        let stop_at = 3;
+        world.stub.fail(move |request| {
+            if matches!(request.method.as_str(), "PUT" | "DELETE") {
+                let mut log = log.lock().unwrap();
+                log.push((request.method.clone(), request.path.clone(), on_disk()));
+                if log.len() == stop_at {
+                    heartbeat.stop();
+                }
+            }
+            None
+        });
+
+        // Act
+        let (_, plan) = world.run(monday(7, 0));
+
+        // Assert: the write under way was finished, and no other sent.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), stop_at);
+        let on_server = |world: &World| -> BTreeSet<String> {
+            world.stub.objects("/cal/").into_keys().collect()
+        };
+        assert_eq!(hrefs(), on_server(&world));
+        for pair in seen.windows(2) {
+            let (method, path, _) = &pair[0];
+            assert_eq!(pair[1].2.contains(path), method == "PUT");
+        }
+        assert!(seen.iter().any(|(method, ..)| method == "DELETE"));
+        assert!(seen.iter().any(|(method, ..)| method == "PUT"));
+        let writes = plan.writes.unwrap();
+        assert_eq!(writes.created + writes.updated + writes.deleted, 3);
+
+        // The next start makes up for the rest, without duplicates.
+        world.stub.recover();
+        world.restart();
+        let (_, plan) = world.run(monday(7, 0));
+        let writes = plan.writes.unwrap();
+        assert!(writes.created + writes.updated + writes.deleted > 0);
+        assert_eq!(hrefs(), on_server(&world));
+        let (_, plan) = world.run(monday(7, 0));
+        let writes = plan.writes.unwrap();
+        assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
     }
 
     #[test]
