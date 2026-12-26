@@ -162,6 +162,12 @@ struct Stored {
     totp_secret: Option<String>,
 }
 
+/// Shortest login token the operator may supply, in characters.
+const MIN_TOKEN_CHARS: usize = 16;
+
+/// Shortest TOTP secret the operator may supply: 128 bits (RFC 4226).
+const MIN_TOTP_BYTES: usize = 16;
+
 fn read_secret(path: &Path) -> io::Result<String> {
     let text = fs::read_to_string(path)?;
     let text = text.trim();
@@ -259,10 +265,15 @@ impl Login {
         let mut generated = Vec::new();
 
         let token_hash = if let Some(path) = token_file {
-            sha256(
-                &read_secret(path)
-                    .map_err(|e| format!("cannot read token file {}: {e}", path.display()))?,
-            )
+            let token = read_secret(path)
+                .map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
+            if token.chars().count() < MIN_TOKEN_CHARS {
+                return Err(format!(
+                    "the token in {} is too short: at least {MIN_TOKEN_CHARS} characters are needed",
+                    path.display()
+                ));
+            }
+            sha256(&token)
         } else if let Some(hash) = &stored.token_sha256 {
             let bytes: Vec<u8> = (0..hash.len())
                 .step_by(2)
@@ -283,11 +294,19 @@ impl Login {
         };
 
         let totp = if let Some(path) = totp_file {
-            base32_decode(
+            let secret = base32_decode(
                 &read_secret(path)
                     .map_err(|e| format!("cannot read TOTP file {}: {e}", path.display()))?,
             )
-            .ok_or_else(|| format!("{} holds no base32 TOTP secret", path.display()))?
+            .ok_or_else(|| format!("{} holds no base32 TOTP secret", path.display()))?;
+            if secret.len() < MIN_TOTP_BYTES {
+                return Err(format!(
+                    "the TOTP secret in {} is too short: at least {MIN_TOTP_BYTES} bytes \
+                     (26 base32 characters) are needed",
+                    path.display()
+                ));
+            }
+            secret
         } else if let Some(secret) = &stored.totp_secret {
             base32_decode(secret)
                 .ok_or_else(|| format!("{} holds no valid TOTP secret", state_path.display()))?
@@ -708,7 +727,7 @@ mod tests {
     fn a_used_code_stays_used_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let token = dir.path().join("token");
-        fs::write(&token, "tok\n").unwrap();
+        fs::write(&token, "token-of-16-char\n").unwrap();
         let totp_file = dir.path().join("totp");
         let secret = &random(20);
         fs::write(&totp_file, base32(secret)).unwrap();
@@ -722,7 +741,10 @@ mod tests {
         let code = |s| format!("{:06}", totp(secret, s));
 
         let auth = start();
-        assert!(auth.login(HOME, "tok", &code(step), step).is_ok());
+        assert!(
+            auth.login(HOME, "token-of-16-char", &code(step), step)
+                .is_ok()
+        );
         let kept = fs::read_to_string(dir.path().join(STEP_FILE)).unwrap();
         assert_eq!(kept.trim(), "1000");
         #[cfg(unix)]
@@ -740,18 +762,21 @@ mod tests {
         // also while they are still in the window.
         let auth = start();
         assert_eq!(
-            auth.login(HOME, "tok", &code(step), step),
+            auth.login(HOME, "token-of-16-char", &code(step), step),
             Err(LoginError::Wrong)
         );
         assert_eq!(
-            auth.login(HOME, "tok", &code(step - 1), step),
+            auth.login(HOME, "token-of-16-char", &code(step - 1), step),
             Err(LoginError::Wrong)
         );
         // The next code works.
-        assert!(auth.login(HOME, "tok", &code(step + 1), step).is_ok());
+        assert!(
+            auth.login(HOME, "token-of-16-char", &code(step + 1), step)
+                .is_ok()
+        );
         drop(auth);
         assert_eq!(
-            start().login(HOME, "tok", &code(step + 1), step + 1),
+            start().login(HOME, "token-of-16-char", &code(step + 1), step + 1),
             Err(LoginError::Wrong)
         );
 
@@ -760,15 +785,18 @@ mod tests {
         let auth = start();
         for _ in 0..crate::throttle::FREE_FAILURES {
             assert_eq!(
-                auth.login(ATTACKER, "tok", &code(step + 1), step + 1),
+                auth.login(ATTACKER, "token-of-16-char", &code(step + 1), step + 1),
                 Err(LoginError::Wrong)
             );
         }
         assert!(matches!(
-            auth.login(ATTACKER, "tok", &code(step + 2), step + 1),
+            auth.login(ATTACKER, "token-of-16-char", &code(step + 2), step + 1),
             Err(LoginError::Locked(_))
         ));
-        assert!(auth.login(HOME, "tok", &code(step + 2), step + 1).is_ok());
+        assert!(
+            auth.login(HOME, "token-of-16-char", &code(step + 2), step + 1)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -820,11 +848,30 @@ mod tests {
         assert_eq!(first.totp, again.totp);
 
         let token = dir.path().join("token");
-        fs::write(&token, "given-token\n").unwrap();
+        fs::write(&token, "given-token-0016\n").unwrap();
         let totp_file = dir.path().join("totp");
-        fs::write(&totp_file, "MZXW6YTBOI\n").unwrap();
+        fs::write(&totp_file, base32(b"0123456789abcdef")).unwrap();
         let given = Login::setup(Some(&token), Some(&totp_file), dir.path()).unwrap();
-        assert_eq!(given.token_hash, sha256("given-token"));
-        assert_eq!(given.totp, b"foobar");
+        assert_eq!(given.token_hash, sha256("given-token-0016"));
+        assert_eq!(given.totp, b"0123456789abcdef");
+    }
+
+    #[test]
+    fn a_supplied_secret_below_the_minimum_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        let totp = dir.path().join("totp");
+        let setup = |token_text: &str, secret: &[u8]| {
+            fs::write(&token, token_text).unwrap();
+            fs::write(&totp, base32(secret)).unwrap();
+            Login::setup(Some(&token), Some(&totp), dir.path()).map(|_| ())
+        };
+
+        let error = setup("fifteen-chars-x\n", &[7; 16]).unwrap_err();
+        assert!(error.contains("at least 16 characters"), "{error}");
+        assert!(!error.contains("fifteen"), "{error}");
+        let error = setup("sixteen-chars-xx\n", &[7; 15]).unwrap_err();
+        assert!(error.contains("at least 16 bytes"), "{error}");
+        assert_eq!(setup("sixteen-chars-xx\n", &[7; 16]), Ok(()));
     }
 }
