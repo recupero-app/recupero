@@ -17,6 +17,10 @@ use ureq::Agent;
 /// The widget token of a UI started with a worker for the widget.
 const WIDGET_TOKEN: &str = "widget-token-0123456789abcdef0123456789";
 
+/// A file of the test site; its "compressed copies" are only other bytes,
+/// shorter ones.
+const APP_JS: &str = "console.log(\"the file as it is\");";
+
 struct Running {
     _dir: tempfile::TempDir,
     config: PathBuf,
@@ -69,6 +73,17 @@ fn start_full(
         "<!doctype html><title>PWA</title>",
     )
     .unwrap();
+    for (name, bytes) in [
+        ("app.js", APP_JS),
+        ("app.js.br", "br copy"),
+        ("app.js.gz", "gzip copy"),
+        ("logo.png", APP_JS),
+        ("logo.png.gz", "gzip copy"),
+        ("font.woff2", APP_JS),
+        ("font.woff2.br", "br copy"),
+    ] {
+        fs::write(site.join(name), bytes).unwrap();
+    }
     fs::write(dir.path().join("token"), "test-token\n").unwrap();
     fs::write(dir.path().join("api-key"), "k".repeat(64)).unwrap();
     fs::write(dir.path().join("widget-token"), WIDGET_TOKEN).unwrap();
@@ -1229,4 +1244,101 @@ fn the_widget_summary_says_when_the_worker_is_not_there() {
 
     assert_eq!(status, 502);
     assert_eq!(body["error"], "the worker is not reachable");
+}
+
+/// A file of the site as it travels: status, headers and the bytes, which
+/// the client does not decode.
+fn fetch(
+    ui: &Running,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, ureq::http::HeaderMap, String) {
+    let mut request = ui.agent.get(format!("{}{path}", ui.base));
+    for (k, v) in headers {
+        request = request.header(*k, *v);
+    }
+    let mut response = request.call().unwrap();
+    let body = response.body_mut().read_to_string().unwrap();
+    (response.status().as_u16(), response.headers().clone(), body)
+}
+
+#[test]
+fn the_copy_of_a_file_follows_accept_encoding() {
+    let ui = start(false);
+
+    for (accept, encoding, bytes) in [
+        ("gzip, deflate, br, zstd", Some("br"), "br copy"),
+        ("br;q=0.5, gzip", Some("gzip"), "gzip copy"),
+        ("GZIP", Some("gzip"), "gzip copy"),
+        ("*", Some("br"), "br copy"),
+        ("br;q=0, *", Some("gzip"), "gzip copy"),
+        ("br;q=0, gzip;q=0", None, APP_JS),
+        ("zstd, identity", None, APP_JS),
+    ] {
+        let (status, headers, body) = fetch(&ui, "/app.js", &[("Accept-Encoding", accept)]);
+
+        assert_eq!((status, body.as_str()), (200, bytes), "{accept}");
+        let sent = headers.get("content-encoding").map(|v| v.to_str().unwrap());
+        assert_eq!(sent, encoding, "{accept}");
+        assert_eq!(headers["vary"], "Accept-Encoding");
+        assert_eq!(headers["cache-control"], "no-cache");
+        assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
+    }
+    let (_, headers, body) = fetch(&ui, "/app.js", &[]);
+    assert_eq!(body, APP_JS);
+    assert!(!headers.contains_key("content-encoding"));
+}
+
+#[test]
+fn images_and_fonts_have_no_compressed_variant() {
+    let ui = start(false);
+
+    for path in ["/logo.png", "/font.woff2"] {
+        let (status, headers, body) = fetch(&ui, path, &[("Accept-Encoding", "br, gzip")]);
+
+        assert_eq!((status, body.as_str()), (200, APP_JS), "{path}");
+        assert!(!headers.contains_key("content-encoding"), "{path}");
+        assert!(!headers.contains_key("vary"), "{path}");
+        assert!(headers.contains_key("etag"), "{path}");
+    }
+    // The copies themselves are not files of the site.
+    assert_eq!(fetch(&ui, "/app.js.gz", &[]).0, 404);
+    assert_eq!(fetch(&ui, "/app.js.br", &[]).0, 404);
+}
+
+#[test]
+fn a_matching_if_none_match_is_answered_with_304_and_no_body() {
+    let ui = start(false);
+    let etag = |accept: &str| {
+        let (_, headers, _) = fetch(&ui, "/app.js", &[("Accept-Encoding", accept)]);
+        headers["etag"].to_str().unwrap().to_owned()
+    };
+    let (plain, brotli) = (etag("identity"), etag("br"));
+    // Each representation has its own strong tag.
+    assert_ne!(plain, brotli);
+
+    for tags in [
+        brotli.clone(),
+        format!("W/{brotli}"),
+        format!("\"other\", {brotli}"),
+        "*".to_owned(),
+    ] {
+        let (status, headers, body) = fetch(
+            &ui,
+            "/app.js",
+            &[("Accept-Encoding", "br"), ("If-None-Match", &tags)],
+        );
+
+        assert_eq!((status, body.as_str()), (304, ""), "{tags}");
+        assert_eq!(headers["etag"], brotli.as_str(), "{tags}");
+        assert_eq!(headers["vary"], "Accept-Encoding", "{tags}");
+        assert_eq!(headers["cache-control"], "no-cache", "{tags}");
+    }
+    // The tag of another representation does not match.
+    let (status, _, body) = fetch(
+        &ui,
+        "/app.js",
+        &[("Accept-Encoding", "br"), ("If-None-Match", &plain)],
+    );
+    assert_eq!((status, body.as_str()), (200, "br copy"));
 }
