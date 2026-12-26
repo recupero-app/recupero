@@ -594,6 +594,14 @@ cargo test --workspace --locked
 docker build --tag recupero .
 ```
 
+How long the planner takes for 50, 200 and 500 to-dos over four weeks, as a
+first plan and planned again around its own blocks (not part of the normal
+test run, about a minute with the build):
+
+```sh
+cargo test --release --locked -p recupero-planner --test speed -- --ignored --nocapture
+```
+
 Both binaries carry the version of their build: `RECUPERO_VERSION` at
 compile time, which the image workflows pass as a build argument (`0.1.0` for
 a release, `edge (<short commit>)` for an edge build). Without it, a build
