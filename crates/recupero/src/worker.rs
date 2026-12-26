@@ -34,6 +34,9 @@ use crate::watchdog::Watch;
 
 /// How long the directory must be quiet before a change is acted on.
 const DEBOUNCE: Duration = Duration::from_millis(500);
+/// How long no further to-do may be changed through the API before the
+/// changes are acted on: long enough for several sent at once.
+const EDIT_DEBOUNCE: Duration = Duration::from_millis(200);
 /// Upper bound for waiting on a quiet directory.
 const DEBOUNCE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -81,7 +84,10 @@ pub fn run(options: &Options) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     {
         let tx = tx.clone();
+        let heartbeat = heartbeat.clone();
         ctrlc::set_handler(move || {
+            // Seen between two writes; the message ends the waiting.
+            heartbeat.stop();
             let _ = tx.send(Message::Shutdown);
         })
         .map_err(|e| format!("cannot install signal handler: {e}"))?;
@@ -116,6 +122,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     loader.check();
     let mut syncer = Syncer::new(&options.secrets_dir);
     let mut scheduler = Scheduler::new(&options.secrets_dir, &options.data_dir);
+    scheduler.attend(&heartbeat);
     let mut notifier = Notifier::new(&options.secrets_dir, &options.data_dir);
     let mut watch = Watch::default();
     let mut tasks_seen: Option<u64> = None;
@@ -138,6 +145,9 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let tasks_changed = tasks_seen.replace(tasks) != Some(tasks);
                 scheduler.forget(shared.take_gone());
                 let calendars_changed = scheduler.poll(&instance, Timestamp::now(), &heartbeat);
+                if heartbeat.stopping() {
+                    break;
+                }
                 let calendars = scheduler.calendar_error();
                 notifier.read(&instance, status.error.as_deref(), calendars.as_deref());
                 shared.take_categories(&syncer, &scheduler);
@@ -174,6 +184,9 @@ pub fn run(options: &Options) -> Result<(), String> {
                 watch.planned(generation, Instant::now(), retry, &instance.sync);
             }
         }
+        if heartbeat.stopping() {
+            break;
+        }
 
         let wait = if loader.active.is_some() {
             watch.wait(Instant::now(), options.poll_interval)
@@ -191,22 +204,25 @@ pub fn run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits up to `wait` for a message and acts on it. Returns `false` on
-/// shutdown.
+/// Waits up to `wait` for a message and acts on it and all that follow it
+/// closely, so that they lead to one cycle. Returns `false` on shutdown.
 fn receive(rx: &Receiver<Message>, wait: Duration, watch: &mut Watch, loader: &mut Loader) -> bool {
-    match rx.recv_timeout(wait) {
-        Ok(Message::Changed) => {
-            let Some(edited) = settle(rx) else {
-                return false;
-            };
-            if edited {
-                watch.edited(Instant::now());
-            }
+    let first = match rx.recv_timeout(wait) {
+        Ok(message) => message,
+        Err(RecvTimeoutError::Timeout) => {
             loader.check();
+            return true;
         }
-        Ok(Message::Edited) => watch.edited(Instant::now()),
-        Err(RecvTimeoutError::Timeout) => loader.check(),
-        Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return false,
+        Err(RecvTimeoutError::Disconnected) => return false,
+    };
+    let Some(news) = settle(rx, first) else {
+        return false;
+    };
+    if news.edited {
+        watch.edited(Instant::now());
+    }
+    if news.changed {
+        loader.check();
     }
     true
 }
@@ -254,21 +270,42 @@ fn watch(dir: &Path, tx: Sender<Message>) -> notify::Result<notify::RecommendedW
     Ok(watcher)
 }
 
-/// Waits until no further change arrives for [`DEBOUNCE`], so that a file
-/// written in several steps is read once. Returns whether a to-do was
-/// changed through the API meanwhile; `None` on shutdown.
-fn settle(rx: &Receiver<Message>) -> Option<bool> {
+/// What the messages were about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    /// Something changed in the configuration directory.
+    changed: bool,
+    /// A to-do was changed through the API.
+    edited: bool,
+}
+
+/// Takes in `first` and what follows it, until nothing arrives for
+/// [`DEBOUNCE`], so that a file written in several steps is read once, or
+/// for [`EDIT_DEBOUNCE`] if only to-dos were changed. `None` on shutdown.
+fn settle(rx: &Receiver<Message>, first: Message) -> Option<News> {
     let deadline = Instant::now() + DEBOUNCE_LIMIT;
-    let mut edited = false;
-    while Instant::now() < deadline {
-        match rx.recv_timeout(DEBOUNCE) {
-            Ok(Message::Changed) => {}
-            Ok(Message::Edited) => edited = true,
-            Err(RecvTimeoutError::Timeout) => break,
-            Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return None,
+    let mut news = News::default();
+    let mut message = first;
+    loop {
+        match message {
+            Message::Changed => news.changed = true,
+            Message::Edited => news.edited = true,
+            Message::Shutdown => return None,
         }
+        if Instant::now() >= deadline {
+            return Some(news);
+        }
+        let quiet = if news.changed {
+            DEBOUNCE
+        } else {
+            EDIT_DEBOUNCE
+        };
+        message = match rx.recv_timeout(quiet) {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) => return Some(news),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        };
     }
-    Some(edited)
 }
 
 /// What the last look at `instance.json` found.
@@ -531,6 +568,51 @@ mod tests {
     }
 
     #[test]
+    fn edits_sent_in_a_burst_lead_to_one_cycle() {
+        let (tx, rx) = mpsc::channel();
+        let mut fixture = Fixture::new();
+        let mut watch = Watch::default();
+        let sender = {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for _ in 0..3 {
+                    tx.send(Message::Edited).unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        assert!(receive(
+            &rx,
+            DEBOUNCE_LIMIT,
+            &mut watch,
+            &mut fixture.loader
+        ));
+        sender.join().unwrap();
+        assert!(rx.try_recv().is_err(), "nothing is left for a second cycle");
+        assert!(watch.plan_due(0, Instant::now(), &recupero_config::SyncSettings::default()));
+
+        // What else happened meanwhile is not lost.
+        fixture.write(VALID);
+        tx.send(Message::Edited).unwrap();
+        tx.send(Message::Changed).unwrap();
+        assert!(receive(
+            &rx,
+            DEBOUNCE_LIMIT,
+            &mut watch,
+            &mut fixture.loader
+        ));
+        assert!(fixture.loader.active.is_some());
+        tx.send(Message::Edited).unwrap();
+        tx.send(Message::Shutdown).unwrap();
+        assert!(!receive(
+            &rx,
+            DEBOUNCE_LIMIT,
+            &mut watch,
+            &mut fixture.loader
+        ));
+    }
+
+    #[test]
     fn waits_idle_without_a_configuration() {
         let mut fixture = Fixture::new();
         let status = fixture.check();
@@ -639,10 +721,11 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let _watcher = watch(dir.path(), tx).unwrap();
         fs::write(dir.path().join("instance.json"), VALID).unwrap();
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(5)),
-            Ok(Message::Changed)
-        ));
-        assert_eq!(settle(&rx), Some(false));
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let changed = News {
+            changed: true,
+            edited: false,
+        };
+        assert_eq!(settle(&rx, first), Some(changed));
     }
 }

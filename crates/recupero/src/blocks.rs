@@ -28,6 +28,7 @@ use recupero_config::{content_hash, write_atomic};
 use recupero_planner::{Avoid, Existing, Plan};
 use serde::{Deserialize, Serialize};
 
+use crate::health::Heartbeat;
 use crate::redact::log;
 use crate::text::UNTITLED;
 use crate::units::{UnitKey, leg_name, leg_of};
@@ -246,6 +247,15 @@ impl Ledger {
         let mut json = serde_json::to_vec_pretty(self).expect("the ledger serialises to JSON");
         json.push(b'\n');
         write_atomic(path, &json)
+    }
+
+    /// Takes out the blocks with these indexes.
+    fn drop_blocks(&mut self, indexes: &BTreeSet<usize>) {
+        let mut index = 0;
+        self.blocks.retain(|_| {
+            index += 1;
+            !indexes.contains(&(index - 1))
+        });
     }
 
     /// The units whose blocks are held: their to-do may be in a task source
@@ -1089,6 +1099,9 @@ pub struct Applied {
     pub conflicts: Vec<String>,
     /// The first other error.
     pub error: Option<String>,
+    /// Writes not sent, as the worker is to stop; the next plan makes up for
+    /// them.
+    pub postponed: usize,
 }
 
 impl Applied {
@@ -1120,16 +1133,26 @@ pub fn count(ops: &[Op]) -> Applied {
 /// block that has started and cannot be deleted is given up: Recupero no
 /// longer reads it, so it would never learn its new version.
 /// `content` holds each open unit's title and description.
+///
+/// After every write `save` gets the ledger as it then is, so that it tells
+/// what is on the server even if the worker is killed. If the worker is to
+/// stop, the other writes are left out.
 pub fn apply(
     client: &Client<'_>,
     ledger: &mut Ledger,
     ops: &[Op],
     content: &BTreeMap<UnitKey, Content>,
     now: Timestamp,
+    heartbeat: &Heartbeat,
+    save: impl Fn(&Ledger),
 ) -> Applied {
     let mut out = Applied::default();
     let mut removed = BTreeSet::new();
-    for op in ops {
+    for (sent, op) in ops.iter().enumerate() {
+        if heartbeat.stopping() {
+            out.postponed = ops.len() - sent;
+            break;
+        }
         let (task, result) = match op {
             Op::Create { key, start, end } => (
                 key.task.clone(),
@@ -1167,22 +1190,24 @@ pub fn apply(
             }
         };
         match result {
-            Ok(()) => match op {
-                Op::Create { .. } => out.created += 1,
-                Op::Update { .. } => out.updated += 1,
-                Op::Delete { .. } => out.deleted += 1,
-            },
+            Ok(()) => {
+                match op {
+                    Op::Create { .. } => out.created += 1,
+                    Op::Update { .. } => out.updated += 1,
+                    Op::Delete { .. } => out.deleted += 1,
+                }
+                // The indexes in `ops` hold until all is sent.
+                let mut current = ledger.clone();
+                current.drop_blocks(&removed);
+                save(&current);
+            }
             Err(error) if error.is_precondition_failed() => out.conflicts.push(task),
             Err(error) => {
                 out.error.get_or_insert_with(|| error.to_string());
             }
         }
     }
-    let mut index = 0;
-    ledger.blocks.retain(|_| {
-        index += 1;
-        !removed.contains(&(index - 1))
-    });
+    ledger.drop_blocks(&removed);
     out.conflicts.sort();
     out.conflicts.dedup();
     out

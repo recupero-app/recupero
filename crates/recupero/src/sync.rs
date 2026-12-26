@@ -190,12 +190,16 @@ impl Syncer {
             .collect()
     }
 
-    /// Reads all task sources of `instance` and reports the result.
+    /// Reads all task sources of `instance` and reports the result. If the
+    /// worker is to stop, the rest is left out, and the result is of no use.
     pub fn run(&mut self, instance: &Instance, heartbeat: &Heartbeat) -> SyncStatus {
         self.sources
             .retain(|id, _| instance.task_sources.iter().any(|s| s.id.as_str() == id));
 
         for config in &instance.task_sources {
+            if heartbeat.stopping() {
+                break;
+            }
             let Some(account) = instance.accounts.iter().find(|a| a.id() == &config.account) else {
                 continue; // validation guarantees the account exists
             };
