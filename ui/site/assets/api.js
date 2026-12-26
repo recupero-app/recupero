@@ -6,6 +6,7 @@
 
 	const RC = window.RC = {};
 	const DRAFT_KEY = 'recupero-draft';
+	const REVERTED_KEY = 'recupero-reverted';
 	RC.page = new URLSearchParams(window.location.search).get('page') || '';
 	// The site's root, from where this script is (assets/): the same for the
 	// configuration at / and the task area at /pwa/.
@@ -234,7 +235,41 @@
 		RC.renderBar();
 	};
 
+	const savedInstance = () => {
+		const file = RC.config.file;
+		return file && file.instance && typeof file.instance === 'object' ? file.instance : RC.emptyInstance();
+	};
+
+	RC.changes = () => (RC.config.dirty && RC.configui && RC.configui.changes ? RC.configui.changes(savedInstance(), RC.config.instance) : []);
+
+	/* Takes one change back and loads the page again, so that its forms show
+	   the draft; the list opens there again. */
+	function revert(change) {
+		change.revert();
+		if (RC.changes().length) RC.changed();
+		else sessionStorage.removeItem(DRAFT_KEY);
+		sessionStorage.setItem(REVERTED_KEY, '1');
+		window.location.reload();
+	}
+
+	function changeList(changes) {
+		const summary = RC.el('summary', { text: RC.t('changes_show', { count: changes.length }) });
+		const list = RC.el('details', { class: 'rc-changes' }, [summary, RC.el('ul', {}, changes.map((change) => {
+			const button = RC.button(RC.t('revert'), () => revert(change));
+			button.setAttribute('aria-label', RC.t('revert_named', { name: change.where }));
+			const values = change.to === undefined ? RC.t('change_changed') : change.from + ' → ' + change.to;
+			return RC.el('li', {}, [RC.el('span', { text: change.where + ': ' + values + ' ' }), button]);
+		}))]);
+		if (sessionStorage.getItem(REVERTED_KEY)) {
+			sessionStorage.removeItem(REVERTED_KEY);
+			list.open = true;
+			setTimeout(() => summary.focus(), 0);
+		}
+		return list;
+	}
+
 	RC.discard = function () {
+		if (!window.confirm(RC.t('confirm_discard', { count: RC.changes().length }))) return;
 		sessionStorage.removeItem(DRAFT_KEY);
 		window.location.reload();
 	};
@@ -392,6 +427,7 @@
 			save.disabled = true;
 			save.setAttribute('aria-describedby', 'rc-save-blocked');
 		}
+		const changes = RC.changes();
 		bar.replaceChildren(
 			RC.el('p', { text: RC.t(baseChanged ? 'unsaved_base_changed' : 'unsaved') }),
 			RC.el('div', { class: 'rc-actions' }, [
@@ -400,6 +436,7 @@
 				RC.button(RC.t('discard'), RC.discard),
 			]),
 			...(blocked.length ? [RC.el('p', { class: 'rc-msg rc-error', id: 'rc-save-blocked', role: 'status', text: RC.t('save_blocked', { fields: blocked.join(', ') }) })] : []),
+			...(changes.length ? [changeList(changes)] : []),
 			out,
 		);
 		bar.hidden = false;
