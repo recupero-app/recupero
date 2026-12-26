@@ -488,9 +488,14 @@ impl Auth {
                 }
             }
         }
+        Ok(self.start_session(Instant::now()))
+    }
+
+    /// A new session from `now`; returns its id. The oldest goes if there
+    /// are [`MAX_SESSIONS`] already.
+    fn start_session(&self, now: Instant) -> String {
         let id = base64url(&random(32));
         let mut sessions = lock(&self.sessions);
-        let now = Instant::now();
         sessions.retain(|_, s| s.expires > now);
         if sessions.len() >= MAX_SESSIONS
             && let Some(oldest) = sessions
@@ -507,7 +512,7 @@ impl Auth {
                 expires: now + SESSION_LIFETIME,
             },
         );
-        Ok(id)
+        id
     }
 
     pub fn logout(&self, session: Option<&str>) {
@@ -519,12 +524,17 @@ impl Auth {
     /// The CSRF token of the session, if the session is valid (or no login
     /// is needed).
     pub fn csrf(&self, session: Option<&str>) -> Option<String> {
+        self.csrf_at(session, Instant::now())
+    }
+
+    /// [`Auth::csrf`] as it answers at `now`.
+    fn csrf_at(&self, session: Option<&str>, now: Instant) -> Option<String> {
         if matches!(self.mode, Mode::Open) {
             return Some(self.open_csrf.clone());
         }
         let sessions = lock(&self.sessions);
         let s = sessions.get(session?)?;
-        (s.expires > Instant::now()).then(|| s.csrf.clone())
+        (s.expires > now).then(|| s.csrf.clone())
     }
 
     /// Whether `token` is the CSRF token of the session.
@@ -769,6 +779,63 @@ mod tests {
             Err(LoginError::Locked(_))
         ));
         assert!(auth.login(HOME, "tok", &code(step + 2), step + 1).is_ok());
+    }
+
+    /// An `Auth` with a login, so that sessions count.
+    fn with_login() -> Auth {
+        Auth::new(
+            Mode::Totp(Login::new("tok", &random(20))),
+            SecureCookie::Never,
+        )
+    }
+
+    #[test]
+    fn a_session_ends_after_its_lifetime() {
+        let auth = with_login();
+        let start = Instant::now();
+        let id = auth.start_session(start);
+        let end = start + SESSION_LIFETIME;
+
+        let before = auth.csrf_at(
+            Some(&id),
+            start
+                + SESSION_LIFETIME
+                    .checked_sub(Duration::from_secs(1))
+                    .unwrap(),
+        );
+        let after = auth.csrf_at(Some(&id), end);
+
+        assert!(before.is_some());
+        assert_eq!(after, None);
+    }
+
+    #[test]
+    fn the_oldest_session_goes_when_there_are_too_many() {
+        let auth = with_login();
+        let start = Instant::now();
+        let ids: Vec<String> = (0..=MAX_SESSIONS as u64)
+            .map(|n| auth.start_session(start + Duration::from_secs(n)))
+            .collect();
+        let now = start + Duration::from_secs(60);
+
+        let valid: Vec<bool> = ids
+            .iter()
+            .map(|id| auth.csrf_at(Some(id), now).is_some())
+            .collect();
+
+        assert_eq!(valid.iter().position(|v| !v), Some(0));
+        assert_eq!(valid.iter().filter(|v| **v).count(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn expired_sessions_make_room_for_new_ones() {
+        let auth = with_login();
+        let start = Instant::now();
+        auth.start_session(start);
+
+        auth.start_session(start + SESSION_LIFETIME);
+
+        assert_eq!(lock(&auth.sessions).len(), 1);
     }
 
     #[test]
