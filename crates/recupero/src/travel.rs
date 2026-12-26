@@ -230,7 +230,7 @@ mod tests {
 
     const CONFIG: &str = r#"{
         "schema_version": 3, "timezone": "Europe/Berlin",
-        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.org/",
+        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.test/",
                       "username": "alex", "password": {"secret_file": "pw"}}],
         "calendars": [
             {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
@@ -243,7 +243,7 @@ mod tests {
                  "hours": {"mon": {"windows": [{"start": "08:00", "end": "18:00"}]}}}
             ],
             "travel": {"enabled": true, "default_minutes": 20,
-                       "places": [{"location": "Main Street 1", "minutes": 40}]}
+                       "places": [{"location": "Musterstraße 1", "minutes": 40}]}
         }
     }"#;
 
@@ -298,13 +298,13 @@ mod tests {
             "dentist",
             at(10, 0),
             at(11, 0),
-            Some("Dr. Who, Main Street 1"),
+            Some("Dr. Who, Musterstraße 1"),
         );
         let online = event(
             "call",
             at(12, 0),
             at(13, 0),
-            Some("https://meet.example.org/x"),
+            Some("https://meet.example.test/x"),
         );
         let none = event("lunch", at(13, 0), at(14, 0), None);
         let mut free = event("free", at(15, 0), at(16, 0), Some("Park"));
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(to_review.title, "Travel: Event review");
         assert_eq!(
             to_review.description.as_deref(),
-            Some("From: Dr. Who, Main Street 1\nTo: Office")
+            Some("From: Dr. Who, Musterstraße 1\nTo: Office")
         );
         let back = &content[&UnitKey::task("review").trip(Leg::Back)];
         assert_eq!(back.title, "Travel back: Event review");
@@ -437,7 +437,7 @@ mod tests {
         );
 
         // An online location or travel time off: a plain task.
-        todo.location = Some("https://meet.example.org/x".into());
+        todo.location = Some("https://meet.example.test/x".into());
         let online = crate::units::units(
             &instance,
             &tz,
@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(online[0].location, None);
 
         // A link with a room: the room, shown without the link.
-        todo.location = Some("Room 4, https://meet.example.org/x".into());
+        todo.location = Some("Room 4, https://meet.example.test/x".into());
         let room = crate::units::units(
             &instance,
             &tz,
@@ -470,7 +470,7 @@ mod tests {
             })
         };
         assert_eq!(
-            located(Some("Room 4, https://x.example.org"), Some("48.1;11.5")),
+            located(Some("Room 4, https://x.example.test"), Some("48.1;11.5")),
             at("room 4", "Room 4")
         );
         assert_eq!(
@@ -479,10 +479,10 @@ mod tests {
         );
         // Only a link: the coordinates of GEO, if plausible.
         assert_eq!(
-            located(Some("https://x.example.org"), Some("48.1372;11.5756")),
+            located(Some("https://x.example.test"), Some("48.1372;11.5756")),
             at("48.137200,11.575600", "48.137200,11.575600")
         );
-        assert_eq!(located(Some("https://x.example.org"), Some("91;11")), None);
+        assert_eq!(located(Some("https://x.example.test"), Some("91;11")), None);
         assert_eq!(located(None, None), None);
     }
 
@@ -493,7 +493,7 @@ mod tests {
             "site",
             at(10, 0),
             at(11, 0),
-            Some("https://maps.example.org/x"),
+            Some("https://maps.example.test/x"),
         );
         site.geo = Some("52.520008;13.404954".into());
         let (wanted, content) = trips_of(&instance, &[("main", &site)]);
@@ -548,14 +548,14 @@ mod tests {
         // subtasks are done where it is.
         let trip = todo(
             "trip",
-            Some("hardware  STORE, https://shop.example.org"),
+            Some("hardware  STORE, https://shop.example.test"),
             None,
             0,
         );
         let child = todo("child", None, Some("trip"), 30);
         let mut online = todo(
             "online",
-            Some("https://meet.example.org/x"),
+            Some("https://meet.example.test/x"),
             Some("trip"),
             30,
         );

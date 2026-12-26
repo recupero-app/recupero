@@ -823,8 +823,8 @@ mod tests {
         );
         assert_eq!(publish_url("http://ntfy:80/"), "http://ntfy:80/");
         assert_eq!(
-            publish_url("https://example.org/ntfy"),
-            "https://example.org/ntfy/"
+            publish_url("https://example.test/ntfy"),
+            "https://example.test/ntfy/"
         );
     }
 

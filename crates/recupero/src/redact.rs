@@ -383,11 +383,11 @@ mod tests {
     fn redactor() -> Redactor {
         let mut r = Redactor::new();
         r.add_user("alex");
-        r.add_user("kim@example.org");
-        r.add_secret("hunter22");
+        r.add_user("kim@example.test");
+        r.add_secret("zq7-test-secret");
         r.add_secret("abc");
         r.add_host("https://nas.home.arpa:8443/dav.php/", "<host:home>");
-        r.add_host("https://ntfy.example.net", "<host:ntfy>");
+        r.add_host("https://ntfy.other.test", "<host:ntfy>");
         r.add_word("my-secret-topic", "<topic>");
         r.add_collection("/dav.php/calendars/alex/work/", "<calendar:work>");
         r.add_collection("/dav.php/calendars/alex/tasks", "<tasks:privat>");
@@ -406,7 +406,7 @@ mod tests {
             "no calendar-home-set for /dav.php/principals/<user>"
         );
         assert_eq!(
-            r.text("PROPFIND /remote.php/dav/calendars/kim%40example.org/x/: HTTP 403"),
+            r.text("PROPFIND /remote.php/dav/calendars/kim%40example.test/x/: HTTP 403"),
             "PROPFIND /remote.php/dav/calendars/<user>/x/: HTTP 403"
         );
     }
@@ -473,7 +473,7 @@ mod tests {
             "nas.home.arpa.example stays"
         );
         assert_eq!(
-            r.text("ntfy: https://ntfy.example.net/my-secret-topic: HTTP 429"),
+            r.text("ntfy: https://ntfy.other.test/my-secret-topic: HTTP 429"),
             "ntfy: <host:ntfy>/<topic>: HTTP 429"
         );
         assert_eq!(r.text("topic my-secret-topic"), "topic <topic>");
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn secrets_go_wherever_they_appear_but_short_ones_are_left() {
         let r = redactor();
-        assert_eq!(r.text("x=hunter22;y"), "x=<secret>;y");
+        assert_eq!(r.text("x=zq7-test-secret;y"), "x=<secret>;y");
         assert_eq!(r.text("abc stays"), "abc stays");
     }
 
@@ -490,7 +490,7 @@ mod tests {
     fn e_mail_user_names_go_outside_paths_too() {
         let r = redactor();
         assert_eq!(
-            r.text("login of kim@example.org failed"),
+            r.text("login of kim@example.test failed"),
             "login of <user> failed"
         );
     }
@@ -573,7 +573,7 @@ mod tests {
             "accounts": [{
                 "type": "caldav",
                 "id": "home",
-                "url": "https://dav.example.com/dav.php/",
+                "url": "https://dav.example.test/dav.php/",
                 "username": "alex",
                 "password": { "secret_file": "pw" }
             }],
@@ -584,7 +584,7 @@ mod tests {
         let r = Redactor::from_instance(&instance, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
-            r.text("https://dav.example.com/dav.php/calendars/alex/tasks/ said s3cret-pass"),
+            r.text("https://dav.example.test/dav.php/calendars/alex/tasks/ said s3cret-pass"),
             "<host:home><tasks:privat> said <secret>"
         );
         assert_eq!(

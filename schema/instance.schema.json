@@ -735,7 +735,7 @@
       "type": "object",
       "properties": {
         "location": {
-          "description": "Text that is part of the place, matched case-insensitively with\nwhite space collapsed, for example `Main Street 1` or `Office`; or\ncoordinates in decimal degrees (`48.1372, 11.5755`), which match\nplaces at coordinates within 100 m. Text never matches coordinates.",
+          "description": "Text that is part of the place, matched case-insensitively with\nwhite space collapsed, for example `Musterstraße 1` or `Office`; or\ncoordinates in decimal degrees (`48.1372, 11.5755`), which match\nplaces at coordinates within 100 m. Text never matches coordinates.",
           "type": "string"
         },
         "minutes": {
