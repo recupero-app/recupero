@@ -41,6 +41,8 @@ async function loadUi(options) {
 	const location = { search: opts.page ? '?page=' + opts.page : '', href: '', reloaded: 0, reload() { location.reloaded += 1; }, replace(url) { location.href = url; } };
 
 	global.window = global;
+	const onWindow = createDocument();
+	global.addEventListener = (type, listener) => onWindow.addEventListener(type, listener);
 	global.location = location;
 	global.document = document;
 	global.sessionStorage = opts.storage;
@@ -59,7 +61,7 @@ async function loadUi(options) {
 	['entry.js', 'api.js'].concat(opts.files).forEach(run);
 	const RC = window.RC;
 	await RC.ready;
-	return { RC: RC, document: document, location: location, storage: opts.storage, requests: requests, routes: routes };
+	return { RC: RC, window: onWindow, document: document, location: location, storage: opts.storage, requests: requests, routes: routes };
 }
 
 /* The answer of GET /api/config for a saved `instance`. */

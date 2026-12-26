@@ -305,6 +305,13 @@
 
 	/* ---------- start ---------- */
 
+	// A settings page restored from the back/forward cache still holds the
+	// draft as it was when left, and the next change would write that back:
+	// load it again. The task area writes no draft and may hold typed edits.
+	window.addEventListener('pageshow', (event) => {
+		if (event.persisted && RC.area === 'settings') window.location.reload();
+	});
+
 	RC.ready = (async function () {
 		try {
 			const response = await fetch(RC.root + 'assets/i18n/' + RC.lang + '.json', { cache: 'no-cache' });

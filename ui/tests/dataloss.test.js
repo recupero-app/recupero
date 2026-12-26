@@ -102,3 +102,13 @@ test('an empty installation is not an unreadable file', async () => {
 
 	assert.strictEqual(ui.RC.config.broken, null);
 });
+
+test('a settings page restored by the Back button is loaded again', async () => {
+	const ui = await loadUi({ routes: { 'GET /api/config': fileOf(saved()) } });
+
+	ui.window.fire('pageshow', { persisted: false });
+	const afterLoad = ui.location.reloaded;
+	ui.window.fire('pageshow', { persisted: true });
+
+	assert.deepStrictEqual([afterLoad, ui.location.reloaded], [0, 1]);
+});

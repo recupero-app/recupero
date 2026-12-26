@@ -744,3 +744,23 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		}
 	});
 }
+
+// A beforeunload listener can keep a page out of the back/forward cache, so
+// the task area has one only while there is something to lose.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: leaving is questioned only with unsaved edits`, async (t) => {
+		const { browser, page } = await taskPage(browserType, (route) => route.abort());
+		t.after(() => browser.close());
+		// Whether a listener would stop the page from being left.
+		const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+
+		assert.equal(await guarded(), false);
+		const first = page.locator('details.rc-task').nth(0);
+		await first.locator('summary').click();
+		await first.getByLabel('Shortest part').fill('45 min');
+		await first.getByLabel('Shortest part').blur();
+		assert.equal(await guarded(), true);
+		await first.getByRole('button', { name: 'Undo changes' }).click();
+		assert.equal(await guarded(), false);
+	});
+}
