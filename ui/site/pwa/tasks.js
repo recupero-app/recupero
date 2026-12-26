@@ -197,20 +197,24 @@
 		return String(a.title).localeCompare(String(b.title));
 	}
 
-	/* Whether a to-do matches the filter text (title, category or source). */
+	/* The text the filter looks at (title, task list, categories), folded
+	   once per load, and the filter folded the same way. */
+	function searchText(task) {
+		return [task.title, task.source].concat(task.categories || []).map((s) => String(s || '').toLowerCase()).join('\n');
+	}
+
+	const needle = (filter) => String(filter || '').trim().toLowerCase();
+
+	/* Whether a to-do matches the filter text. */
 	function matches(task, filter) {
-		const f = String(filter || '').trim().toLowerCase();
-		if (!f) return true;
-		return [task.title, task.source].concat(task.categories || []).some((s) => String(s || '').toLowerCase().includes(f));
+		return searchText(task).includes(needle(filter));
 	}
 
 	/* The to-dos as a tree: each subtask under its parent (RELATED-TO), in
 	   the order given. A subtask whose parent is not in the list, or whose
-	   parents lead back to itself, stands on its own. With a filter, a to-do
-	   is in the tree when it matches or one of its subtasks does, so a
-	   matching subtask is shown with its parent. Nodes are
-	   { task, match, children }. */
-	function tree(tasks, filter) {
+	   parents lead back to itself, stands on its own. Nodes are
+	   { task, text, children }. */
+	function tree(tasks) {
 		const byUid = new Map(tasks.map((task) => [task.uid, task]));
 		const loops = (task) => {
 			const seen = new Set();
@@ -230,12 +234,20 @@
 				roots.push(task);
 			}
 		});
-		const node = (task) => {
-			const kids = (children.get(task.uid) || []).map(node).filter(Boolean);
-			const match = matches(task, filter);
-			return match || kids.length ? { task: task, match: match, children: kids } : null;
-		};
-		return roots.map(node).filter(Boolean);
+		const node = (task) => ({ task: task, text: searchText(task), children: (children.get(task.uid) || []).map(node) });
+		return roots.map(node);
+	}
+
+	/* Applies the filter to a tree: `match` on a node whose to-do matches,
+	   `shown` on one that matches or has a shown subtask, so a matching
+	   subtask is shown with its parent. Returns the number of matches. */
+	function mark(nodes, wanted) {
+		return nodes.reduce((count, node) => {
+			const below = mark(node.children, wanted);
+			node.match = node.text.includes(wanted);
+			node.shown = node.match || node.children.some((child) => child.shown);
+			return count + below + (node.match ? 1 : 0);
+		}, 0);
 	}
 
 	/* The ids offered for contexts and rhythms, from the saved configuration. */
@@ -274,7 +286,11 @@
 
 	/* ---------- the view ---------- */
 
-	const state = { tasks: [], filter: '', root: null, choices: { contexts: [], rhythms: [] }, drafts: new Map() };
+	/* `roots` is the tree of the list as built, `nodes` the same nodes by
+	   UID; both null until there is a list. Each node also holds its to-do's
+	   element (`item`) and what the filter hides (`box`: the element, or the
+	   group with its subtasks). */
+	const state = { tasks: [], roots: null, nodes: null, filter: '', root: null, choices: { contexts: [], rhythms: [] }, drafts: new Map() };
 
 	const dateText = (value) => {
 		if (!value) return '';
@@ -382,9 +398,10 @@
 		});
 	}
 
-	async function save(task, item, out, button) {
-		const read = readFields(readForm(item));
-		showErrors(item, read.errors);
+	async function save(node, out, button) {
+		const task = node.task;
+		const read = readFields(readForm(node.item));
+		showErrors(node.item, read.errors);
 		if (Object.keys(read.errors).length) {
 			RC.message(out, t('tasks_fix_fields'), 'error');
 			return;
@@ -400,13 +417,8 @@
 		const { status, data } = await RC.api('PUT', '/api/tasks/' + encodeURIComponent(task.uid) + '/controls', body, { 'If-Match': task.etag });
 		button.disabled = false;
 		if (status === 200 && data && data.uid === task.uid) {
-			const at = state.tasks.findIndex((x) => x.uid === task.uid);
-			if (at >= 0) state.tasks[at] = data;
 			state.drafts.delete(task.uid);
-			const fresh = renderTask(data, at, true);
-			fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
-			item.replaceWith(fresh);
-			RC.message(fresh.querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
+			RC.message(replace(node, data, true).querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
 			return;
 		}
 		const key = refusal(status);
@@ -417,16 +429,17 @@
 		]));
 	}
 
-	function renderTask(task, n, open) {
+	function renderTask(node, open) {
+		const { task, n } = node;
 		const set = summary(task.controls);
-		const parent = task.parent ? state.tasks.find((x) => x.uid === task.parent) : null;
+		const parent = state.nodes.get(task.parent);
 		const facts = [
 			task.due ? [t('tasks_due'), dateText(task.due)] : null,
 			task.start ? [t('tasks_start'), dateText(task.start)] : null,
 			task.priority ? [t('tasks_priority'), String(task.priority)] : null,
 			task.estimate_minutes ? [t('tasks_estimate_app'), formatMinutes(task.estimate_minutes)] : null,
 			task.categories && task.categories.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
-			task.parent ? [t('tasks_parent'), parent ? parent.title : task.parent] : null,
+			task.parent ? [t('tasks_parent'), parent ? parent.task.title : task.parent] : null,
 			[t('tasks_source'), task.source],
 		].filter(Boolean);
 		const out = el('div', { class: 'rc-task-out', 'aria-live': 'polite' });
@@ -441,20 +454,18 @@
 			el('dl', { class: 'rc-dl rc-task-facts' }, facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
 			(task.warnings || []).length ? el('ul', { class: 'rc-msg rc-warn rc-task-warnings' }, task.warnings.map((w) => el('li', { text: w }))) : null,
 			task.etag ? null : el('p', { class: 'rc-msg rc-warn', text: t('tasks_no_etag') }),
-			blocksSection(task, n, () => item, out),
+			blocksSection(node, out),
 			form(task, n),
 			el('div', { class: 'rc-actions' }, [
 				saveButton,
 				RC.button(t('tasks_reset'), () => {
 					state.drafts.delete(task.uid);
-					const fresh = renderTask(task, n, true);
-					fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
-					item.replaceWith(fresh);
+					replace(node, node.task, true);
 				}),
 			]),
 			out,
 		]);
-		saveButton.addEventListener('click', () => save(task, item, out, saveButton));
+		saveButton.addEventListener('click', () => save(node, out, saveButton));
 		const edited = () => {
 			const first = !state.drafts.has(task.uid);
 			state.drafts.set(task.uid, readForm(item));
@@ -465,14 +476,26 @@
 		return item;
 	}
 
-	/* Puts `task` anew in the place of `item`, open, with `text` below it. */
-	function refresh(task, item, text, kind) {
-		const at = state.tasks.findIndex((x) => x.uid === task.uid);
+	/* Puts `task` anew in the place of the node's element, hidden and marked
+	   as it was. Returns the new element. */
+	function replace(node, task, open) {
+		const at = state.tasks.indexOf(node.task);
 		if (at >= 0) state.tasks[at] = task;
-		const fresh = renderTask(task, at, true);
-		fresh.classList.toggle('rc-task-context', item.classList.contains('rc-task-context'));
-		item.replaceWith(fresh);
-		RC.message(fresh.querySelector('.rc-task-out'), text, kind);
+		node.task = task;
+		node.text = searchText(task);
+		const old = node.item;
+		const fresh = renderTask(node, open);
+		fresh.classList.toggle('rc-task-context', old.classList.contains('rc-task-context'));
+		fresh.hidden = old.hidden;
+		if (node.box === old) node.box = fresh;
+		node.item = fresh;
+		old.replaceWith(fresh);
+		return fresh;
+	}
+
+	/* The same after blocks were deleted, with `text` below the to-do. */
+	function refresh(node, task, text) {
+		RC.message(replace(node, task, true).querySelector('.rc-task-out'), text, 'ok');
 	}
 
 	function refused(out, status, data) {
@@ -485,18 +508,20 @@
 
 	/* Reschedules one block: the worker deletes it from the calendar, so
 	   its time is planned anew. Asks first. */
-	async function reschedule(task, block, item, out) {
+	async function reschedule(node, block, out) {
+		const task = node.task;
 		if (!window.confirm(t('tasks_reschedule_confirm', { time: RC.time(block.start) }))) return;
 		RC.message(out, t('tasks_deleting'));
 		const { status, data } = await RC.api('DELETE', '/api/blocks/' + encodeURIComponent(block.uid));
 		if (status !== 204) return refused(out, status, data);
 		const rest = Object.assign({}, task, { blocks: (task.blocks || []).filter((b) => b.uid !== block.uid) });
-		refresh(rest, item, t('tasks_rescheduled'), 'ok');
+		refresh(node, rest, t('tasks_rescheduled'));
 	}
 
 	/* Resets a to-do: the worker deletes its blocks that have begun, so
 	   none of it counts as done and it is planned anew in full. Asks first. */
-	async function resetProgress(task, item, out) {
+	async function resetProgress(node, out) {
+		const task = node.task;
 		const begun = begunBlocks(task, Date.now());
 		if (!window.confirm(t('tasks_reset_progress_confirm', { count: begun.length }))) return;
 		RC.message(out, t('tasks_deleting'));
@@ -504,12 +529,13 @@
 		if (status !== 200 || !data) return refused(out, status, data);
 		const gone = new Set(begun.map((b) => b.uid));
 		const rest = Object.assign({}, task, { blocks: (task.blocks || []).filter((b) => !gone.has(b.uid)) });
-		refresh(rest, item, t('tasks_progress_reset', { count: data.deleted }), 'ok');
+		refresh(node, rest, t('tasks_progress_reset', { count: data.deleted }));
 	}
 
 	/* The to-do's blocks, each with Reschedule, and Reset progress for
-	   those that have begun. `itemOf` gives the to-do's element. */
-	function blocksSection(task, n, itemOf, out) {
+	   those that have begun. */
+	function blocksSection(node, out) {
+		const { task, n } = node;
 		const blocks = task.blocks || [];
 		if (!blocks.length) return null;
 		const now = Date.now();
@@ -521,7 +547,7 @@
 				el('span', { class: 'rc-task-badge', text: t(BLOCK_STATES[where]) }),
 				block.travel ? el('span', { class: 'rc-task-badge', text: t('tasks_block_travel') }) : null,
 				block.fixed ? el('span', { class: 'rc-task-badge', text: t('tasks_block_fixed') }) : null,
-				RC.button(t('tasks_reschedule'), () => reschedule(task, block, itemOf(), out)),
+				RC.button(t('tasks_reschedule'), () => reschedule(node, block, out)),
 			]);
 		});
 		const begun = begunBlocks(task, now);
@@ -529,39 +555,71 @@
 			el('span', { class: 'rc-task-label', id: id, text: t('tasks_blocks') }),
 			el('ul', {}, rows),
 			begun.length ? el('div', { class: 'rc-actions' }, [
-				RC.button(t('tasks_reset_progress'), () => resetProgress(task, itemOf(), out)),
+				RC.button(t('tasks_reset_progress'), () => resetProgress(node, out)),
 				el('small', { class: 'rc-muted', text: t('tasks_reset_progress_hint') }),
 			]) : null,
 		]);
 	}
 
-	/* A to-do, and below it its subtasks. A to-do shown only for a matching
-	   subtask is marked, so the filter's hits stand out. */
+	/* A to-do, and below it its subtasks. */
 	function renderNode(node) {
-		const item = renderTask(node.task, state.tasks.indexOf(node.task), false);
-		if (!node.match) item.classList.add('rc-task-context');
-		if (!node.children.length) return item;
-		return el('div', { class: 'rc-task-group' }, [
-			item,
+		node.item = renderTask(node, false);
+		node.box = node.children.length ? el('div', { class: 'rc-task-group' }, [
+			node.item,
 			el('div', { class: 'rc-task-children', role: 'group', 'aria-label': t('tasks_subtasks_of', { title: node.task.title || node.task.uid }) },
 				node.children.map(renderNode)),
-		]);
+		]) : node.item;
+		return node.box;
 	}
 
-	function renderList() {
+	/* Hides what the filter leaves out; the elements stay, so an open to-do
+	   stays open and keeps what is typed in it. A to-do shown only for a
+	   matching subtask is marked, so the filter's hits stand out. */
+	function applyFilter() {
+		if (!state.roots) return;
+		const shown = mark(state.roots, needle(state.filter));
+		const apply = (node) => {
+			node.item.classList.toggle('rc-task-context', !node.match);
+			node.box.hidden = !node.shown;
+			/* A group's `display: grid` outranks the hidden attribute. */
+			if (node.box !== node.item) node.box.style.display = node.shown ? '' : 'none';
+			node.children.forEach(apply);
+		};
+		state.roots.forEach(apply);
+		state.root.querySelector('.rc-task-count').textContent = t('tasks_count', { shown: shown, all: state.tasks.length });
 		const list = state.root.querySelector('.rc-task-list');
-		const shown = state.tasks.filter((task) => matches(task, state.filter));
-		const count = state.root.querySelector('.rc-task-count');
-		count.textContent = t('tasks_count', { shown: shown.length, all: state.tasks.length });
-		list.replaceChildren(...tree(state.tasks, state.filter).map(renderNode));
-		if (!shown.length) list.appendChild(el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
+		const none = list.querySelector(':scope > p');
+		if (shown) {
+			if (none) none.remove();
+		} else if (!none) {
+			list.appendChild(el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
+		}
+	}
+
+	/* Builds the list, once per load. */
+	function buildList() {
+		state.roots = tree(state.tasks);
+		state.nodes = new Map();
+		let n = 0;
+		const index = (node) => {
+			node.n = n++;
+			state.nodes.set(node.task.uid, node);
+			node.children.forEach(index);
+		};
+		state.roots.forEach(index);
+		state.root.querySelector('.rc-task-list').replaceChildren(...state.roots.map(renderNode));
+		applyFilter();
 	}
 
 	/* Reads the list again; only on start and when asked to. Edits not yet
 	   saved are dropped after a confirmation. Edits are kept per to-do while
 	   the list is filtered. */
 	async function load() {
-		if (state.drafts.size && !window.confirm(t('tasks_drop_unsaved'))) return;
+		if (state.drafts.size && !window.confirm(t('tasks_drop_unsaved'))) {
+			/* The page was shown anew: show the list with its edits again. */
+			if (!state.roots) buildList();
+			return;
+		}
 		state.drafts.clear();
 		const message = state.root.querySelector('.rc-task-message');
 		RC.message(message, t('tasks_loading'));
@@ -575,17 +633,19 @@
 		}
 		message.replaceChildren();
 		state.tasks = data.tasks.slice().sort(compareTasks);
-		renderList();
+		buildList();
 	}
 
 	async function view(root) {
 		state.root = root;
+		state.roots = null;
+		state.filter = '';
 		const file = RC.config.file || {};
 		state.choices = choices(file.instance);
 		const filter = el('input', { type: 'search', id: 'rc-task-filter', placeholder: t('tasks_filter_placeholder'), autocomplete: 'off' });
 		filter.addEventListener('input', () => {
 			state.filter = filter.value;
-			renderList();
+			applyFilter();
 		});
 		root.replaceChildren(
 			el('div', { class: 'rc-task-tools' }, [
@@ -606,7 +666,7 @@
 	RC.tasks = {
 		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
 		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
-		compareTasks: compareTasks, matches: matches, tree: tree, choices: choices, refusal: refusal,
+		compareTasks: compareTasks, matches: matches, tree: tree, mark: mark, choices: choices, refusal: refusal,
 		blockState: blockState, begunBlocks: begunBlocks, estimateNow: estimateNow,
 		view: view,
 	};
