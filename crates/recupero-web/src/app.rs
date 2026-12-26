@@ -218,18 +218,60 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-async fn site(State(app): State<Arc<App>>, method: Method, uri: axum::http::Uri) -> Response {
+/// Whether `If-None-Match` names `etag`, so that the client's copy is
+/// current. The comparison is the weak one of RFC 9110, which the header
+/// asks for.
+fn unchanged(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|tag| {
+            tag == "*" || tag.strip_prefix("W/").unwrap_or(tag).as_bytes() == etag.as_bytes()
+        })
+}
+
+async fn site(
+    State(app): State<Arc<App>>,
+    method: Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return fail(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
     }
-    match app.site.get(uri.path()) {
-        Some(file) => (
+    let Some(file) = app.site.get(uri.path()) else {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    };
+    let accepted = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>();
+    let (encoding, variant) = file.negotiate(&accepted);
+    let mut response = if unchanged(&headers, &variant.etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut response = (
             [(header::CONTENT_TYPE, file.content_type)],
-            Body::from(file.bytes.clone()),
+            Body::from(variant.bytes.clone()),
         )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+            .into_response();
+        if let Some(encoding) = encoding {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+        response
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::ETAG, variant.etag.clone());
+    if file.has_encodings() {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
+    response
 }
 
 async fn session(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
