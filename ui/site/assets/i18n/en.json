@@ -300,7 +300,7 @@
 	"version_reported": "as of {time}",
 	"version_differ": "Versions differ",
 	"help_tasks": [
-		"Every open to-do the worker read, the soonest due first. Open one to see how it is planned and to change **Recupero's controls** for it.",
+		"Every open to-do the worker read, in the order of their next planned block; those without a coming block follow, the soonest due first. Open one to see how it is planned and to change **Recupero's controls** for it.",
 		"A control that is **not set** follows your settings; the field says what applies now. Durations take forms like **30 min**, **1 h 30 min**, **1:30** or **PT1H30M**.",
 		"Nothing is written until you press **Save** under the to-do. The worker then changes only these controls in the to-do and plans again; title, dates, priority and the task app's estimate stay as your task app set them; **Estimate** here only beats that estimate for planning.",
 		"Under **Blocks in the calendar**, **Reschedule** deletes one block so that its time is planned anew, and **Reset progress** deletes the blocks that have begun, for time you did not use for the to-do. Deleting a block in your calendar app does the same.",
