@@ -35,6 +35,12 @@ impl Reply {
         }
     }
 
+    /// No answer: the connection is closed.
+    #[must_use]
+    pub fn hang_up() -> Self {
+        Self::default()
+    }
+
     /// A redirect to `location`.
     #[must_use]
     pub fn redirect(status: u16, location: &str) -> Self {
@@ -238,6 +244,9 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Seen>>, handler: &Handler) {
     log.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(seen);
+    if reply.status == 0 {
+        return;
+    }
     let mut out = format!(
         "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
         reply.status,

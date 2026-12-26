@@ -84,6 +84,13 @@ impl Error {
         matches!(self, Error::Status { status: 412, .. })
     }
 
+    /// Whether the server could not be reached or the connection broke, so
+    /// that the next request will most likely fare no better.
+    #[must_use]
+    pub fn is_transport(&self) -> bool {
+        matches!(self, Error::Transport(_) | Error::Tls(_))
+    }
+
     /// Whether the server failed on its side (HTTP 5xx). A `CalDAV` server
     /// does so on a report when it cannot process one of the objects it
     /// covers, so asking in another way may still work.
