@@ -921,7 +921,7 @@
 		const errorRow = group.querySelector('tr.rc-day-error');
 		const windows = day.windows.map((w) => ({ start: w.start, end: w.end === '24:00' ? '00:00' : w.end }));
 		const span = Math.max(windows.length, 1);
-		const total = RC.el('td', { class: 'rc-day-total', rowspan: span, 'data-label': t('hours_total') });
+		const total = RC.el('td', { class: 'rc-day-total', 'data-label': t('hours_total') });
 		const hoursIn = RC.el('input', { type: 'number', min: 0, max: 24, inputmode: 'numeric', 'aria-label': t('budget_hours_of', { day: dayName }) });
 		const minutesIn = RC.el('input', { type: 'number', min: 0, max: 59, step: 5, inputmode: 'numeric', 'aria-label': t('budget_minutes_of', { day: dayName }) });
 		if (day.max_minutes != null) {
@@ -963,7 +963,7 @@
 		if (windows.length) add.setAttribute('aria-label', t('add_window_of', { day: dayName }));
 		add.disabled = windows.length > 0 && lastEnd >= 1440;
 
-		const budget = RC.el('td', { class: 'rc-day-budget', rowspan: span, 'data-label': t('hours_budget') }, windows.length ? [
+		const budget = RC.el('td', { class: 'rc-day-budget', 'data-label': t('hours_budget') }, windows.length ? [
 			RC.el('span', { class: 'rc-budget-fields' }, [hoursIn, RC.el('span', { 'aria-hidden': 'true', text: 'h' }), minutesIn, RC.el('span', { 'aria-hidden': 'true', text: 'm' })]),
 		] : []);
 		hoursIn.addEventListener('change', sync);
@@ -994,8 +994,9 @@
 					RC.el('td', { class: 'rc-window-from' }, [from]),
 					RC.el('td', { class: 'rc-window-to' }, [to]),
 					RC.el('td', { class: 'rc-window-actions' }, [drop, last ? add : null]),
-					i === 0 ? total : null,
-					i === 0 ? budget : null,
+					// Below all windows of the day, so that the focus order is the visual one.
+					last ? total : RC.el('td', { class: 'rc-day-blank' }),
+					last ? budget : RC.el('td', { class: 'rc-day-blank' }),
 				]);
 			});
 		}
@@ -1185,7 +1186,7 @@
 		outcome.firstChild.append(' ', RC.button(t('go_to_save'), () => {
 			const save = document.getElementById('rc-save');
 			if (!save) return;
-			save.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			save.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'center' });
 			save.focus({ preventScroll: true });
 		}));
 	}
@@ -1325,7 +1326,7 @@
 							status.textContent = t('editing', { name: name });
 							status.hidden = false;
 							cancel.hidden = false;
-							form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+							form.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'start' });
 							// Keyboard users continue in the form.
 							const first = form.querySelector('input, select, textarea');
 							if (first) first.focus({ preventScroll: true });
@@ -1459,6 +1460,9 @@
 	function newTest(account, password) {
 		return { new_account: { url: account.url, username: account.username, password: password } };
 	}
+
+	// A script's own `behavior` wins over CSS, so the setting is asked here.
+	RC.scrollBehavior = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
 	RC.configui = { specs: SPECS, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();
