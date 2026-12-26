@@ -209,7 +209,10 @@ events into your calendar. It replans when something changes. What works:
     started or its settings changed (a wrong path, a server that is down),
     the blocks of its to-dos stay as they are and count as busy time; the
     other sources are planned as usual. The log and `status.json` name the
-    source and the error.
+    source and the error. The same goes for a single task list, and for a
+    single to-do, the server fails on: one that was read before keeps its
+    last known state, and while something has never been read, the blocks
+    that may belong to it stay. Each is asked for again at every check.
   - A block you **move or edit** (time, title, a note, location, status,
     color) stays as you left it, for good. Only deleting it lets Recupero plan
     that time anew. A block that has the marker but no hash counts as

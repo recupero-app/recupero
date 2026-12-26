@@ -982,6 +982,7 @@ mod tests {
     use crate::caldav_stub::Stub;
     use crate::sync::Syncer;
     use crate::units::remaining;
+    use recupero_caldav::test_server::{Reply, Seen};
 
     /// The open tasks as the planner sees them.
     fn planner_tasks(
@@ -1583,6 +1584,37 @@ mod tests {
         assert!(error.contains("HTTP 404"), "{error}");
         assert!(error.contains("blocks of its to-dos are kept"), "{error}");
         assert!(sync.error.unwrap().starts_with("task source \"first\""));
+    }
+
+    #[test]
+    fn a_to_do_the_server_fails_on_keeps_its_blocks() {
+        // Arrange
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        let before = world.blocks("");
+        let now = world.blocks("first")[0].start;
+        let fails = |seen: &Seen| {
+            let all = seen.path == "/first/" && seen.body.contains("calendar-data");
+            let query = all && seen.body.contains("calendar-query");
+            (query || seen.body.contains("/first/first-2.ics")).then(|| Reply::status(500))
+        };
+
+        // Act and assert: the to-do changed and cannot be read. While the
+        // worker runs, it is known as it was; after a restart it is not
+        // known at all.
+        world.add_task("/first/", "first-2", 3);
+        world.stub.fail(fails);
+        for restart in [false, true] {
+            if restart {
+                world.restart();
+            }
+            let (sync, plan) = world.run(now);
+            let writes = plan.writes.unwrap();
+            assert_eq!((writes.created, writes.updated, writes.deleted), (0, 0, 0));
+            assert_eq!(world.blocks(""), before, "restart={restart}");
+            assert!(sync.error.unwrap().contains("fails on 1 to-do(s)"));
+            assert_eq!(!world.syncer.unread().is_empty(), restart);
+        }
     }
 
     #[test]

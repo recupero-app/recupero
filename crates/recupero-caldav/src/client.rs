@@ -22,6 +22,9 @@ use crate::xml::{
 
 /// Redirects followed per request, all on the same host.
 const MAX_REDIRECTS: usize = 5;
+/// Parts read of one `sync-collection` answer the server cuts short (HTTP
+/// 507), before the `ETag`s are compared instead.
+const MAX_SYNC_PARTS: usize = 100;
 /// Hrefs asked for in one `calendar-multiget`.
 const MULTIGET_CHUNK: usize = 100;
 
@@ -46,11 +49,22 @@ pub struct Delta {
     /// Whether the server told the changes (`sync-collection`), rather than
     /// all `ETag`s being compared.
     pub incremental: bool,
+    /// Why the server did not tell the changes although it was asked to:
+    /// a token it no longer knows, or a failure. The `ETag`s were compared
+    /// instead, so nothing is missing.
+    pub sync_error: Option<Error>,
     /// Changed members the server failed on (HTTP 5xx) even one by one,
     /// with the reason; they are neither in `changed` nor in `removed`.
     pub failed: Vec<(String, String)>,
     /// Requests the server failed on (HTTP 5xx) and how they were replaced.
     pub fallbacks: Vec<Fallback>,
+}
+
+/// A member of a collection in a `sync-collection` answer.
+enum Member {
+    /// New or changed, with its `ETag` if the server tells it.
+    Changed(Option<String>),
+    Gone,
 }
 
 /// When a [`Client::put`] may write.
@@ -445,6 +459,33 @@ impl<'a> Client<'a> {
         Ok(out)
     }
 
+    /// Reads all to-dos of a collection, unparsed, as a [`Delta`] from
+    /// nothing: one request, unless the server fails on it (HTTP 5xx). The
+    /// members are then listed and fetched as [`Client::delta`] does, which
+    /// finds the objects the server fails on.
+    pub fn all_todos(&self, path: &str) -> Result<Delta, Error> {
+        match self.vtodo_objects(path) {
+            Ok(changed) => Ok(Delta {
+                changed,
+                ..Delta::default()
+            }),
+            Err(error) if error.is_server_error() => {
+                let mut delta = self.delta(path, Content::Todos, None, &BTreeMap::new())?;
+                delta.fallbacks.insert(
+                    0,
+                    Fallback {
+                        request: "REPORT calendar-query with data",
+                        status: status_of(&error),
+                        object: None,
+                        instead: "read by calendar-multiget instead",
+                    },
+                );
+                Ok(delta)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Reads the calendar objects of a collection that hold a to-do,
     /// unparsed (`REPORT calendar-query`, RFC 4791, 7.8).
     pub fn vtodo_objects(&self, path: &str) -> Result<Vec<CalendarObject>, Error> {
@@ -613,12 +654,56 @@ impl<'a> Client<'a> {
         })
     }
 
+    /// The members of a collection that changed since `token`, with their
+    /// `ETag`s, and those that are gone, by href, and the token to ask with
+    /// next time (`sync-collection`, RFC 6578). An answer the server cuts
+    /// short (HTTP 507 for the collection itself, 3.6) is read on from the
+    /// token it came with.
+    fn changes_since(
+        &self,
+        path: &str,
+        token: &str,
+    ) -> Result<(BTreeMap<String, Member>, Option<String>), Error> {
+        let mut token = token.to_owned();
+        let mut members = BTreeMap::new();
+        for _ in 0..MAX_SYNC_PARTS {
+            let (responses, next) =
+                self.multistatus_with_token("REPORT", path, "0", &sync_collection(&token))?;
+            let truncated = responses.iter().any(|r| r.status == Some(507));
+            for response in responses {
+                let Ok(href) = self.resolve(&response.href) else {
+                    continue;
+                };
+                if href == path || response.status == Some(507) {
+                    continue;
+                }
+                let member = if response.status == Some(404) {
+                    Member::Gone
+                } else {
+                    Member::Changed(response.text(DAV, "getetag").map(str::to_owned))
+                };
+                members.insert(href, member);
+            }
+            if !truncated {
+                return Ok((members, next));
+            }
+            match next {
+                Some(next) if next != token => token = next,
+                _ => break,
+            }
+        }
+        Err(Error::Protocol(format!(
+            "REPORT {path}: the server cuts its list of changes short (HTTP 507) and cannot continue it"
+        )))
+    }
+
     /// What changed in a collection since the last read.
     ///
     /// `known` holds the members read so far with their `ETag`s. With a
     /// `sync_token`, the server is asked for the changes since then
     /// (`sync-collection`, RFC 6578). Without one, or if the server refuses
-    /// it (an expired token, no support), the `ETag`s of all members are
+    /// it (an expired token, no support) or fails, which
+    /// [`Delta::sync_error`] then tells, the `ETag`s of all members are
     /// listed and compared, which finds removed members too. Changed
     /// members are then fetched with `calendar-multiget`; members whose
     /// `ETag` is the known one are not.
@@ -631,28 +716,19 @@ impl<'a> Client<'a> {
     ) -> Result<Delta, Error> {
         let mut delta = Delta::default();
         let mut listed: Vec<(String, Option<String>)> = Vec::new();
-        let synced = match sync_token {
-            Some(token) => self
-                .multistatus_with_token("REPORT", path, "0", &sync_collection(token))
-                .ok(),
-            None => None,
-        };
-        if let Some((responses, token)) = synced {
+        let synced = sync_token.and_then(|token| {
+            self.changes_since(path, token)
+                .map_err(|error| delta.sync_error = Some(error))
+                .ok()
+        });
+        if let Some((members, token)) = synced {
             delta.incremental = true;
             delta.sync_token = token;
-            for response in responses {
-                let Ok(href) = self.resolve(&response.href) else {
-                    continue;
-                };
-                if href == path {
-                    continue;
-                }
-                if response.status == Some(404) {
-                    if known.contains_key(&href) {
-                        delta.removed.push(href);
-                    }
-                } else {
-                    listed.push((href, response.text(DAV, "getetag").map(str::to_owned)));
+            for (href, member) in members {
+                match member {
+                    Member::Changed(etag) => listed.push((href, etag)),
+                    Member::Gone if known.contains_key(&href) => delta.removed.push(href),
+                    Member::Gone => {}
                 }
             }
         } else {
@@ -1514,6 +1590,134 @@ mod tests {
                 [("/cal/bad.ics", false), ("/cal/broken.ics", true)],
                 "the fallbacks on one object name it"
             );
+        }
+    }
+
+    /// A list of to-dos `/cal/a.ics` to `/cal/c.ics`, each with the `ETag`
+    /// `"1"`, whose reports are first answered by `special`.
+    fn todo_server(special: impl Fn(&str) -> Option<Reply> + Send + Sync + 'static) -> TestServer {
+        TestServer::start(move |seen| {
+            if let Some(reply) = special(&seen.body) {
+                return reply;
+            }
+            let listing = seen.body.contains("calendar-query");
+            let mut out = String::new();
+            for href in ["/cal/a.ics", "/cal/b.ics", "/cal/c.ics"] {
+                if listing || seen.body.contains(href) {
+                    let _ = write!(
+                        out,
+                        "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"1\"</d:getetag><c:calendar-data>{href}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    );
+                }
+            }
+            Reply::multistatus(&out)
+        })
+    }
+
+    fn hrefs(delta: &Delta) -> Vec<&str> {
+        delta.changed.iter().map(|o| o.href.as_str()).collect()
+    }
+
+    #[test]
+    fn a_first_read_the_server_fails_on_is_done_object_by_object() {
+        let server = todo_server(|body| {
+            let data = body.contains("calendar-query") && body.contains("calendar-data");
+            (data || body.contains("/cal/b.ics")).then(|| Reply::status(500))
+        });
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
+        let read = client.all_todos("/cal/").unwrap();
+        assert_eq!(hrefs(&read), ["/cal/a.ics", "/cal/c.ics"]);
+        assert_eq!(read.failed.len(), 1);
+        assert_eq!(read.failed[0].0, "/cal/b.ics");
+        assert!(
+            read.fallbacks[0]
+                .to_string()
+                .starts_with("REPORT calendar-query with data: HTTP 500"),
+            "{:?}",
+            read.fallbacks
+        );
+
+        // Without a failure it is one request.
+        let server = todo_server(|_| None);
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
+        let read = client.all_todos("/cal/").unwrap();
+        assert_eq!(read.changed.len(), 3);
+        assert!(read.failed.is_empty() && read.fallbacks.is_empty());
+        assert_eq!(server.seen().len(), 1);
+    }
+
+    fn known_todos() -> BTreeMap<String, Option<String>> {
+        ["/cal/a.ics", "/cal/b.ics", "/cal/gone.ics"]
+            .map(|h| (h.to_owned(), Some("\"0\"".to_owned())))
+            .into()
+    }
+
+    #[test]
+    fn a_list_of_changes_cut_short_is_read_on() {
+        // Two parts: the first ends with a 507 for the collection itself.
+        let server = todo_server(|body| {
+            let part = |changes: &str, token: &str| {
+                Some(Reply::multistatus(&format!(
+                    "{changes}<d:sync-token>{token}</d:sync-token>"
+                )))
+            };
+            let changed = |href: &str| {
+                format!(
+                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>\"1\"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                )
+            };
+            let status = |href: &str, status: &str| {
+                format!(
+                    "<d:response><d:href>{href}</d:href><d:status>HTTP/1.1 {status}</d:status></d:response>"
+                )
+            };
+            if body.contains(">t0<") {
+                let cut = status("/cal/", "507 Insufficient Storage");
+                part(&format!("{}{cut}", changed("/cal/a.ics")), "t1")
+            } else if body.contains(">t1<") {
+                let gone = status("/cal/gone.ics", "404 Not Found");
+                part(&format!("{}{gone}", changed("/cal/b.ics")), "t2")
+            } else {
+                None
+            }
+        });
+        let agent = agent();
+        let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
+        let delta = client
+            .delta("/cal/", Content::Todos, Some("t0"), &known_todos())
+            .unwrap();
+        assert!(delta.incremental);
+        assert_eq!(delta.sync_token.as_deref(), Some("t2"));
+        assert_eq!(hrefs(&delta), ["/cal/a.ics", "/cal/b.ics"]);
+        assert_eq!(delta.removed, ["/cal/gone.ics"]);
+        assert_eq!(server.seen().len(), 3, "two parts and the multiget");
+    }
+
+    #[test]
+    fn a_failed_sync_collection_is_told_and_the_etags_are_compared() {
+        // A plain failure, an answer that is always cut short at the same
+        // token, and one cut short without a token to go on from.
+        let cut = "<d:response><d:href>/cal/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response>";
+        let stuck = format!("{cut}<d:sync-token>t0</d:sync-token>");
+        for (reply, text) in [
+            (Reply::status(500), "HTTP 500"),
+            (Reply::status(507), "HTTP 507"),
+            (Reply::multistatus(&stuck), "cuts its list of changes short"),
+            (Reply::multistatus(cut), "cuts its list of changes short"),
+        ] {
+            let server =
+                todo_server(move |body| body.contains("sync-collection").then(|| reply.clone()));
+            let agent = agent();
+            let client = Client::new(&agent, &server.url(), "u", &password()).unwrap();
+            let delta = client
+                .delta("/cal/", Content::Todos, Some("t0"), &known_todos())
+                .unwrap();
+            assert!(!delta.incremental);
+            let error = delta.sync_error.as_ref().unwrap().to_string();
+            assert!(error.contains(text), "{error}");
+            assert_eq!(hrefs(&delta), ["/cal/a.ics", "/cal/b.ics", "/cal/c.ics"]);
+            assert_eq!(delta.removed, ["/cal/gone.ics"]);
         }
     }
 
