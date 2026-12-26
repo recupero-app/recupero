@@ -9,15 +9,21 @@ mod calendars;
 mod health;
 mod http;
 mod ntfy;
+#[cfg(test)]
+mod plan_tests;
 mod redact;
 mod schedule;
 mod sync;
+#[cfg(test)]
+mod sync_tests;
 mod tasks;
 mod text;
 mod travel;
 mod units;
 mod watchdog;
 mod worker;
+#[cfg(test)]
+mod worker_tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
