@@ -188,13 +188,30 @@
 		return formatMinutes(eff.estimate_minutes) + (from ? ' (' + t(from) + ')' : '');
 	}
 
-	/* Due first, the soonest first; then by title. A date-only due counts
-	   as its day's start. */
+	/* The order of to-dos without a coming block: due first, the soonest
+	   first; then by title. A date-only due counts as its day's start. */
 	function compareTasks(a, b) {
 		if (a.due && !b.due) return -1;
 		if (!a.due && b.due) return 1;
 		if (a.due !== b.due) return a.due < b.due ? -1 : 1;
 		return String(a.title).localeCompare(String(b.title));
+	}
+
+	/* The start (ms) of a to-do's running or next block at `now`; Infinity
+	   when none is coming. */
+	function nextStart(task, now) {
+		return Math.min(...(task.blocks || []).filter((block) => blockState(block, now) !== 'past').map((block) => Date.parse(block.start)));
+	}
+
+	/* Orders a tree by the next planned block, each level by itself: a node
+	   stands at the earliest block of its to-do and its subtasks, those
+	   without one follow. */
+	function order(nodes, now) {
+		nodes.forEach((node) => {
+			order(node.children, now);
+			node.next = Math.min(nextStart(node.task, now), ...node.children.map((child) => child.next));
+		});
+		return nodes.sort((a, b) => (a.next !== b.next ? (a.next < b.next ? -1 : 1) : compareTasks(a.task, b.task)));
 	}
 
 	/* The text the filter looks at (title, task list, categories), folded
@@ -598,7 +615,7 @@
 
 	/* Builds the list, once per load. */
 	function buildList() {
-		state.roots = tree(state.tasks);
+		state.roots = order(tree(state.tasks), Date.now());
 		state.nodes = new Map();
 		let n = 0;
 		const index = (node) => {
@@ -632,7 +649,7 @@
 			return;
 		}
 		message.replaceChildren();
-		state.tasks = data.tasks.slice().sort(compareTasks);
+		state.tasks = data.tasks;
 		buildList();
 	}
 
@@ -666,7 +683,7 @@
 	RC.tasks = {
 		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
 		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
-		compareTasks: compareTasks, matches: matches, tree: tree, mark: mark, choices: choices, refusal: refusal,
+		compareTasks: compareTasks, order: order, matches: matches, tree: tree, mark: mark, choices: choices, refusal: refusal,
 		blockState: blockState, begunBlocks: begunBlocks, estimateNow: estimateNow,
 		view: view,
 	};

@@ -333,7 +333,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ json: saved }));
 		t.after(() => browser.close());
 
-		// The list: soonest due first, a help button, the switch to Settings.
+		// The list: without blocks the soonest due first, a help button, the switch to Settings.
 		const titles = await page.locator('details.rc-task .rc-task-title').allTextContents();
 		assert.deepEqual(titles, [TASKS[0].title, TASKS[1].title]);
 		assert.ok(await page.locator('h1 + button.rc-help-toggle').isVisible(), 'help next to the heading');

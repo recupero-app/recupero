@@ -269,8 +269,9 @@ or on the configuration pages as long as no CalDAV account is saved.
 *Tasks* in the sidebar and *Settings* in the task area switch between the
 two.
 
-- **Task area:** lists the open to-dos as the worker last read them (the
-  soonest due first, with a filter) and shows and changes Recupero's
+- **Task area:** lists the open to-dos as the worker last read them (in the
+  order of their next planned block, then the soonest due first; with a
+  filter) and shows and changes Recupero's
   controls of each (`X-RECUPERO-*`: not planned, estimate, context, splitting,
   shortest part, longest block, rhythm, travel time, only on one day, time
   of day). A control that is not set says what applies instead. Durations

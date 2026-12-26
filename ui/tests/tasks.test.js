@@ -156,6 +156,44 @@ test('the filter looks at title, categories and task list, without regard to cas
 	assert.ok(!T.matches(task, 'garden'));
 });
 
+// The uids in the order of the list, a node's subtasks in brackets.
+const ordered = (tasks, now) => {
+	const walk = (nodes) => nodes.map((n) => n.task.uid + (n.children.length ? '[' + walk(n.children) + ']' : '')).join(' ');
+	return walk(T.order(T.tree(tasks), Date.parse(now)));
+};
+const block = (day) => ({ start: `2026-12-${day}T09:00:00Z`, end: `2026-12-${day}T10:00:00Z` });
+const NOW = '2026-12-15T09:30:00Z';
+
+test('to-dos with a running or coming block come first, by its start; the others follow by due date and title', () => {
+	// Arrange
+	const tasks = [
+		{ uid: 'no-due', title: 'a' },
+		{ uid: 'past-only', title: 'b', due: '2026-12-20', blocks: [block(10)] },
+		{ uid: 'later', title: 'c', blocks: [block(18)] },
+		{ uid: 'none-due-late', title: 'd', due: '2026-12-30' },
+		{ uid: 'running', title: 'e', due: '2027-01-30', blocks: [block(15)] },
+		{ uid: 'upcoming', title: 'f', blocks: [block(10), block(20), block(16)] },
+	];
+
+	// Act and assert
+	assert.strictEqual(ordered(tasks, NOW), 'running upcoming later past-only none-due-late no-due');
+});
+
+test('a parent stands at the earliest coming block of its group, its subtasks in the same order', () => {
+	// Arrange
+	const tasks = [
+		{ uid: 'alone', title: 'a', blocks: [block(17)] },
+		{ uid: 'p', title: 'b', due: '2026-12-31' },
+		{ uid: 'idle', title: 'c', parent: 'p' },
+		{ uid: 'sub', title: 'd', parent: 'p' },
+		{ uid: 'deep', title: 'e', parent: 'sub', blocks: [block(16)] },
+		{ uid: 'due', title: 'f', due: '2026-12-16' },
+	];
+
+	// Act and assert
+	assert.strictEqual(ordered(tasks, NOW), 'p[sub[deep] idle] alone due');
+});
+
 // The tree of the to-dos with the filter applied.
 const filtered = (tasks, filter) => {
 	const nodes = T.tree(tasks);
