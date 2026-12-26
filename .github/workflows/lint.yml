@@ -29,3 +29,15 @@ jobs:
 
       - name: Lint YAML
         run: pipx run yamllint==1.38.0 --strict .
+
+      - name: Check the example Compose file
+        run: docker compose -f deploy/compose.example.yaml config --quiet
+
+      - name: Run the Docker build checks
+        run: docker build --check .
+
+      # The image is pinned in .github/hadolint/Dockerfile.
+      - name: Lint the Dockerfile
+        run: |
+          image="$(sed -n 's/^FROM //p' .github/hadolint/Dockerfile)"
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src "$image" hadolint Dockerfile

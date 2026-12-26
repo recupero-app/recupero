@@ -39,8 +39,11 @@ updates:
         patterns:
           - "*"
 
+  # The base images, and the hadolint image the lint workflow runs.
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /.github/hadolint
     schedule:
       interval: weekly
     commit-message:

@@ -1,0 +1,8 @@
+# Rules of the Dockerfile linter (the lint workflow).
+failure-threshold: warning
+ignored:
+  # No version pins for OS packages: the distribution drops old versions, so
+  # a pin breaks the rebuild that brings a security fix. The digest of the
+  # base image already fixes the package set.
+  - DL3008
+  - DL3018
