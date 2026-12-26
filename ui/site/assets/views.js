@@ -464,6 +464,11 @@
 	}
 
 	views.preview = function (root) {
+		// The bar says why; there is nothing to preview.
+		if (RC.config.broken) {
+			root.replaceChildren();
+			return;
+		}
 		const draft = RC.draftInstance();
 		const checkbox = el('input', { type: 'checkbox', id: 'rc-preview-calendar' });
 		const result = el('div');
@@ -512,7 +517,7 @@
 		const file = RC.config.file || {};
 		const draft = RC.draftInstance();
 		const area = el('textarea', { class: 'rc-json', rows: 28, spellcheck: 'false', 'aria-label': 'instance.json' });
-		area.value = draft ? RC.pretty(draft) : file.text || RC.pretty(RC.emptyInstance());
+		area.value = draft ? RC.pretty(draft) : file.exists ? file.text : RC.pretty(RC.emptyInstance());
 		const out = el('div');
 		const check = async () => {
 			let value;
@@ -534,7 +539,8 @@
 		root.replaceChildren(area, el('div', { class: 'rc-actions' }, [
 			RC.button(t('json_validate'), check),
 			el('button', { type: 'button', text: t('save'), onclick: async () => {
-				if (await check()) await RC.save(out, { text: area.value, base: file.hash || null });
+				// With the hash the text started from, not that of the file now.
+				if (await check()) await RC.save(out, { text: area.value });
 			} }),
 		]), out);
 	};
@@ -573,6 +579,7 @@
 						sessionStorage.removeItem('recupero-draft');
 					// The draft was based on the file before; it is gone with it.
 					RC.config.dirty = false;
+					RC.config.broken = null;
 					RC.renderBar();
 						RC.message(detail, t('restored'), 'ok');
 						views.history(root);
