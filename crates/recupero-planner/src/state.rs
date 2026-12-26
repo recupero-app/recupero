@@ -231,6 +231,13 @@ impl<'a> State<'a> {
             if slot.end <= from {
                 continue;
             }
+            // Nothing fits into a day whose budget is used up.
+            if self
+                .budget_left(task.context, slot.date)
+                .is_some_and(|left| left <= travel.total())
+            {
+                continue;
+            }
             for (mut gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
                 // Windows may lie closer together than the buffer between
                 // two parts of the task.
