@@ -22,7 +22,7 @@ test-server = []
 
 [dependencies]
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 # ring instead of aws-lc-rs: no CMake or Go in the build, and it
 # cross-compiles to all image platforms with clang.
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
