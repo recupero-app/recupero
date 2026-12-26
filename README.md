@@ -73,8 +73,9 @@ events into your calendar. It replans when something changes. What works:
     calendar.
   - **Contexts** (`planning.contexts`) give each kind of work its own hours
     per weekday and an optional daily budget (`max_minutes`). Busy time of
-    the context's `calendars` or `event_categories` counts toward the budget,
-    and so do the planned blocks. A to-do goes to the context whose
+    the context's `calendars` or `event_categories` counts toward the budget
+    in full, also outside the working hours (past midnight, on the day it
+    falls on), and so do the planned blocks. A to-do goes to the context whose
     `task_categories` match its `CATEGORIES`, else whose `task_sources`
     hold it, else to the default context. Without contexts, Monday to
     Friday 09:00 to 17:00.

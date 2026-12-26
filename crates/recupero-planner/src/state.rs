@@ -143,8 +143,10 @@ impl<'a> State<'a> {
             }
         }
 
+        // Busy times count in full, also outside the working hours, each on
+        // the local days it lies on.
         let mut used = BTreeMap::new();
-        for (c, context_slots) in slots.iter().enumerate() {
+        for c in 0..settings.contexts.len() {
             let mut counted = Vec::new();
             for b in busy
                 .iter()
@@ -152,18 +154,22 @@ impl<'a> State<'a> {
             {
                 insert(&mut counted, (b.start, b.end));
             }
-            for slot in context_slots {
-                let overlap = counted.iter().fold(SignedDuration::ZERO, |sum, &(s, e)| {
-                    let (s, e) = (s.max(slot.start), e.min(slot.end));
+            let mut date = today;
+            while date < last {
+                let next = add_days(date, 1);
+                let day = (midnight(tz, date), midnight(tz, next));
+                let taken = counted.iter().fold(SignedDuration::ZERO, |sum, &(s, e)| {
+                    let (s, e) = (s.max(day.0), e.min(day.1));
                     if e > s {
                         sum + e.duration_since(s)
                     } else {
                         sum
                     }
                 });
-                if overlap.is_positive() {
-                    *used.entry((c, slot.date)).or_insert(SignedDuration::ZERO) += overlap;
+                if taken.is_positive() {
+                    used.insert((c, date), taken);
                 }
+                date = next;
             }
         }
 

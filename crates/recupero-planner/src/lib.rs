@@ -133,7 +133,7 @@ pub struct Day {
     /// When tasks may be planned. No windows: not at all on that day.
     pub windows: Vec<Window>,
     /// How much time per day the context may take: busy times that count
-    /// for it plus its blocks. `None`: no limit.
+    /// for it, also outside the windows, plus its blocks. `None`: no limit.
     pub budget: Option<SignedDuration>,
 }
 
