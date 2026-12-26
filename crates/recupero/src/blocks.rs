@@ -775,8 +775,11 @@ const FIXED_REACH: SignedDuration = SignedDuration::from_hours(24);
 /// Takes out of `wanted` the trips the user already decided on: those in
 /// a time where the user deleted or cancelled a travel block of the same
 /// kind, and those a travel block changed by hand stands for (the nearest
-/// one of the same kind within a day). Returns those blocks' indexes in
-/// [`Ledger::blocks`] with the contexts of their trip.
+/// one of the same kind within a day). A travel block to or from an event
+/// does so even after it has ended: moved to an earlier time, it is still
+/// the trip to that event. An errand planned again needs a new trip.
+/// Returns those blocks' indexes in [`Ledger::blocks`] with the contexts
+/// of their trip.
 pub fn settle_travel(
     ledger: &Ledger,
     wanted: &mut Vec<Wanted>,
@@ -790,7 +793,7 @@ pub fn settle_travel(
     });
     let mut out = Vec::new();
     for (i, b) in ledger.blocks.iter().enumerate() {
-        if b.travel.is_none() || !b.fixed || b.end <= now {
+        if b.travel.is_none() || !b.fixed || (b.end <= now && b.source.is_some()) {
             continue;
         }
         let key = b.key();
@@ -814,6 +817,7 @@ pub fn settle_travel(
 /// wanted, and goes, like every other travel block, when its event or
 /// block is gone. Blocks that have started are never moved or deleted, nor
 /// are those of the units in `held` (see [`Ledger::held`]).
+/// A trip that has ended is left alone, whether it has a block or not.
 #[must_use]
 pub fn diff_travel(
     ledger: &Ledger,
@@ -842,7 +846,7 @@ pub fn diff_travel(
     let mut creates = Vec::new();
     let mut rest = Vec::new();
     // Where a block already is, it stays; its content may need writing.
-    for w in wanted {
+    for w in wanted.iter().filter(|w| w.end > now) {
         let same = free.iter().position(|&i| {
             let b = &ledger.blocks[i];
             b.key() == w.key && (b.start, b.end) == (w.start, w.end)
@@ -1811,5 +1815,36 @@ mod tests {
         // Every source read: nothing is held.
         sources.unread.clear();
         assert_eq!(l.held(&sources), none());
+    }
+
+    #[test]
+    fn a_trip_that_has_ended_is_not_written_again() {
+        // The block of the first trip has ended; that of the same event's
+        // next occurrence is still to come and stays where it is.
+        let l = ledger(vec![
+            travel_block("a", 1, ts(9, 40), ts(10, 0)),
+            travel_block("a", 2, ts(14, 40), ts(15, 0)),
+        ]);
+        let want = [
+            wanted("a", ts(9, 40), ts(10, 0)),
+            wanted("a", ts(14, 40), ts(15, 0)),
+        ];
+        let keys = BTreeSet::from([want[0].key.clone()]);
+        let c = BTreeMap::from([(want[0].key.clone(), content("Travel"))]);
+        assert_eq!(diff_travel(&l, &want, &keys, &none(), &c, ts(10, 0)), []);
+    }
+
+    #[test]
+    fn a_trip_moved_earlier_by_hand_still_counts_once_it_has_ended() {
+        let mut moved = travel_block("a", 1, ts(8, 0), ts(8, 20));
+        moved.fixed = true;
+        let mut want = vec![wanted("a", ts(9, 40), ts(10, 0))];
+        settle_travel(&ledger(vec![moved.clone()]), &mut want, ts(9, 0));
+        assert_eq!(want, []);
+        // To an errand, which may have been planned again since.
+        moved.source = Some("todos".into());
+        let mut want = vec![wanted("a", ts(9, 40), ts(10, 0))];
+        settle_travel(&ledger(vec![moved]), &mut want, ts(9, 0));
+        assert_eq!(want.len(), 1);
     }
 }
