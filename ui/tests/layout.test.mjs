@@ -1,18 +1,19 @@
-// Checks the layout of the configuration UI in Chromium and Firefox: the page
+// Checks the layout of the configuration UI in Chromium, Firefox and WebKit: the page
 // menu is a vertical list inside the sidebar and does not run into the
 // content; on narrow screens nothing is wider than the window; the help button
 // of every page opens and closes its hints. Runs against a running
 // recupero-web without a login (RECUPERO_WEB_AUTH=none):
 //
-//   npx playwright install chromium firefox
+//   npx playwright install chromium firefox webkit
 //   RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { chromium, firefox } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 
 const url = process.env.RC_WEB_URL;
 if (!url) throw new Error('RC_WEB_URL is not set: the address of a running recupero-web');
+const ENGINES = [['chromium', chromium], ['firefox', firefox], ['webkit', webkit]];
 const menu = JSON.parse(readFileSync(new URL('../site/menu.json', import.meta.url), 'utf8')).main;
 
 // Boxes of the sidebar, the content and every menu item, once the menu is
@@ -36,7 +37,7 @@ async function measure(page, width) {
 	});
 }
 
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: page menu`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -74,7 +75,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 // The help of every page: a "?" button next to the heading that opens and
 // closes its hints, by mouse and keyboard, and nothing is loaded from
 // anywhere but the UI itself.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: help on every page`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -121,7 +122,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 // menu item, left of the content on wide screens and above it on narrow
 // ones. The UI of these tests runs without a worker, so the worker's
 // version is unknown.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: versions below the menu`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -160,7 +161,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 // Contexts: the working hours are a table with a head; a second time window
 // of a day gets a row of its own, so all from and to pickers line up; on a
 // narrow screen nothing is wider than the window.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: working hours line up`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -197,7 +198,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Contexts: a preset fills all days by keyboard, and "+1 h" at the end
 // makes every day an hour longer.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: working-hours presets`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -221,7 +222,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 // Contexts: the first context is the default by itself; marking another one
 // says where the default is and moves it only when asked to, by keyboard.
 // Works with or without contexts in the configuration; nothing is saved.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: the default context`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -254,7 +255,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Contexts, advanced options: calendars and task lists offer what is set up,
 // or say where to set it up; an empty rhythm offers the templates.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: advanced context options`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -281,7 +282,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // The task area: the UI under test has nothing saved, so a visit that starts
 // in the task area goes to the Status page; the sidebar links back.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: task area before the setup`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -328,7 +329,7 @@ async function taskPage(browserType, answerPut, tasks = TASKS) {
 	return { browser, page, puts };
 }
 
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: task list and controls`, async (t) => {
 		const saved = Object.assign({}, TASKS[0], { etag: '"v2"', controls: { context: 'work', min_part_minutes: 45, split: 'always', estimate_minutes: 90 } });
 		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ json: saved }));
@@ -420,7 +421,7 @@ const FAMILY = [
 	TASKS[1],
 ];
 
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: subtasks under their to-do`, async (t) => {
 		const { browser, page } = await taskPage(browserType, (route) => route.abort(), FAMILY);
 		t.after(() => browser.close());
@@ -467,7 +468,7 @@ const WITH_BLOCKS = [
 	TASKS[1],
 ];
 
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: task area names, errors and focus`, async (t) => {
 		const saved = Object.assign({}, WITH_BLOCKS[0], { etag: '"v2"', controls: { min_part_minutes: 45 } });
 		const { browser, page } = await taskPage(browserType, (route) => route.fulfill({ json: saved }), WITH_BLOCKS);
@@ -501,7 +502,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Installing: the manifest's icons and the apple-touch-icon are served as
 // PNGs of the sizes they claim.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: icons for installing`, async (t) => {
 		const { browser, page } = await taskPage(browserType, (route) => route.abort());
 		t.after(() => browser.close());
@@ -525,7 +526,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // A to-do changed elsewhere: the save is refused, and the page offers to
 // read the list again instead of overwriting.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: a stale to-do is not overwritten`, async (t) => {
 		const { browser, page, puts } = await taskPage(browserType, (route) => route.fulfill({ status: 409, json: { error: 'the to-do was changed meanwhile; read it again' } }));
 		t.after(() => browser.close());
@@ -546,7 +547,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Rescheduling: each block of a to-do with Reschedule, and Reset progress
 // for those that have begun. Both ask first and delete through the worker.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: reschedule a block and reset a to-do`, async (t) => {
 		const hour = 3600 * 1000;
 		const at = (h) => new Date(Date.now() + h * hour).toISOString();
@@ -606,7 +607,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Offline: the service worker keeps the shell, so the task area opens and
 // says that it is offline; it reads nothing from a kept copy.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: the task area opens offline`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -642,7 +643,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Notifications: the form has every field of its spec, writes nothing until
 // switched on, then asks for server and topic and writes what was typed.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: notifications`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -674,7 +675,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 // a made-up plan; the clock is set to Saturday, 19 December 2026, and the
 // week starts on Monday (en-GB), so the first page holds today to the
 // Sunday after next.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: preview week from today, scrolling and enlarged`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -756,7 +757,7 @@ const planData = {
 	],
 	conflicts: [], errors: [],
 };
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: deferred tasks on the status page`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -791,7 +792,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // A beforeunload listener can keep a page out of the back/forward cache, so
 // the task area has one only while there is something to lose.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: leaving is questioned only with unsaved edits`, async (t) => {
 		const { browser, page } = await taskPage(browserType, (route) => route.abort());
 		t.after(() => browser.close());
@@ -811,7 +812,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // Opened again later in a visit, the task area of an incomplete setup names
 // the next step where the list would be.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: an empty task area names the next setup step`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -831,7 +832,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // History on a phone: long backup names and four buttons per row wrap, also
 // with a difference open. The backups are made up here.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: history fits a phone`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -854,7 +855,7 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 
 // The unsaved-changes bar stays on top, but never over the field that is
 // scrolled to; with the difference of a conflict in it, it scrolls away.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: the unsaved bar covers no focused field`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -914,7 +915,7 @@ test('chromium: touch targets on a phone', async (t) => {
 
 // The working hours on a phone: the order of the fields on screen is the
 // order of the focus, also with two windows on a day.
-for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+for (const [name, browserType] of ENGINES) {
 	test(`${name}: working hours focus order`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());

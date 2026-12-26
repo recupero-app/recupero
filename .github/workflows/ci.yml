@@ -86,12 +86,12 @@ jobs:
           docker exec web-smoke /recupero-web healthcheck
           docker rm -f web-smoke
 
-      # The page layout in Chromium and Firefox, with the Playwright version
+      # The page layout in Chromium, Firefox and WebKit, with the Playwright version
       # of ui/package-lock.json (installed by "Test UI scripts").
       - name: Check UI layout in browsers
         working-directory: ui
         run: |
-          npx playwright install --with-deps chromium firefox
+          npx playwright install --with-deps chromium firefox webkit
           docker run -d --name web-layout -p 127.0.0.1:8082:8082 -e RECUPERO_WEB_AUTH=none recupero-web:ci
           for i in 1 2 3 4 5 6 7 8 9 10; do
             docker exec web-layout /recupero-web healthcheck && break
