@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::state::{State, round_up};
-use crate::{Busy, Movable, Plan, Settings, Split, Task, Travel, assemble, cut, schedule};
+use crate::{
+    Busy, Movable, Plan, Settings, Split, Task, Travel, assemble, cut, priority_rank, schedule,
+};
 
 /// A block that is already in the calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +65,12 @@ pub struct Avoid {
 /// - What a task still needs is planned into the free time, no block
 ///   starting within `freeze` of `now`.
 ///
-/// If keeping blocks leaves tasks in conflict that planning all movable
-/// blocks anew would not, the new plan wins: due dates matter more than
-/// stability. Blocks that end up where an existing one is count as that
+/// If keeping blocks leaves tasks in conflict, all movable blocks are also
+/// planned anew, and the plan whose conflicts matter less wins: first by
+/// priority (from the highest down, the first difference decides; a plan
+/// that has no further conflict there wins), then by time (the later
+/// deadline may be missed). On a tie the existing blocks stay. Blocks that
+/// end up where an existing one is count as that
 /// one ([`Block::existing`](crate::Block::existing)).
 #[must_use]
 pub fn replan(
@@ -87,12 +92,11 @@ pub fn replan(
         freeze,
     };
     let stable = attempt(&input, true);
-    let conflicts = stable.conflicts().count();
-    let mut plan = if conflicts == 0 {
+    let mut plan = if stable.conflicts().next().is_none() {
         stable
     } else {
         let fresh = attempt(&input, false);
-        if fresh.conflicts().count() < conflicts {
+        if leeway(&fresh, tasks) > leeway(&stable, tasks) {
             fresh
         } else {
             stable
@@ -100,6 +104,27 @@ pub fn replan(
     };
     adopt(&mut plan, existing);
     plan
+}
+
+/// How little the conflicts of a plan matter, to compare plans of the same
+/// `tasks`: the greater, the better. The priorities of the tasks in
+/// conflict, most important first, then their deadlines in the same order.
+fn leeway(plan: &Plan, tasks: &[Task]) -> (Vec<u8>, Vec<Timestamp>) {
+    let mut conflicts: Vec<(u8, Timestamp)> = plan
+        .tasks
+        .iter()
+        .zip(tasks)
+        .filter(|(planned, _)| planned.outcome.is_conflict())
+        .map(|(_, task)| {
+            let deadline = task.deadline().unwrap_or(Timestamp::MAX);
+            (priority_rank(task), deadline)
+        })
+        .collect();
+    conflicts.sort_unstable();
+    let (mut priorities, deadlines): (Vec<u8>, Vec<Timestamp>) = conflicts.into_iter().unzip();
+    // No further conflict is better than one of any priority.
+    priorities.push(u8::MAX);
+    (priorities, deadlines)
 }
 
 struct Input<'a> {
