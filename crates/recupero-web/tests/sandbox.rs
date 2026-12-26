@@ -242,7 +242,10 @@ fn configures_and_observes_the_worker_through_the_ui() {
     let (status, conflict) = ui.call("PUT", "/api/config", Some(&stale), true);
     assert_eq!(status, 409, "{conflict}");
     assert_eq!(conflict["current"]["hash"], hash.as_str());
-    let forced = json!({"instance": instance, "base_hash": base_hash, "force": true});
+    // Changed, as a save that changes nothing makes no backup.
+    let mut changed = instance.clone();
+    changed["timezone"] = json!("Etc/GMT-1");
+    let forced = json!({"instance": changed, "base_hash": base_hash, "force": true});
     assert_eq!(ui.call("PUT", "/api/config", Some(&forced), true).0, 200);
     let (_, backups) = ui.call("GET", "/api/backups", None, false);
     let name = backups[0]["name"].as_str().unwrap().to_owned();
