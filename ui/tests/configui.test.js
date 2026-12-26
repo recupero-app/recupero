@@ -58,7 +58,7 @@ function check(instance, name) {
 
 const full = {
 	schema_version: 3, timezone: 'Europe/Berlin',
-	accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example.org/', username: 'me', password: { secret_file: 'home_pw' } }],
+	accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example.test/', username: 'me', password: { secret_file: 'home_pw' } }],
 	task_sources: [{ id: 'todo', account: 'home', collection: '/cal/todo/' }, { id: 'all', account: 'home' }],
 	calendars: [{ id: 'main', account: 'home', collection: '/cal/main/', role: 'target' }, { id: 'b', account: 'home', collection: '/cal/b/', role: 'busy', busy: 'always' }],
 	planning: {
@@ -145,7 +145,7 @@ console.log('hours ok');
 	assert.ok(C.readForm(form, s, more));
 	assert.deepStrictEqual(more.token, { secret_file: 'ntfy-token' });
 	assert.deepStrictEqual(more.events, { block_soon: true, block_soon_minutes: 10 });
-	field('server_url').value = 'https://user:pw@ntfy.sh';
+	field('server_url').value = 'https://user:pw@ntfy.test';
 	assert.ok(!C.readForm(form, s, {}), 'no user name in the server URL');
 	console.log('notifications ok');
 }
