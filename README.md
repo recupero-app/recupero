@@ -178,8 +178,10 @@ events into your calendar. It replans when something changes. What works:
     covers them. Running blocks, blocks starting within
     `freeze_minutes` and blocks you changed by hand never give way to a
     higher priority; travel blocks follow their event or to-do. If keeping
-    blocks would make a due date fail that planning anew would meet, the
-    due date wins.
+    blocks makes to-dos miss their due date, Recupero also plans anew and
+    compares the to-dos in conflict: the plan in which less important ones
+    are late wins, at equal priorities the one in which less urgent ones
+    are (by due date). On a tie the blocks stay.
   - The plan goes to `plan.json` in the data directory; `status.json` gets
     a summary (planned, conflicts with their reason, next block by UID).
 - **Writing to the calendar:** the calendar with `role: target` (at most

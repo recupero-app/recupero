@@ -691,12 +691,17 @@ fn rank(task: &Task, now: Timestamp) -> (bool, u8) {
     (not_overdue, priority)
 }
 
+/// The priority as a rank: 1 (highest) to 9, then 10 for none.
+pub(crate) fn priority_rank(task: &Task) -> u8 {
+    task.priority.filter(|p| (1..=9).contains(p)).unwrap_or(10)
+}
+
 /// Sort key of the main order: overdue, priority, due date, UID.
 fn order_key(task: &Task, now: Timestamp) -> (bool, u8, bool, Option<Timestamp>, &str) {
     let overdue = task.due.is_some_and(|due| due <= now);
     (
         !overdue,
-        task.priority.filter(|p| (1..=9).contains(p)).unwrap_or(10),
+        priority_rank(task),
         task.due.is_none(),
         task.due,
         &task.uid,
