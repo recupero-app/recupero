@@ -309,6 +309,13 @@
 	   group with its subtasks). */
 	const state = { tasks: [], roots: null, nodes: null, filter: '', root: null, choices: { contexts: [], rhythms: [] }, drafts: new Map() };
 
+	/* Asks before the page is left, registered only while edits are unsaved:
+	   a beforeunload listener can keep a page out of the back/forward cache. */
+	const warn = (event) => event.preventDefault();
+	function guard() {
+		window[state.drafts.size ? 'addEventListener' : 'removeEventListener']('beforeunload', warn);
+	}
+
 	const dateText = (value) => {
 		if (!value) return '';
 		if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -427,6 +434,7 @@
 		if (!Object.keys(body).length) {
 			RC.message(out, t('applied_same'), 'info');
 			state.drafts.delete(task.uid);
+			guard();
 			return;
 		}
 		button.disabled = true;
@@ -435,6 +443,7 @@
 		button.disabled = false;
 		if (status === 200 && data && data.uid === task.uid) {
 			state.drafts.delete(task.uid);
+			guard();
 			RC.message(replace(node, data, true).querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
 			return;
 		}
@@ -477,6 +486,7 @@
 				saveButton,
 				RC.button(t('tasks_reset'), () => {
 					state.drafts.delete(task.uid);
+					guard();
 					replace(node, node.task, true);
 				}),
 			]),
@@ -486,6 +496,7 @@
 		const edited = () => {
 			const first = !state.drafts.has(task.uid);
 			state.drafts.set(task.uid, readForm(item));
+			guard();
 			if (first) RC.message(out, t('tasks_unsaved'), 'warn');
 		};
 		item.addEventListener('input', edited);
@@ -638,6 +649,7 @@
 			return;
 		}
 		state.drafts.clear();
+		guard();
 		const message = state.root.querySelector('.rc-task-message');
 		RC.message(message, t('tasks_loading'));
 		const { status, data } = await RC.api('GET', '/api/tasks');
@@ -687,10 +699,6 @@
 		blockState: blockState, begunBlocks: begunBlocks, estimateNow: estimateNow,
 		view: view,
 	};
-
-	window.addEventListener('beforeunload', (event) => {
-		if (state.drafts.size) event.preventDefault();
-	});
 
 	RC.onPage((main) => {
 		const root = main.querySelector('[data-rc-view="tasks"]');
