@@ -3,6 +3,8 @@
 mod api;
 mod api_key;
 mod blocks;
+#[cfg(test)]
+mod caldav_stub;
 mod calendars;
 mod health;
 mod http;

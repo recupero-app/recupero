@@ -920,7 +920,7 @@ fn run_preview(shared: &Shared, request: &PreviewRequest) -> Response {
     let mut scheduler = Scheduler::preview(&shared.secrets_dir, &shared.data_dir);
     let now = Timestamp::now();
     scheduler.poll(&instance, now, &heartbeat);
-    scheduler.plan(&instance, &syncer.tasks(), now);
+    scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
     let Some(mut view) = scheduler.view().cloned() else {
         return error(500, "the preview produced no plan");
     };
@@ -1871,6 +1871,7 @@ mod tests {
             hash: String::new(),
             written: None,
             travel: None,
+            source: None,
         }
     }
 
