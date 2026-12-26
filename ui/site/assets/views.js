@@ -127,7 +127,7 @@
 	views.caldavTest = function (account) {
 		const root = document.querySelector('[data-rc-view="caldav-test"], [data-rc-view="collections"]');
 		if (!root) return;
-		root.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		root.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'nearest' });
 		const saved = RC.configui.savedTest(account, RC.config.file && RC.config.file.instance);
 		if (saved) {
 			runTest(root, saved, account.id);

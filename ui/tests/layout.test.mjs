@@ -828,3 +828,103 @@ for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]
 		assert.equal(new URL(await link.evaluate((a) => a.href)).search, '?page=sources');
 	});
 }
+
+// History on a phone: long backup names and four buttons per row wrap, also
+// with a difference open. The backups are made up here.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: history fits a phone`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage({ viewport: { width: 375, height: 800 } });
+		const backups = ['07', '08'].map((hour) => ({ name: `instance.json.2026-12-15T${hour}-00-00.000Z.backup`, created: `2026-12-15T${hour}:00:00Z` }));
+		await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
+		await page.route('**/api/backups', (route) => route.fulfill({ json: backups }));
+		await page.route('**/api/backups/*', (route) => route.fulfill({ json: { text: '{ "a": "' + 'x'.repeat(200) + '" }' } }));
+
+		await page.goto(`${url}?page=history`);
+		await page.locator('table.rc-list tr').nth(1).waitFor();
+		const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
+			&& [...document.querySelectorAll('.rc-row-actions button')].every((b) => b.getBoundingClientRect().right <= window.innerWidth));
+		assert.ok(await fits(), 'the list fits');
+		await page.locator('.rc-row-actions button').first().click();
+		await page.locator('pre.rc-diff').waitFor();
+		assert.ok(await fits(), 'an open backup fits');
+	});
+}
+
+// The unsaved-changes bar stays on top, but never over the field that is
+// scrolled to; with the difference of a conflict in it, it scrolls away.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: the unsaved bar covers no focused field`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.addInitScript((instance) => sessionStorage.setItem('recupero-draft', JSON.stringify({ base: 'h1', instance })), CONFIG.instance);
+		await page.route('**/api/config', (route) => (route.request().method() === 'PUT'
+			? route.fulfill({ status: 409, json: { current: { hash: 'h2', text: '{}\n' } } })
+			: route.fulfill({ json: CONFIG })));
+
+		for (const width of [1280, 375]) {
+			await page.setViewportSize({ width, height: 700 });
+			await page.goto(`${url}?page=contexts`);
+			await page.locator('table.rc-hours-table').waitFor();
+			const field = page.locator('form[data-mdp-form] input[name=id]');
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			await field.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+			await field.focus();
+			const m = await page.evaluate(() => ({
+				bar: document.getElementById('rc-bar').getBoundingClientRect().toJSON(),
+				field: document.activeElement.getBoundingClientRect().toJSON(),
+				scrollWidth: document.documentElement.scrollWidth,
+				innerWidth: window.innerWidth,
+			}));
+			assert.ok(m.bar.height > 0, `${width}px: the bar shows`);
+			assert.ok(m.field.top >= m.bar.bottom, `${width}px: field at ${m.field.top}px, bar ends at ${m.bar.bottom}px`);
+			assert.ok(m.scrollWidth <= m.innerWidth, `${width}px: no horizontal scrolling`);
+		}
+
+		await page.locator('#rc-save').click();
+		await page.locator('#rc-bar pre.rc-diff').waitFor();
+		assert.equal(await page.locator('#rc-bar').evaluate((el) => getComputedStyle(el).position), 'static');
+	});
+}
+
+// Touch: controls are at least 44 px high, and the task area still fits.
+test('chromium: touch targets on a phone', async (t) => {
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const context = await browser.newContext({ serviceWorkers: 'block', hasTouch: true, isMobile: true, viewport: { width: 375, height: 800 } });
+	const page = await context.newPage();
+	await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
+	await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
+	await page.goto(new URL('pwa/', url).href);
+	await page.locator('details.rc-task').nth(1).waitFor();
+	await page.locator('details.rc-task > summary').first().click();
+
+	const m = await page.evaluate(() => ({
+		small: [...document.querySelectorAll('button, select, summary, input:not([type=checkbox], [type=radio]), #sidebar nav a')]
+			.filter((el) => el.getClientRects().length && el.getBoundingClientRect().height < 43.5)
+			.map((el) => el.outerHTML.slice(0, 80)),
+		scrollWidth: document.documentElement.scrollWidth,
+		innerWidth: window.innerWidth,
+	}));
+	assert.deepEqual(m.small, []);
+	assert.ok(m.scrollWidth <= m.innerWidth, 'no horizontal scrolling');
+});
+
+// The working hours on a phone: the order of the fields on screen is the
+// order of the focus, also with two windows on a day.
+for (const [name, browserType] of [['chromium', chromium], ['firefox', firefox]]) {
+	test(`${name}: working hours focus order`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage({ viewport: { width: 375, height: 900 } });
+		await page.goto(`${url}?page=contexts`);
+		const day = page.locator('table.rc-hours-table tbody.rc-day').first();
+		await day.locator('.rc-day-add').click();
+		await day.locator('.rc-day-add').click();
+		const tops = await day.locator('input:not([type=hidden])').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
+		assert.equal(tops.length, 6, 'two windows and the daily maximum');
+		tops.forEach((top, i) => assert.ok(i === 0 || top >= tops[i - 1] - 4, `field ${i} at ${top}px, the one before at ${tops[i - 1]}px`));
+	});
+}
