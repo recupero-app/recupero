@@ -343,6 +343,11 @@ two.
   in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
   of `instance.json`. Texts of the scripts are in
   `ui/site/assets/i18n/en.json`, ready for translations.
+- **Caching and compression:** every file of the site has an `ETag` and
+  `Cache-Control: no-cache`, so the browser asks each time and an unchanged
+  file costs only headers. Text files go out as brotli or gzip, whichever
+  the request's `Accept-Encoding` allows, from copies made at image build;
+  browsers ask for brotli only over HTTPS or from `localhost`.
 - **Allowed hosts:** the UI answers only to the hosts on its list (by
   default `localhost`, `127.0.0.1` and `[::1]` with its port), against DNS
   rebinding; see [below](#allowed-hosts-of-the-configuration-ui).
