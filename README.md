@@ -394,6 +394,12 @@ two.
   memory, through its internal API; neither writes them to disk or to the
   log.
 
+### Supported browsers
+
+The UI targets [Baseline widely available](https://web.dev/baseline): Chrome,
+Edge, Firefox and Safari (desktop and mobile) as they were released in the
+last two and a half years. Older browsers are not supported.
+
 ### The worker's internal API
 
 The UI talks to the worker over a small HTTP API (JSON, under `/v1`):
@@ -719,14 +725,14 @@ against them: login, connection test, preview, saving, conflicts and
 backups. It needs the variables above and `RECUPERO_WEB_SITE_DIR`.
 
 The scripts have unit tests that need Node only (`npm test` in `ui/`). The
-layout test drives the configuration and the task area in Chromium and
-Firefox against a running recupero-web without a login; it makes up the
+layout test drives the configuration and the task area in Chromium, Firefox
+and WebKit against a running recupero-web without a login; it makes up the
 answers of the worker it needs:
 
 ```sh
 (cd ui && npm test)
 docker run -d -p 127.0.0.1:8082:8082 -e RECUPERO_WEB_AUTH=none recupero-web
-(cd ui && npx playwright install chromium firefox && RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout)
+(cd ui && npx playwright install chromium firefox webkit && RC_WEB_URL=http://127.0.0.1:8082/ npm run test:layout)
 ```
 
 ## Contributing and support
