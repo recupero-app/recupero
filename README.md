@@ -213,7 +213,7 @@ events into your calendar. It replans when something changes. What works:
     writes nothing to the target calendar; the log and `status.json` say
     so. Repair it and rename it to `blocks.json`, or delete it to start
     anew: Recupero then finds its blocks in the calendar again, but no
-    longer knows the time spent more than a few days ago.
+    longer knows the time spent on blocks that have ended.
   - A block that is in the calendar but cannot be read (broken data, or the
     server fails on it) is not taken for deleted: it stays as it is until it
     can be read, and `status.json` names it.
@@ -231,6 +231,9 @@ events into your calendar. It replans when something changes. What works:
     reformats the event changes nothing. Alarms and `TRANSP` are not part
     of it. When the color of a to-do or its list changes, Recupero writes
     its blocks anew.
+  - When Recupero moves or changes a block, it writes the whole event anew:
+    a reminder you added to it is lost then, and a free/busy setting you
+    changed is set back to busy.
   - While a task source has not been read successfully since the worker
     started or its settings changed (a wrong path, a server that is down),
     the blocks of its to-dos stay as they are and count as busy time; the
