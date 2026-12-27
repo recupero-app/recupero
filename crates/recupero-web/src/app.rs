@@ -16,7 +16,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::uri::Authority;
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -214,12 +214,40 @@ async fn allowed_host(State(app): State<Arc<App>>, request: Request, next: Next)
         next.run(request).await
     } else {
         eprintln!("warning: refused a request for a host that is not allowed");
-        fail(
-            StatusCode::MISDIRECTED_REQUEST,
-            "host not allowed; see --allowed-hosts",
-        )
+        refuse_host(request.headers())
     }
 }
+
+/// A page for a browser, JSON for everything else. It repeats nothing from
+/// the request.
+fn refuse_host(headers: &HeaderMap) -> Response {
+    let status = StatusCode::MISDIRECTED_REQUEST;
+    let wants_html = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|range| {
+            let media_type = range.split(';').next().unwrap_or_default().trim();
+            media_type.eq_ignore_ascii_case("text/html")
+        });
+    if wants_html {
+        (status, Html(HOST_NOT_ALLOWED)).into_response()
+    } else {
+        fail(status, "host not allowed; see --allowed-hosts")
+    }
+}
+
+const HOST_NOT_ALLOWED: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Host not allowed | Recupero</title>
+<h1>This host name is not allowed</h1>
+<p>Recupero answers only to the host names it was told about. Add the name in
+your address bar to <code>RECUPERO_WEB_ALLOWED_HOSTS</code> (or
+<code>--allowed-hosts</code>) and restart the web UI.</p>
+"#;
 
 /// Lets a request to the protected API through only with a session, and a
 /// changing one only with the session's CSRF token from the UI's origin.

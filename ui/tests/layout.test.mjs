@@ -223,6 +223,23 @@ for (const [name, browserType] of ENGINES) {
 // says where the default is and moves it only when asked to, by keyboard.
 // Works with or without contexts in the configuration; nothing is saved.
 for (const [name, browserType] of ENGINES) {
+	test(`${name}: number limits and time zones`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=planning`);
+		const horizon = page.locator('input[name=horizon_days]');
+		await horizon.and(page.locator('[max]')).waitFor();
+		assert.deepEqual(await horizon.evaluate((i) => [i.type, i.min, i.max, i.step, i.inputMode]), ['number', '1', '90', '1', 'numeric']);
+		// The list form below carries its own limits.
+		assert.equal(await page.locator('input[name=work_minutes]').getAttribute('max'), '480');
+
+		await page.goto(`${url}?page=sync`);
+		const zone = page.locator('input[name=time_zone]');
+		await zone.and(page.locator('[list]')).waitFor();
+		assert.ok(await zone.evaluate((i) => [...i.list.options].some((o) => o.value === 'Europe/Berlin')), 'time zones to pick from');
+	});
+
 	test(`${name}: the default context`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -366,6 +383,8 @@ for (const [name, browserType] of ENGINES) {
 			assert.equal(m.tagsOutside, 0, `${width}px: tags wrap inside the to-do`);
 		}
 		assert.equal(await first.getByLabel('Shortest part').inputValue(), '30 min');
+		const described = await first.getByLabel('Shortest part').evaluate((i) => document.getElementById(i.getAttribute('aria-describedby')).textContent);
+		assert.match(described, /^e\.g\. 30 min, 1 h 30 min or PT1H30M · /, 'the format is visible');
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Not set \(now: work\)/);
 		assert.equal(await first.getByLabel('Estimate', { exact: true }).inputValue(), '');
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Applies now: 2 h \(from X-ESTIMATED-DURATION\)/);
