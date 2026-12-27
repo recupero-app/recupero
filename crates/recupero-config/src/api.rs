@@ -208,9 +208,33 @@ pub struct PlanView {
     /// Problems reading the task lists or calendars.
     #[serde(default)]
     pub errors: Vec<String>,
+    /// Blocks that stay in the calendar although the worker cannot act on
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptBlocks>,
     /// The temporary calendar of a preview, if one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_calendar: Option<PreviewCalendar>,
+}
+
+/// Blocks the worker keeps in the calendar because it cannot act on them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptBlocks {
+    pub reason: KeptReason,
+    /// Id in `instance.json` of the task source or calendar they belong to,
+    /// if it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptReason {
+    /// Their to-dos may be in a task list that could not be read.
+    UnreadTaskList,
+    /// The blocks themselves cannot be read in the target calendar.
+    Unreadable,
 }
 
 /// A planned block.

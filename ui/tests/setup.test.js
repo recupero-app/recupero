@@ -54,3 +54,21 @@ test('the next step is named with a link, and not once set up', async () => {
 	assert.strictEqual(hint.querySelector('a').getAttribute('href'), '?page=sources');
 	assert.strictEqual(ui.RC.setupHint(), null);
 });
+
+test('Status names the blocks that are kept', async () => {
+	const kept = [
+		{ reason: 'unread_task_list', id: 'todo', count: 2 },
+		{ reason: 'unread_task_list', count: 1 },
+		{ reason: 'unreadable', id: 'main', count: 3 },
+	];
+	const ui = await loadUi({ files: ['views.js'], routes: {
+		'GET /api/config': fileOf(account),
+		'GET /api/status': [200, { config: { state: 'active' } }],
+		'GET /api/plan': [200, { timezone: 'UTC', horizon_end: new Date(Date.now() + 864e5).toISOString(), blocks: [], busy: [], tasks: [], conflicts: [], kept }],
+	} });
+
+	const root = await status(ui);
+
+	const said = root.querySelectorAll('p').map((p) => p.textContent).filter((text) => text.includes('kept'));
+	assert.strictEqual(said.length, 3, said.join('\n'));
+});

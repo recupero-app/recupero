@@ -51,6 +51,7 @@
 			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
 		}
 		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
+		((view && view.kept) || []).forEach((k) => out.push(el('p', { class: 'rc-msg rc-warn', text: keptText(k) })));
 		if (view) out.push(el('h2', { text: t('planned_days') }), ...planView(view, file.instance || RC.config.instance));
 
 		const titles = {};
@@ -102,6 +103,12 @@
 		}
 		root.replaceChildren(...out);
 	};
+
+	/* Blocks the worker keeps because it cannot act on them. */
+	function keptText(k) {
+		if (k.reason === 'unreadable') return t('kept_unreadable', { count: k.count, id: k.id });
+		return k.id ? t('kept_unread', { count: k.count, id: k.id }) : t('kept_unread_unknown', { count: k.count });
+	}
 
 	/* The tasks of a plan that are deferred, with the key of their reason:
 	   partly planned, or not at all. The plan does not say whether one
