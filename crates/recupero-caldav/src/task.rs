@@ -26,6 +26,10 @@ pub struct Task {
     pub due: Option<DateValue>,
     /// `DTSTART`: when work on the task can start.
     pub start: Option<DateValue>,
+    /// For a repeating to-do (`RRULE` or `RDATE`), which of its runs the
+    /// object stands for, by its start and due date: some apps complete a
+    /// run by moving both on and keeping the `UID`.
+    pub run: Option<String>,
     /// `PRIORITY` from 1 (highest) to 9 (lowest). `0`, which means
     /// "undefined", and invalid values become `None`.
     pub priority: Option<u8>,
@@ -193,6 +197,7 @@ mod tests {
             estimate: None,
             categories: Vec::new(),
             color: None,
+            run: None,
             list_color: None,
             controls: Controls::default(),
         };

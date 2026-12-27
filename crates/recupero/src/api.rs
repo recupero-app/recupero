@@ -1948,6 +1948,7 @@ mod tests {
             written: None,
             travel: None,
             source: None,
+            run: None,
         }
     }
 
