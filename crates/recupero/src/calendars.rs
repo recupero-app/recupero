@@ -60,6 +60,8 @@ struct Known {
     /// events in this calendar. It is then not asked to until
     /// [`RETRY_EXPANSION`] has passed; Recupero expands them itself.
     expansion_broken_at: Option<Timestamp>,
+    /// Why the server did not tell the changes when last asked to.
+    sync_error: Option<String>,
     /// Whether the last read succeeded, so the events are current.
     current: bool,
 }
@@ -67,6 +69,22 @@ struct Known {
 impl Known {
     fn events(&self) -> impl Iterator<Item = &Event> {
         self.objects.values().flat_map(|(_, events)| events)
+    }
+
+    /// Notes how asking for the changes went and returns what to log: a
+    /// failure that was not so the last time.
+    fn sync_warning(&mut self, error: Option<String>) -> Option<String> {
+        let line = error
+            .as_ref()
+            .filter(|_| error != self.sync_error)
+            .map(|error| {
+                format!(
+                    "warning: calendar \"{}\": {error}; all events are compared instead",
+                    self.config.id
+                )
+            });
+        self.sync_error = error;
+        line
     }
 
     /// Whether events may be missing: the last read failed, the server
@@ -273,6 +291,7 @@ impl Known {
             error: None,
             fallbacks: Vec::new(),
             expansion_broken_at: None,
+            sync_error: None,
             current: false,
         }
     }
@@ -435,6 +454,9 @@ fn read_changes(
             .cloned(),
     );
     fallbacks.extend(delta.fallbacks);
+    if let Some(line) = known.sync_warning(delta.sync_error.map(|e| e.to_string())) {
+        log!("{line}");
+    }
     for href in &delta.removed {
         known.objects.remove(href);
         known.unreadable.remove(href);
@@ -516,6 +538,8 @@ fn log_skipped(config: &Calendar, href: &str, error: &recupero_caldav::ParseErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caldav_stub::Stub;
+    use recupero_caldav::test_server::Reply;
     use recupero_caldav::{DateValue, EventStatus};
 
     const CONFIG: &str = r#"{
@@ -658,5 +682,54 @@ mod tests {
         assert!(skipped.skipped());
         let summary = fallback_summary(&[skipped]).unwrap();
         assert!(summary.contains("1 calendar object(s)"), "{summary}");
+    }
+
+    #[test]
+    fn a_failed_sync_collection_of_a_calendar_is_logged_once() {
+        let instance = recupero_config::parse(CONFIG.as_bytes()).unwrap();
+        let mut calendars = known(&instance);
+        let main = calendars.known.get_mut("main").unwrap();
+        let failed = Some("HTTP 500".to_owned());
+
+        let line = "warning: calendar \"main\": HTTP 500; all events are compared instead";
+        assert_eq!(main.sync_warning(failed.clone()).as_deref(), Some(line));
+        assert_eq!(main.sync_warning(failed.clone()), None);
+        assert_eq!(main.sync_warning(None), None);
+        assert_eq!(main.sync_warning(failed).as_deref(), Some(line));
+    }
+
+    #[test]
+    fn a_refused_sync_collection_of_a_calendar_is_noted() {
+        let stub = Stub::start(&[("/c/main/", "VEVENT")]);
+        stub.enable_sync();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pw"), "x\n").unwrap();
+        let config = CONFIG.replace("https://dav.example.test/", &stub.url());
+        let mut instance = recupero_config::parse(config.as_bytes()).unwrap();
+        instance.calendars.truncate(1);
+        let mut calendars = Calendars::new(dir.path());
+        let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+        let from: Timestamp = "2027-03-01T00:00:00Z".parse().unwrap();
+        let to = from + SignedDuration::from_hours(24 * 14);
+        calendars.run(&instance, from, to, &heartbeat);
+
+        stub.fail(|seen| {
+            seen.body
+                .contains("sync-collection")
+                .then(|| Reply::status(500))
+        });
+        // A new event changes the calendar, so that the changes are asked for.
+        stub.put(
+            "/c/main/",
+            "e.ics",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
+             UID:e\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270302T090000Z\r\n\
+             DTEND:20270302T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        calendars.run(&instance, from, to, &heartbeat);
+
+        let main = &calendars.known["main"];
+        assert!(main.sync_error.is_some());
+        assert_eq!(main.events().count(), 1);
     }
 }
