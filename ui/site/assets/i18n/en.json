@@ -191,6 +191,8 @@
 	"outcome_no_time": "no time",
 	"outcome_deferred": "deferred",
 	"busy": "busy",
+	"all_day": "all day",
+	"times_in": "Times are in {zone}.",
 	"travel_to": "travel there",
 	"travel_back": "travel back",
 	"json_validate": "Check",
