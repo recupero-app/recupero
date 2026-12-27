@@ -3,7 +3,9 @@
 //! Each read asks the server for every task list's change token first. Of a
 //! list that changed, only the changed to-dos are fetched: the server lists
 //! them (`sync-collection`), or else the `ETag`s of all to-dos are compared.
-//! An unchanged list costs one small request. Each list is read on its own:
+//! An unchanged list costs one small request. Lists found by discovery are
+//! all asked in one: their listing in the calendar home, which is looked up
+//! again only after [`DISCOVERY_INTERVAL`] or an error. Each list is read on its own:
 //! one that fails, like a source that fails as a whole, keeps its last known
 //! to-dos, and so does a single to-do the server fails on. They are tried
 //! again at the next check and never stop the worker. Of what was never
@@ -13,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use recupero_caldav::{
     Agent, Client, Collection, Content, Delta, Fallback, Task, agent, parse_task,
@@ -30,6 +33,17 @@ const NEVER_READ: &str =
 /// The same for a source of which only a part has never been read.
 const PARTLY_READ: &str =
     "not read completely yet, so the blocks of to-dos it may still have are kept unchanged";
+
+/// How long the calendar home of an account is taken to stay where it was
+/// found. The README names it.
+const DISCOVERY_INTERVAL: Duration = Duration::from_hours(1);
+
+/// The calendar home of an account, as last discovered.
+struct Home {
+    path: String,
+    /// When to discover it again.
+    until: Instant,
+}
 
 /// The to-dos of one task list, as of its change token.
 #[derive(Clone, Default)]
@@ -72,6 +86,9 @@ struct Source {
     /// account starts over.
     account: Account,
     config: TaskSource,
+    /// Where a source without a configured list finds its lists. None before
+    /// the first discovery and after an error.
+    home: Option<Home>,
     /// Task lists by path.
     lists: BTreeMap<String, List>,
     last_success_at: Option<String>,
@@ -83,6 +100,7 @@ impl Source {
         Self {
             account: account.clone(),
             config: config.clone(),
+            home: None,
             lists: BTreeMap::new(),
             last_success_at: None,
             error: None,
@@ -217,6 +235,7 @@ impl Syncer {
                 &self.secrets_dir,
                 account,
                 config,
+                &mut source.home,
                 &source.lists,
             );
             source.error = match read {
@@ -228,6 +247,9 @@ impl Syncer {
             };
             if source.error.is_none() {
                 source.last_success_at = Some(now());
+            } else {
+                // Whatever failed, the next check looks for the lists anew.
+                source.home = None;
             }
             log_change(config, source, &before);
             heartbeat.beat();
@@ -331,6 +353,7 @@ fn read(
     secrets_dir: &Path,
     account: &Account,
     config: &TaskSource,
+    home: &mut Option<Home>,
     known: &BTreeMap<String, List>,
 ) -> Result<BTreeMap<String, List>, String> {
     let Account::Caldav {
@@ -351,7 +374,7 @@ fn read(
         }
         vec![collection]
     } else {
-        let lists = client.task_lists().map_err(|e| e.to_string())?;
+        let lists = discovered_lists(&client, home).map_err(|e| e.to_string())?;
         if lists.is_empty() {
             return Err("the account has no task lists".to_owned());
         }
@@ -371,6 +394,25 @@ fn read(
             (collection.href, colored(list, collection.color.as_ref()))
         })
         .collect())
+}
+
+/// The task lists of the account, with their change tokens, listed in the
+/// calendar home `home`, which is discovered first if it is not known or
+/// was found too long ago.
+fn discovered_lists(
+    client: &Client,
+    home: &mut Option<Home>,
+) -> Result<Vec<Collection>, recupero_caldav::Error> {
+    let known = match home.take().filter(|h| Instant::now() < h.until) {
+        Some(known) => known,
+        None => Home {
+            path: client.home()?,
+            until: Instant::now() + DISCOVERY_INTERVAL,
+        },
+    };
+    let lists = client.task_lists_in(&known.path)?;
+    *home = Some(known);
+    Ok(lists)
 }
 
 /// Reads one task list. If its change token is that of `known`, its to-dos
@@ -502,7 +544,8 @@ mod tests {
     use crate::caldav_stub::Stub;
     use recupero_caldav::test_server::{Reply, Seen};
     use recupero_config::parse;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn instance(url: &str, username: &str, secret: &str) -> Instance {
         parse(
@@ -626,8 +669,8 @@ mod tests {
         assert_eq!(lists.titles(), ["a", "b", "c", "d"]);
         let quiet = lists.stub.requests();
         lists.run();
-        // The way to the lists, and nothing for the lists themselves.
-        assert_eq!(lists.stub.requests() - quiet, 3);
+        // The listing of the lists, and nothing for the lists themselves.
+        assert_eq!(lists.stub.requests() - quiet, 1);
 
         lists.put("/one/", "a", "a2");
         lists.put("/two/", "c", "c2");
@@ -646,6 +689,61 @@ mod tests {
         lists.stub.recover();
         assert_eq!(lists.run().error, None);
         assert_eq!(lists.titles(), ["a2", "b", "c2", "d"]);
+    }
+
+    /// Runs once and returns the requests it took, and how many of them were
+    /// discovery: for the principal or its calendar home.
+    fn counted_run(lists: &mut Lists) -> (usize, usize) {
+        let discovery = Arc::new(AtomicUsize::new(0));
+        let seen_discovery = Arc::clone(&discovery);
+        lists.stub.fail(move |seen| {
+            if seen.body.contains("current-user-principal")
+                || seen.body.contains("calendar-home-set")
+            {
+                seen_discovery.fetch_add(1, Ordering::SeqCst);
+            }
+            None
+        });
+        let before = lists.stub.requests();
+        assert_eq!(lists.run().error, None);
+        lists.stub.recover();
+        (
+            lists.stub.requests() - before,
+            discovery.load(Ordering::SeqCst),
+        )
+    }
+
+    #[test]
+    fn an_idle_check_discovers_nothing_until_the_interval_has_passed() {
+        let mut lists = Lists::new();
+        assert_eq!(counted_run(&mut lists), (5, 2));
+        assert_eq!(counted_run(&mut lists), (1, 0));
+
+        // A new list is found by the listing, without discovery.
+        lists.stub.rename("/two/", "/three/");
+        let (_, discovery) = counted_run(&mut lists);
+        assert_eq!(discovery, 0);
+        assert!(lists.syncer.sources["todos"].lists.contains_key("/three/"));
+
+        let home = lists.syncer.sources.get_mut("todos").unwrap().home.as_mut();
+        home.unwrap().until = Instant::now();
+        assert_eq!(counted_run(&mut lists), (3, 2));
+        assert_eq!(counted_run(&mut lists), (1, 0));
+    }
+
+    #[test]
+    fn a_failed_check_and_a_changed_configuration_discover_anew() {
+        let mut lists = Lists::new();
+        lists.run();
+        lists
+            .stub
+            .fail(|seen| (seen.method == "PROPFIND").then(|| Reply::status(503)));
+        assert!(lists.run().error.is_some());
+        lists.stub.recover();
+        assert_eq!(counted_run(&mut lists), (3, 2));
+
+        lists.instance = instance(&lists.stub.url(), "robin", "pw");
+        assert_eq!(counted_run(&mut lists).1, 2);
     }
 
     #[test]
