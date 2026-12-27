@@ -41,6 +41,8 @@ events into your calendar. It replans when something changes. What works:
   in the container's log, and `restart: unless-stopped` (as in the example
   Compose file) starts the container again. The same applies to
   `recupero-web`.
+  Stopping it (`docker stop`, SIGTERM) takes at most eight seconds, also
+  while a server does not answer.
 - It reads to-dos (`VTODO`) from CalDAV task lists: a configured list, or
   every list the account has (discovery), and reports the last read, the
   number of to-dos and any error in `status.json`.
