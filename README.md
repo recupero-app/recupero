@@ -768,6 +768,23 @@ One word for one thing, in the texts of `ui/site/`:
 
 A button names a verb and its object, and its confirmation uses the same verb.
 
+### Adding a language
+
+English is the only language so far. The page takes the stored choice, then the
+browser's languages, then English, and sets it on the document, the texts and
+the dates.
+
+1. Add the tag to `window.RecuperoLanguages` in `ui/site/assets/setup.js`, after
+   `en`.
+2. Add `ui/site/assets/i18n/<tag>.json` with the keys of `en.json`. A missing key
+   shows in English. A text that counts has one form for each plural category of
+   the language, such as `{ "one": "{count} day", "other": "{count} days" }`.
+3. Add the Markdown pages and menus you translate beside the English ones, with
+   the tag before the extension: `pages/accounts-<tag>.md`, `header-<tag>.md`,
+   `menu-<tag>.json`, `README-<tag>.md`. A file that is missing shows in English.
+4. Add the new files of the task area to the shell list in `ui/site/pwa/sw.js`,
+   so that it opens in that language without a network.
+
 ### Working on the configuration UI
 
 The UI's pages and scripts are in `ui/site/`; markdown-pages.js and its

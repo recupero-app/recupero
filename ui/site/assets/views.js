@@ -73,7 +73,7 @@
 			}
 			if (writes) {
 				out.push(el('h3', { text: t('writes') + ': ' + writes.calendar }));
-				out.push(el('p', { text: t('writes_counts', { created: writes.created, updated: writes.updated, deleted: writes.deleted, blocks: writes.block_count, fixed: writes.fixed_count }) }));
+				out.push(el('p', { text: t('writes_counts', { created: writes.created, updated: writes.updated, deleted: writes.deleted, blocks: t('count_blocks', { count: writes.block_count }), fixed: writes.fixed_count }) }));
 				if (writes.error) out.push(el('p', { class: 'rc-msg rc-error', text: writes.error }));
 			}
 			out.push(el('h3', { text: t('calendars') }));
@@ -535,7 +535,7 @@
 			out.push(el('h2', { text: t('preview_tasks') }), listTable(['head_task', 'head_outcome', 'head_planned'], data.tasks.map((task) => [
 				task.title,
 				t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : ''),
-				task.planned_minutes + ' min',
+				t('minutes', { m: task.planned_minutes }),
 			])));
 			result.replaceChildren(...out);
 		};

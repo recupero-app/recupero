@@ -19,11 +19,45 @@
 	/* ---------- texts (i18n hook) ---------- */
 
 	// All texts of the scripts live in assets/i18n/<lang>.json. English is
-	// the only one so far; a translation is another file, chosen here.
-	RC.lang = 'en';
+	// the only one so far; a translation is another file, named in setup.js.
+	// The first language is the default and the fallback.
+	RC.languages = ['en'];
 	RC.texts = {};
+
+	/* The language of the page: the stored choice, then the browser's, then
+	   the default. The choice is made by the page library's rules, so the
+	   Markdown pages follow the same ones. */
+	RC.chooseLanguage = function (languages) {
+		const pages = window.MarkdownPages;
+		let stored = null;
+		try {
+			stored = localStorage.getItem('markdown-pages.language');
+		} catch (e) {
+			// Storage is switched off.
+		}
+		const choice = pages && pages.chooseLanguage && pages.chooseLanguage({
+			languages: languages, search: window.location.search, stored: stored, remember: true,
+			preferred: navigator.languages, detect: true,
+		});
+		return choice ? choice.lang : languages[0];
+	};
+
+	/* Sets the language of the scripts, the document and the dates. */
+	RC.setLanguage = function (languages) {
+		RC.languages = languages;
+		RC.lang = RC.chooseLanguage(languages);
+		document.documentElement.lang = RC.lang;
+	};
+	RC.setLanguage(window.RecuperoLanguages || RC.languages);
+
+	/* A text with its {placeholders} filled. A text that counts has one form
+	   per plural category, chosen by {count}: { "one": …, "other": … }. */
 	RC.t = function (key, vars) {
-		const text = Object.prototype.hasOwnProperty.call(RC.texts, key) ? RC.texts[key] : key;
+		let text = Object.prototype.hasOwnProperty.call(RC.texts, key) ? RC.texts[key] : key;
+		if (text && typeof text === 'object' && !Array.isArray(text)) {
+			const form = new Intl.PluralRules(RC.lang).select(Number(vars && vars.count));
+			text = Object.prototype.hasOwnProperty.call(text, form) ? text[form] : text.other;
+		}
 		return String(text).replace(/\{(\w+)\}/g, (m, name) => (vars && name in vars ? String(vars[name]) : m));
 	};
 
@@ -412,7 +446,7 @@
 		const n = x.length;
 		const m = y.length;
 		if (n * m > 4000000) {
-			return [{ op: '-', text: '(too long to compare)' }];
+			return [{ op: '-', text: RC.t('diff_too_long') }];
 		}
 		const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
 		for (let i = n - 1; i >= 0; i--) {
@@ -580,13 +614,33 @@
 		if (event.persisted && RC.area === 'settings') window.location.reload();
 	});
 
-	RC.ready = (async function () {
-		try {
-			const response = await fetch(RC.root + 'assets/i18n/' + RC.lang + '.json', { cache: 'no-cache' });
-			RC.texts = await response.json();
-		} catch (e) {
-			RC.texts = {};
+	/* The texts of the chosen language over those of the default, so a text
+	   not translated yet shows in the default. */
+	RC.loadTexts = async function () {
+		const load = async (lang) => {
+			try {
+				const response = await fetch(RC.root + 'assets/i18n/' + lang + '.json', { cache: 'no-cache' });
+				return await response.json();
+			} catch (e) {
+				return {};
+			}
+		};
+		const chain = [...new Set([RC.languages[0], RC.lang])];
+		RC.texts = Object.assign({}, ...await Promise.all(chain.map(load)));
+	};
+
+	/* The texts written in the page's shell, marked with their key. */
+	function translateShell() {
+		if (!document.querySelectorAll) return;
+		for (const node of document.querySelectorAll('[data-rc-t]')) {
+			const key = node.getAttribute('data-rc-t');
+			if (Object.prototype.hasOwnProperty.call(RC.texts, key)) node.textContent = RC.t(key);
 		}
+	}
+
+	RC.ready = (async function () {
+		await RC.loadTexts();
+		translateShell();
 		const session = await RC.api('GET', '/api/session');
 		const { status, data } = session;
 		if (status === 200 && data) RC.session = data;

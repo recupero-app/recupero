@@ -657,7 +657,7 @@ for (const [name, browserType] of ENGINES) {
 		again = page.locator('details.rc-task').nth(0);
 		await again.locator('.rc-task-out .rc-ok').waitFor();
 		assert.deepEqual(sent[1], ['POST', '/api/tasks/write%401/reset']);
-		assert.match(await again.locator('.rc-task-out').textContent(), /1 block\(s\) deleted/);
+		assert.match(await again.locator('.rc-task-out').textContent(), /1 block deleted/);
 		assert.equal(await again.locator('.rc-task-blocks').count(), 0);
 	});
 }

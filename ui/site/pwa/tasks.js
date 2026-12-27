@@ -22,8 +22,8 @@
 	function formatMinutes(minutes) {
 		const h = Math.floor(minutes / 60);
 		const m = minutes % 60;
-		if (!h) return m + ' min';
-		return m ? h + ' h ' + m + ' min' : h + ' h';
+		if (!h) return t('minutes', { m: m });
+		return m ? t('hours_minutes', { h: h, m: m }) : t('hours', { h: h });
 	}
 
 	/* Whole minutes as an iCalendar DURATION, as the worker stores them in
