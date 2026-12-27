@@ -46,12 +46,68 @@
 		return node;
 	};
 
+	/* A click or submit handler that runs one request at a time: the button
+	   is disabled and marked busy until `run` is done. */
+	RC.busy = function (run) {
+		return async function (event) {
+			const button = event && (event.submitter || event.currentTarget || event.target);
+			if (!button) return run(event);
+			if (button.disabled) return undefined;
+			button.disabled = true;
+			button.setAttribute('aria-busy', 'true');
+			try {
+				return await run(event);
+			} finally {
+				button.disabled = false;
+				button.removeAttribute('aria-busy');
+			}
+		};
+	};
+
 	RC.button = function (text, onclick, cls) {
 		return RC.el('button', { type: 'button', class: cls || 'secondary', text: text, onclick: onclick });
 	};
 
 	RC.message = function (target, text, kind) {
 		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : 'status', text: text }));
+	};
+
+	RC.loading = function (target) {
+		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-info', role: 'status', 'aria-busy': 'true', text: RC.t('loading') }));
+	};
+
+	/* Why a request failed, as a sentence with the next step. `result` is
+	   what RC.api resolved to. */
+	RC.reason = function (result) {
+		const { status, data, timeout } = result;
+		if (status === 0) return RC.t(timeout ? 'fail_timeout' : 'fail_offline');
+		if (status === 401) return RC.t('fail_session');
+		if (status === 403) return RC.t('fail_forbidden');
+		if (status === 429) return RC.t('fail_rate');
+		// The server's own words say what is wrong, such as a worker that has not reported yet.
+		if (status >= 500) return data && data.error ? RC.t('fail_server_detail', { message: data.error, status: status }) : RC.t('fail_server', { status: status });
+		return (data && data.error) || String(status);
+	};
+
+	/* An error with a way out; `key` says what did not happen. */
+	RC.failed = function (target, key, result, retry) {
+		target.replaceChildren(...[
+			RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t(key, { reason: RC.reason(result) }) }),
+			retry ? RC.button(RC.t('try_again'), retry) : null,
+		].filter(Boolean));
+	};
+
+	/* A rejected configuration: the message and, where the path is known, a
+	   link to the page that holds the field. */
+	RC.invalid = function (target, data) {
+		const where = data.path && RC.configui && RC.configui.locate(data.path, RC.config.instance);
+		const text = !data.path || where ? RC.t('invalid', { message: data.error }) : RC.t('invalid_at', { path: data.path, message: data.error });
+		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-error', role: 'alert' }, where ? [
+			text + ' ',
+			RC.el('a', { href: RC.root + '?page=' + where.page, text: where.parts.join(' › ') }),
+			' ',
+			RC.el('small', { class: 'rc-muted', text: data.path }),
+		] : [text]));
 	};
 
 	RC.clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -72,23 +128,31 @@
 			headers['X-CSRF-Token'] = RC.session.csrf || '';
 			if (body !== undefined) headers['Content-Type'] = 'application/json';
 		}
+		// Planning and connection tests wait for the CalDAV server.
+		const limit = /^\/api\/(preview|caldav-test)$/.test(path) ? 120000 : 30000;
+		const abort = new AbortController();
+		const timer = setTimeout(() => abort.abort(), limit);
 		let response;
+		let data = null;
 		try {
 			response = await fetch(path, {
 				method: method,
 				headers: headers,
 				credentials: 'same-origin',
 				cache: 'no-store',
+				signal: abort.signal,
 				body: body === undefined ? undefined : JSON.stringify(body),
 			});
+			try {
+				data = await response.json();
+			} catch (e) {
+				if (abort.signal.aborted) throw e;
+				data = null;
+			}
 		} catch (e) {
-			return { status: 0, data: { error: String(e) } };
-		}
-		let data = null;
-		try {
-			data = await response.json();
-		} catch (e) {
-			data = null;
+			return { status: 0, data: { error: String(e) }, timeout: abort.signal.aborted };
+		} finally {
+			clearTimeout(timer);
 		}
 		if (response.status === 401 && RC.page !== 'login') {
 			window.location.href = RC.loginUrl;
@@ -125,9 +189,16 @@
 
 	RC.emptyInstance = () => ({ schema_version: 4, timezone: defaultTimezone() });
 
+	// Why the settings could not be loaded; null once they are.
+	RC.loadError = null;
+
 	RC.loadConfig = async function () {
-		const { status, data } = await RC.api('GET', '/api/config');
-		if (status !== 200) return null;
+		const result = await RC.api('GET', '/api/config');
+		const { status, data } = result;
+		if (status !== 200) {
+			RC.loadError = result;
+			return null;
+		}
 		RC.config.file = data;
 		let draft = null;
 		try {
@@ -158,6 +229,7 @@
 	RC.changed = function () {
 		if (RC.config.broken) return;
 		RC.config.dirty = true;
+		RC.config.saved = false;
 		sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ base: RC.config.base, instance: RC.config.instance }));
 		RC.renderBar();
 	};
@@ -241,32 +313,34 @@
 		body.base_hash = opts.base !== undefined ? opts.base : RC.config.base;
 		if (opts.force) body.force = true;
 		RC.message(target, RC.t('saving'));
-		const { status, data } = await RC.api('PUT', '/api/config', body);
+		const result = await RC.api('PUT', '/api/config', body);
+		const { status, data } = result;
 		if (status === 200) {
 			// Repairing the file is no save of the draft, which stays.
 			if (!RC.config.broken) sessionStorage.removeItem(DRAFT_KEY);
 			RC.config.broken = null;
 			RC.config.base = data.hash;
 			RC.config.dirty = false;
+			RC.config.saved = true;
 			RC.message(target, RC.t('saved'), 'ok');
 			RC.renderBar();
 			if (opts.onSaved) opts.onSaved(data.hash);
 			return true;
 		}
 		if (status === 422) {
-			RC.message(target, data.path ? RC.t('invalid_at', { path: data.path, message: data.error }) : RC.t('invalid', { message: data.error }), 'error');
+			RC.invalid(target, data);
 		} else if (status === 409) {
 			const mine = opts.text !== undefined ? opts.text : RC.pretty(RC.config.instance);
 			target.replaceChildren(
 				RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t('conflict') }),
 				RC.diffView(data.current.text || '', mine),
 				RC.el('div', { class: 'rc-actions' }, [
-					RC.button(RC.t('overwrite'), () => RC.save(target, Object.assign({}, opts, { force: true, base: data.current.hash || null })), 'contrast'),
+					RC.button(RC.t('overwrite'), RC.busy(() => RC.save(target, Object.assign({}, opts, { force: true, base: data.current.hash || null })))),
 					RC.button(RC.t('discard'), RC.discard),
 				]),
 			);
 		} else {
-			RC.message(target, RC.t('invalid', { message: (data && data.error) || status }), 'error');
+			RC.failed(target, 'not_saved', result);
 		}
 		return false;
 	};
@@ -275,6 +349,11 @@
 	RC.renderBar = function () {
 		const bar = document.getElementById('rc-bar');
 		if (!bar) return;
+		if (RC.loadError && RC.page !== 'login') {
+			RC.failed(bar, 'not_loaded', RC.loadError, () => window.location.reload());
+			bar.hidden = false;
+			return;
+		}
 		if (RC.config.broken && RC.page !== 'login') {
 			const problem = RC.config.broken;
 			const message = (problem.path ? problem.path + ': ' : '') + problem.message;
@@ -295,6 +374,11 @@
 				if (note.firstChild) RC.message(note, RC.t('saved'), 'ok');
 			});
 		}
+		if (!RC.config.dirty && RC.config.saved && RC.page !== 'json' && RC.page !== 'login') {
+			RC.message(bar, RC.t('saved'), 'ok');
+			bar.hidden = false;
+			return;
+		}
 		if (!RC.config.dirty || RC.page === 'json' || RC.page === 'login') {
 			bar.hidden = true;
 			return;
@@ -305,7 +389,7 @@
 		bar.replaceChildren(
 			RC.el('p', { text: RC.t(baseChanged ? 'unsaved_base_changed' : 'unsaved') }),
 			RC.el('div', { class: 'rc-actions' }, [
-				RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: () => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } }) }),
+				RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: RC.busy(() => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } })) }),
 				RC.el('a', { href: '?page=preview', role: 'button', class: 'secondary', text: RC.t('preview') }),
 				RC.button(RC.t('discard'), RC.discard),
 			]),
@@ -330,12 +414,17 @@
 		} catch (e) {
 			RC.texts = {};
 		}
-		const { status, data } = await RC.api('GET', '/api/session');
+		const session = await RC.api('GET', '/api/session');
+		const { status, data } = session;
 		if (status === 200 && data) RC.session = data;
 		// Not reachable (offline): stay on the page, which says so, rather
 		// than going to a login page that cannot load either.
 		RC.offline = status === 0;
-		if (RC.offline) return;
+		// Only 401 means logged out; anything else is a failure to show.
+		if (status !== 200 && status !== 401) {
+			RC.loadError = session;
+			return;
+		}
 		if (RC.session.auth !== 'none' && !RC.session.authenticated) {
 			if (RC.page !== 'login' || RC.area !== 'settings') window.location.href = RC.loginUrl;
 			return;
@@ -363,7 +452,13 @@
 	RC.onPage = function (fn) {
 		document.addEventListener('mdp:rendered', (event) => {
 			if (event.detail && event.detail.region === 'main') {
-				RC.ready.then(() => fn(document.getElementById('main'))).then(() => RC.renderBar());
+				const main = document.getElementById('main');
+				RC.ready.then(() => fn(main)).then(() => RC.renderBar()).catch((error) => {
+					console.error(error);
+					const note = RC.el('div');
+					RC.failed(note, 'not_loaded', { status: 0, data: null }, () => window.location.reload());
+					main.appendChild(note);
+				});
 			}
 		});
 	};

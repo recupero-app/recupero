@@ -26,10 +26,13 @@
 	}
 
 	views.status = async function (root) {
-		const [{ status, data }, plan] = await Promise.all([RC.api('GET', '/api/status'), RC.api('GET', '/api/plan')]);
+		RC.loading(root);
+		const [result, plan] = await Promise.all([RC.api('GET', '/api/status'), RC.api('GET', '/api/plan')]);
+		const { status, data } = result;
 		if (status !== 200) {
-			const message = t('worker_unreachable', { message: (data && data.error) || status });
-			root.replaceChildren(...setupList(), el('p', { class: 'rc-msg rc-error', role: 'alert', text: message }));
+			const message = t('worker_unreachable', { message: RC.reason(result) });
+			root.replaceChildren(...setupList(), el('p', { class: 'rc-msg rc-error', role: 'alert', text: message }),
+				RC.button(t('try_again'), () => views.status(root)));
 			return;
 		}
 		const out = setupList();
@@ -129,16 +132,13 @@
 		if (!root) return;
 		root.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'nearest' });
 		const saved = RC.configui.savedTest(account, RC.config.file && RC.config.file.instance);
-		if (saved) {
-			runTest(root, saved, account.id);
-			return;
-		}
+		if (saved) return runTest(root, saved, account.id);
 		const input = el('input', { type: 'password', id: 'rc-test-password', autocomplete: 'off', required: true });
 		const send = (event) => {
 			event.preventDefault();
 			const password = input.value;
 			input.value = '';
-			if (password) runTest(root, RC.configui.newTest(account, password), account.id);
+			return password ? runTest(root, RC.configui.newTest(account, password), account.id) : undefined;
 		};
 		root.replaceChildren(el('form', { class: 'rc-test-password', onsubmit: send }, [
 			el('p', { class: 'rc-muted', text: t('test_password_hint') }),
@@ -153,13 +153,14 @@
 	   pickers of the task lists and calendars page. */
 	async function runTest(root, request, account) {
 		RC.message(root, t('testing'));
-		const { status, data } = await RC.api('POST', '/api/caldav-test', request);
+		const result = await RC.api('POST', '/api/caldav-test', request);
+		const { status, data } = result;
 		if (status === 429) {
 			RC.message(root, t('too_many_tests'), 'error');
 			return;
 		}
 		if (status !== 200) {
-			RC.message(root, t('connection_failed', { message: (data && data.error) || status }), 'error');
+			RC.message(root, t('connection_failed', { message: RC.reason(result) }), 'error');
 			return;
 		}
 		if (data.error) {
@@ -183,23 +184,23 @@
 	views['caldav-test'] = function (root) {
 		const form = document.querySelector('main form[data-mdp-form]');
 		if (!form) return;
-		const button = RC.button(t('test_connection'), () => {
+		const button = RC.button(t('test_connection'), RC.busy(() => {
 			const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
-			views.caldavTest({
+			return views.caldavTest({
 				type: 'caldav',
 				id: value('id').trim(),
 				url: value('caldav_url').trim(),
 				username: value('user_name').trim(),
 				password: { secret_file: value('password_secret_file').trim() },
 			});
-		});
+		}));
 		form.querySelector('button[type="submit"]').after(button);
 		root.replaceChildren();
 	};
 
 	views.collections = function (root) {
 		const accounts = (RC.config.instance.accounts || []);
-		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('find_collections', { account: a.id }), () => views.caldavTest(a)))));
+		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('find_collections', { account: a.id }), RC.busy(() => views.caldavTest(a))))));
 	};
 
 	/* ---------- preview ---------- */
@@ -484,12 +485,17 @@
 		const draft = RC.draftInstance();
 		const checkbox = el('input', { type: 'checkbox', id: 'rc-preview-calendar' });
 		const result = el('div');
-		const run = async () => {
+		const plan = async () => {
 			result.replaceChildren(el('p', { 'aria-busy': 'true', text: t('preview_running') }));
 			const instance = draft || (RC.config.file && RC.config.file.instance) || RC.config.instance;
-			const { status, data } = await RC.api('POST', '/api/preview', { instance: instance, calendar: checkbox.checked });
+			const response = await RC.api('POST', '/api/preview', { instance: instance, calendar: checkbox.checked });
+			const { status, data } = response;
+			if (status === 422) {
+				RC.invalid(result, data);
+				return;
+			}
 			if (status !== 200) {
-				RC.message(result, data && data.path ? t('invalid_at', { path: data.path, message: data.error }) : t('invalid', { message: (data && data.error) || status }), 'error');
+				RC.failed(result, 'not_planned', response, () => run.click());
 				return;
 			}
 			const out = [];
@@ -515,10 +521,11 @@
 			])))]));
 			result.replaceChildren(...out);
 		};
+		const run = el('button', { type: 'button', text: t('preview_run'), onclick: RC.busy(plan) });
 		root.replaceChildren(
 			el('p', { class: 'rc-muted', text: t(draft ? 'preview_source_draft' : 'preview_source_file') }),
 			el('label', { for: 'rc-preview-calendar' }, [checkbox, ' ' + t('preview_calendar', { minutes: 30 })]),
-			el('button', { type: 'button', text: t('preview_run'), onclick: run }),
+			run,
 			result,
 		);
 	};
@@ -539,30 +546,37 @@
 				RC.message(out, t('json_not_json', { message: e.message }), 'error');
 				return false;
 			}
-			const { data } = await RC.api('POST', '/api/validate', { instance: value });
-			if (data && data.ok) {
+			const result = await RC.api('POST', '/api/validate', { instance: value });
+			const { status, data } = result;
+			if ((status !== 200 && status !== 422) || !data) {
+				RC.failed(out, 'not_checked', result);
+				return false;
+			}
+			if (data.ok) {
 				RC.message(out, t('json_valid'), 'ok');
 				return true;
 			}
-			RC.message(out, data && data.path ? t('invalid_at', { path: data.path, message: data.error }) : t('invalid', { message: data ? data.error : '?' }), 'error');
+			RC.invalid(out, data);
 			return false;
 		};
 		if (file.error) RC.message(out, t('invalid_at', { path: file.error.path || '/', message: file.error.message }), 'error');
 		root.replaceChildren(area, el('div', { class: 'rc-actions' }, [
-			RC.button(t('json_validate'), check),
-			el('button', { type: 'button', text: t('save'), onclick: async () => {
+			RC.button(t('json_validate'), RC.busy(check)),
+			el('button', { type: 'button', text: t('save'), onclick: RC.busy(async () => {
 				// With the hash the text started from, not that of the file now.
 				if (await check()) await RC.save(out, { text: area.value });
-			} }),
+			}) }),
 		]), out);
 	};
 
 	/* ---------- history ---------- */
 
 	views.history = async function (root) {
-		const { status, data } = await RC.api('GET', '/api/backups');
+		RC.loading(root);
+		const result = await RC.api('GET', '/api/backups');
+		const { status, data } = result;
 		if (status !== 200) {
-			RC.message(root, t('invalid', { message: (data && data.error) || status }), 'error');
+			RC.failed(root, 'not_loaded', result, () => views.history(root));
 			return;
 		}
 		if (!data.length) {
@@ -570,40 +584,49 @@
 			return;
 		}
 		const detail = el('div', { class: 'rc-detail' });
-		const read = async (name) => (await RC.api('GET', '/api/backups/' + encodeURIComponent(name))).data;
+		// The data of a successful request, else null with the failure shown.
+		const get = async (path) => {
+			const response = await RC.api('GET', path);
+			if (response.status === 200) return response.data;
+			RC.failed(detail, 'not_loaded', response);
+			return null;
+		};
+		const read = (name) => get('/api/backups/' + encodeURIComponent(name));
 		const rows = data.map((backup) => el('tr', {}, [
 			el('td', { text: RC.time(backup.created) }),
 			el('td', {}, [el('code', { text: backup.name })]),
 			el('td', { class: 'rc-row-actions' }, [
-				RC.button(t('view'), async () => {
+				RC.button(t('view'), RC.busy(async () => {
 					const b = await read(backup.name);
-					detail.replaceChildren(el('h3', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
-				}),
-				RC.button(t('compare'), async () => {
+					if (b) detail.replaceChildren(el('h3', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
+				})),
+				RC.button(t('compare'), RC.busy(async () => {
 					const b = await read(backup.name);
-					const current = (await RC.api('GET', '/api/config')).data;
-					detail.replaceChildren(el('h3', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
-				}),
-				RC.button(t('restore'), async () => {
-					const current = (await RC.api('GET', '/api/config')).data;
-					const { status: s, data: d } = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
-					if (s === 200) {
+					const current = b && await get('/api/config');
+					if (current) detail.replaceChildren(el('h3', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
+				})),
+				RC.button(t('restore'), RC.busy(async () => {
+					const current = await get('/api/config');
+					if (!current) return;
+					const restored = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
+					if (restored.status === 200) {
 						sessionStorage.removeItem('recupero-draft');
-					// The draft was based on the file before; it is gone with it.
-					RC.config.dirty = false;
-					RC.config.broken = null;
-					RC.renderBar();
-						RC.message(detail, t('restored'), 'ok');
-						views.history(root);
+						// The draft was based on the file before; it is gone with it.
+						RC.config.dirty = false;
+						RC.config.broken = null;
+						RC.renderBar();
+						await views.history(root);
+						root.appendChild(el('p', { class: 'rc-msg rc-ok', role: 'status', text: t('restored') }));
 					} else {
-						RC.message(detail, t('invalid', { message: (d && d.error) || s }), 'error');
+						RC.failed(detail, 'not_restored', restored);
 					}
-				}),
-				RC.button(t('remove'), async () => {
+				})),
+				RC.button(t('remove'), RC.busy(async () => {
 					if (!window.confirm(t('confirm_delete', { name: backup.name }))) return;
-					await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
-					views.history(root);
-				}),
+					const deleted = await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
+					if (deleted.status >= 200 && deleted.status < 300) await views.history(root);
+					else RC.failed(detail, 'not_deleted', deleted);
+				})),
 			]),
 		]));
 		root.replaceChildren(el('table', { class: 'rc-list' }, [el('tbody', {}, rows)]), detail);
@@ -617,11 +640,16 @@
 			return;
 		}
 		if (RC.session.authenticated) {
-			root.replaceChildren(el('p', { text: t('logged_in') }), el('button', { type: 'button', class: 'secondary', text: t('logout'), onclick: async () => {
-				await RC.api('POST', '/api/logout');
+			const note = el('div');
+			root.replaceChildren(el('p', { text: t('logged_in') }), el('button', { type: 'button', class: 'secondary', text: t('logout'), onclick: RC.busy(async () => {
+				const result = await RC.api('POST', '/api/logout');
+				if (result.status === 0 || result.status >= 500) {
+					RC.failed(note, 'not_logged_out', result);
+					return;
+				}
 				sessionStorage.clear();
 				window.location.href = '?page=login';
-			} }));
+			}) }), note);
 			return;
 		}
 		const token = el('input', { type: 'password', id: 'rc-token', autocomplete: 'current-password', required: true });
@@ -634,23 +662,31 @@
 			out,
 			el('p', { class: 'rc-muted', text: t('login_help') }),
 		]);
-		form.addEventListener('submit', async (e) => {
-			e.preventDefault();
-			const { status, data } = await RC.api('POST', '/api/login', { token: token.value.trim(), code: code.value.trim() });
-			if (status === 200) {
+		const login = RC.busy(async () => {
+			const result = await RC.api('POST', '/api/login', { token: token.value.trim(), code: code.value.trim() });
+			if (result.status === 200) {
 				// The status page decides where the visit starts.
 				window.RecuperoEntry.restart(sessionStorage);
 				window.location.href = '.';
 			} else {
-				RC.message(out, t('login_failed', { message: (data && data.error) || status }), 'error');
+				// Here 401 means the token or code is wrong.
+				const reason = result.status === 401 ? (result.data && result.data.error) || result.status : RC.reason(result);
+				RC.message(out, t('login_failed', { message: reason }), 'error');
 			}
+		});
+		form.addEventListener('submit', (e) => {
+			e.preventDefault();
+			return login(e);
 		});
 		root.replaceChildren(form);
 	};
 
 	RC.onPage((main) => {
 		const jobs = Array.from(main.querySelectorAll('[data-rc-view]')).map((node) => {
-			const view = views[node.getAttribute('data-rc-view')];
+			const name = node.getAttribute('data-rc-view');
+			const view = views[name];
+			// Without the configuration the bar shows why, with "Try again".
+			if (RC.loadError && name !== 'login') return null;
 			return view ? view(node) : null;
 		});
 		return Promise.all(jobs);
