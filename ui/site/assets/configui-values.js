@@ -69,6 +69,12 @@
 		return day.max_minutes != null ? windows + ' / ' + day.max_minutes : windows;
 	}
 
+	const clockMinutes = (s) => {
+		const [h, m] = s.split(':').map(Number);
+		return h * 60 + m;
+	};
+	const clockText = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+
 	function textToHours(text) {
 		const value = String(text || '').trim();
 		if (!value) return undefined;
@@ -77,10 +83,6 @@
 		const [windowsText, maxText] = parts;
 		// The worker's rules: HH:MM from 00:00 to 24:00, start before end,
 		// windows in order and not overlapping.
-		const minutes = (s) => {
-			const [h, m] = s.split(':').map(Number);
-			return h * 60 + m;
-		};
 		let previousEnd = -1;
 		const windows = list(windowsText).map((w) => {
 			const m = /^(\d{1,2}:[0-5]\d)\s*-\s*(\d{1,2}:[0-5]\d)$/.exec(w);
@@ -89,8 +91,8 @@
 			const start = pad(m[1]);
 			const end = pad(m[2]);
 			if (!CLOCK.test(start) || !CLOCK.test(end)) throw new Error('hours');
-			if (minutes(start) >= minutes(end) || minutes(start) < previousEnd) throw new Error('hours');
-			previousEnd = minutes(end);
+			if (clockMinutes(start) >= clockMinutes(end) || clockMinutes(start) < previousEnd) throw new Error('hours');
+			previousEnd = clockMinutes(end);
 			return { start: start, end: end };
 		});
 		const day = { windows: windows };
@@ -134,6 +136,8 @@
 	}
 
 	Object.assign(P, {
+		clockMinutes,
+		clockText,
 		ID,
 		FILE,
 		DAYS,

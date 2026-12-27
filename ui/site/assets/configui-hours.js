@@ -6,14 +6,8 @@
 	const RC = window.RC;
 	const t = RC.t;
 	const P = RC.forms;
-	const { DAYS, list, hoursToText, textToHours, formatDuration, weekSummary } = P;
+	const { DAYS, list, hoursToText, textToHours, formatDuration, weekSummary, clockMinutes, clockText } = P;
 	/* ---------- working hours: a table, one row per time window ---------- */
-
-	const clockMinutes = (s) => {
-		const [h, m] = s.split(':').map(Number);
-		return h * 60 + m;
-	};
-	const clockText = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
 
 	/* The columns of the working-hours table, in order: what each value
 	   means stands above it. */
