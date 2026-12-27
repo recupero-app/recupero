@@ -515,18 +515,18 @@ at its own server so that the worker sends the credentials there. With
   `--addr` (8082 by default). Open the UI as `http://localhost:8082`.
 - **Your own list:** `--allowed-hosts` or `RECUPERO_WEB_ALLOWED_HOSTS`, a
   comma-separated list that replaces the default. An entry is a name or IP
-  address, with or without a port: `ui.example.org` allows it on any port,
-  `192.168.1.20:8082` only on that port. List the names you type in the
+  address, with or without a port: `ui.example` allows it on any port,
+  `192.0.2.20:8082` only on that port. List the names you type in the
   browser's address bar. When a container maps the port to another one
   (`9000:8082`), list the port the browser uses (`localhost:9000`).
 - **Changes** need the same: their `Origin` must be an allowed host too,
   besides the session's CSRF token.
 - **Behind a reverse proxy**, list the public name the browser uses, for
-  example `RECUPERO_WEB_ALLOWED_HOSTS=ui.example.org`. If the proxy passes
+  example `RECUPERO_WEB_ALLOWED_HOSTS=ui.example`. If the proxy passes
   that name on as `Host` (nginx: `proxy_set_header Host $host;`, Caddy and
   Traefik do so by default), that is all. If it rewrites `Host` to the
   upstream address, list that address too, such as
-  `ui.example.org,recupero-web:8082`.
+  `ui.example,recupero-web:8082`.
 
 ### Dashboard widget
 
@@ -592,7 +592,7 @@ container:
 ```yaml
 - Planning:
     - Recupero:
-        href: https://ui.example.org
+        href: https://ui.example
         siteMonitor: http://web:8082/healthz
         widget:
           type: customapi
