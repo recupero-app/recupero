@@ -92,8 +92,9 @@ events into your calendar. It replans when something changes. What works:
     All-day due dates mean the end of that day.
   - **Subtasks** (to-dos with `RELATED-TO` a parent) are planned as to-dos
     of their own, with their own dates. The parent only gets the time its
-    own estimate leaves after its subtasks' estimates; without an estimate
-    of its own it gets no blocks.
+    own estimate leaves after its subtasks' estimates (a subtask without
+    an estimate takes the sum of its own subtasks, if it has any); without an
+    estimate of its own it gets no blocks.
   - **Checklists:** Markdown checklist items in a to-do's `DESCRIPTION`
     (`- [ ] text`, `- [x] text`, also with `*`, without a bullet or with
     `[X]`, as `OpenTasks` writes them) each get blocks of their own, an
@@ -191,6 +192,8 @@ events into your calendar. It replans when something changes. What works:
     are (by due date). On a tie the blocks stay.
   - The plan goes to `plan.json` in the data directory; `status.json` gets
     a summary (planned, conflicts with their reason, next block by UID).
+    Its counters count to-dos, each once, however many checklist items
+    they have.
 - **Writing to the calendar:** the calendar with `role: target` (at most
   one) gets one event per block, titled like the to-do (a checklist
   item's block: to-do and item), with the to-do's description, category
