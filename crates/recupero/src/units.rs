@@ -910,6 +910,26 @@ mod tests {
     }
 
     #[test]
+    fn a_subtask_finds_a_parent_whose_uid_holds_an_escape() {
+        let read = |lines: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n{lines}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            recupero_caldav::parse_task("/t.ics", None, &ics)
+                .unwrap()
+                .unwrap()
+        };
+        for uid in [r"a\,b", r"a\;b", r"a\\b"] {
+            let parent = read(&format!("UID:{uid}\r\nX-ESTIMATED-DURATION:PT2H"));
+            let child = read(&format!(
+                "UID:c\r\nRELATED-TO:{uid}\r\nX-ESTIMATED-DURATION:PT1H"
+            ));
+            let got: Vec<i64> = plan(&[parent, child]).iter().map(|u| u.2).collect();
+            assert_eq!(got, [60, 60]);
+        }
+    }
+
+    #[test]
     fn a_parent_gets_what_its_subtasks_leave() {
         let mut parent = task("p", Some(120));
         let mut a = task("a", Some(45));
