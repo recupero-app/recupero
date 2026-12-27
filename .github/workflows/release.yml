@@ -9,7 +9,9 @@ name: Release
 # - static musl binaries of the worker for the same platforms, with
 #   checksums (the web interface needs its site and ships as an image only),
 # - CycloneDX SBOMs and signed provenance and SBOM attestations for both,
-# - a GitHub release with notes from the commits since the last release.
+# - a GitHub release with notes from the commits since the last release:
+#   breaking changes first, preceded by `.github/release-notes/X.Y.Z.md`
+#   if that file exists.
 #
 # Run manually, or in a pull request that changes this file, the workflow
 # builds everything but publishes nothing (dry run).
@@ -211,14 +213,33 @@ jobs:
           [ "$GITHUB_REF_TYPE" = tag ] || head=HEAD
           # The last release, pre-releases left out.
           previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$head^" 2>/dev/null || true)"
+          if [ -n "$previous" ]; then
+            heading="## Changes since $previous"
+            range="$previous..$head"
+          else
+            heading="## Changes"
+            range="$head"
+          fi
+          # Commits marked as breaking: `type!:` in the subject or a BREAKING
+          # CHANGE footer. Bodies quoting other projects must not match the former.
+          breaking="$(git log --no-merges --format='%h%x09%s' "$range" \
+            | while IFS=$'\t' read -r hash subject; do
+                if printf '%s' "$subject" | grep -E '^[a-z]+(\([^)]*\))?!:' > /dev/null \
+                    || git log -1 --format=%b "$hash" | grep -E '^BREAKING[ -]CHANGE: ' > /dev/null; then
+                  printf -- '- %s (%s)\n' "$subject" "$hash"
+                fi
+              done)"
+          # An optional hand-written introduction for this version.
+          intro=".github/release-notes/$VERSION.md"
           {
-            if [ -n "$previous" ]; then
-              echo "## Changes since $previous"
-              range="$previous..$head"
-            else
-              echo "## Changes"
-              range="$head"
+            if [ -f "$intro" ]; then
+              cat "$intro"
+              echo
             fi
+            if [ -n "$breaking" ]; then
+              printf '## Breaking changes\n\n%s\n\n' "$breaking"
+            fi
+            echo "$heading"
             echo
             git log --no-merges --format='- %s (%h)' "$range"
             echo

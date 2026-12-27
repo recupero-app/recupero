@@ -557,7 +557,7 @@ unknown):
 ```json
 {
   "state": "ok",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "updated_at": "2026-12-15T09:59:00Z",
   "planned_at": "2026-12-15T09:58:00Z",
   "last_sync_at": "2026-12-15T09:58:00Z",
