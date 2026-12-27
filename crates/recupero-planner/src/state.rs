@@ -232,6 +232,12 @@ impl<'a> State<'a> {
                 continue;
             }
             for (mut gap_start, gap_end) in free(&occupied, slot.start.max(from), slot.end) {
+                // Windows may lie closer together than the buffer between
+                // two parts of the task.
+                if let Some(&(_, end)) = blocks.last() {
+                    let reserved = add(end, travel.after + self.settings.buffer);
+                    gap_start = gap_start.max(reserved);
+                }
                 // Travel takes the start and the end of the gap.
                 let gap_end = sub(gap_end, travel.after);
                 loop {
@@ -334,7 +340,7 @@ impl<'a> State<'a> {
                     if !remaining.is_positive() {
                         return blocks;
                     }
-                    cursor = end;
+                    cursor = round_up(end);
                 }
             }
         }

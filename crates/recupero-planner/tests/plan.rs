@@ -826,3 +826,39 @@ fn always_split_without_a_length_is_one_block() {
     let p = plan(&[a], &[], &settings(), at(4, 8, 0));
     assert_eq!(lengths(&p, "a"), [60]);
 }
+
+#[test]
+fn parts_in_two_windows_keep_the_buffer() {
+    let mut s = settings();
+    s.contexts = vec![weekdays(
+        "work",
+        &[window((9, 0), (12, 0)), window((12, 5), (17, 0))],
+        None,
+    )];
+    s.buffer = mins(15);
+    let mut t = task("t", 240);
+    t.split = Split::Yes { min_part: mins(30) };
+
+    let p = plan(&[t], &[], &s, at(4, 8, 0));
+
+    assert_eq!(
+        blocks(&p, "t"),
+        vec![(at(4, 9, 0), at(4, 12, 0)), (at(4, 12, 15), at(4, 13, 15))]
+    );
+}
+
+#[test]
+fn units_without_breaks_stay_on_the_grid() {
+    let mut t = task("t", 56);
+    t.rhythm = Some(Rhythm {
+        work: mins(28),
+        short_break: SignedDuration::ZERO,
+        long_break: SignedDuration::ZERO,
+        long_break_after: 0,
+    });
+
+    let p = plan(&[t], &[], &settings(), at(4, 9, 0));
+
+    let starts: Vec<_> = blocks(&p, "t").iter().map(|b| b.0).collect();
+    assert_eq!(starts, vec![at(4, 9, 0), at(4, 9, 30)]);
+}

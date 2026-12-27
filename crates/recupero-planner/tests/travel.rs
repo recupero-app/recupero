@@ -710,3 +710,20 @@ fn existing_blocks_of_a_visit_stay_together() {
     // Nothing in the way back.
     assert_eq!(spans(&p, "x"), [(at(4, 11, 20), at(4, 11, 50))]);
 }
+
+#[test]
+fn frozen_blocks_of_a_visit_are_not_pushed_apart_by_the_buffer() {
+    let mut s = settings(None);
+    s.buffer = mins(10);
+    let tasks = [visiting("a", 15, 1), visiting("b", 30, 1)];
+    let blocks = [
+        existing("a", at(4, 10, 0), at(4, 10, 15), false),
+        existing("b", at(4, 10, 15), at(4, 10, 45), false),
+    ];
+    // Both start within the frozen half hour; then a is running.
+    for now in [at(4, 9, 50), at(4, 10, 5)] {
+        let p = replan(&tasks, &[], &blocks, &[], &s, now, mins(30));
+        assert_eq!(spans(&p, "a"), [(at(4, 10, 0), at(4, 10, 15))]);
+        assert_eq!(spans(&p, "b"), [(at(4, 10, 15), at(4, 10, 45))]);
+    }
+}
