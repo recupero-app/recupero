@@ -16,7 +16,13 @@ function run(name) {
 }
 
 // configui.js and the files it is split into, in the order the page loads them.
-const CONFIGUI = ['configui-values.js', 'configui-specs.js', 'configui-changes.js', 'configui.js'];
+const CONFIGUI = [
+	'configui-values.js',
+	'configui-specs.js',
+	'configui-changes.js',
+	'configui-choices.js',
+	'configui.js',
+];
 
 function memoryStorage() {
 	const store = new Map();
