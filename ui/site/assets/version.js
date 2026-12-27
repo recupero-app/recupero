@@ -33,7 +33,9 @@
 		const box = RC.el('p', { id: ID, class: 'rc-version' }, [
 			RC.el('span', { text: shown.web }),
 			RC.el('span', { text: shown.worker }),
-			shown.reported ? RC.el('time', { class: 'rc-version-at', datetime: shown.reported.iso, text: shown.reported.text }) : null,
+			shown.reported
+				? RC.el('time', { class: 'rc-version-at', datetime: shown.reported.iso, text: shown.reported.text })
+				: null,
 			shown.differ ? RC.el('span', { class: 'rc-version-differ', text: t('version_differ') }) : null,
 		]);
 		const old = document.getElementById(ID);

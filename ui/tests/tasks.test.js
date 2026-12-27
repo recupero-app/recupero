@@ -15,7 +15,10 @@ const texts = JSON.parse(fs.readFileSync(path.join(site, 'assets', 'i18n', 'en.j
 global.window = global;
 global.addEventListener = () => {};
 global.RC = {
-	t: (key, vars) => String(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? String(vars[n]) : m)),
+	t: (key, vars) =>
+		String(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) =>
+			vars && n in vars ? String(vars[n]) : m,
+		),
 	el: () => ({}),
 	dates: { date: (value) => value },
 	onPage() {},
@@ -24,7 +27,13 @@ require('vm').runInThisContext(fs.readFileSync(path.join(site, 'pwa', 'tasks.js'
 const T = RC.tasks;
 
 test('minutes are shown as people read them and as iCalendar durations', () => {
-	const cases = [[0, '0 min', 'PT0M'], [5, '5 min', 'PT5M'], [60, '1 h', 'PT1H'], [90, '1 h 30 min', 'PT1H30M'], [1440, '24 h', 'PT24H']];
+	const cases = [
+		[0, '0 min', 'PT0M'],
+		[5, '5 min', 'PT5M'],
+		[60, '1 h', 'PT1H'],
+		[90, '1 h 30 min', 'PT1H30M'],
+		[1440, '24 h', 'PT24H'],
+	];
 	cases.forEach(([minutes, human, ical]) => {
 		assert.strictEqual(T.formatMinutes(minutes), human);
 		assert.strictEqual(T.icalDuration(minutes), ical);
@@ -33,8 +42,24 @@ test('minutes are shown as people read them and as iCalendar durations', () => {
 
 test('a duration is read from iCalendar, human and short forms', () => {
 	const cases = {
-		PT30M: 30, pt1h30m: 90, PT1H: 60, PT90M: 90, P1D: 1440, PT0M: 0, PT120S: 2, P1DT1H: 1500,
-		'90': 90, '1:30': 90, '0:05': 5, '45 min': 45, '45m': 45, '1 h 30 min': 90, '1h30m': 90, '2h': 120, '2 hours': 120, ' 15 minutes ': 15,
+		PT30M: 30,
+		pt1h30m: 90,
+		PT1H: 60,
+		PT90M: 90,
+		P1D: 1440,
+		PT0M: 0,
+		PT120S: 2,
+		P1DT1H: 1500,
+		90: 90,
+		'1:30': 90,
+		'0:05': 5,
+		'45 min': 45,
+		'45m': 45,
+		'1 h 30 min': 90,
+		'1h30m': 90,
+		'2h': 120,
+		'2 hours': 120,
+		' 15 minutes ': 15,
 	};
 	Object.entries(cases).forEach(([text, minutes]) => assert.strictEqual(T.parseDuration(text), minutes, text));
 });
@@ -50,8 +75,16 @@ test('an empty duration is none, anything else that is not one is invalid', () =
 test('controls read into the form and back are unchanged', () => {
 	// Arrange
 	const controls = {
-		exclude: false, estimate_minutes: 2400, context: 'work', split: true, min_part_minutes: 30, max_part_minutes: 90,
-		rhythm: 'NONE', travel_minutes: 0, day: '2026-12-24', window: { start: '14:00', end: '17:30' },
+		exclude: false,
+		estimate_minutes: 2400,
+		context: 'work',
+		split: true,
+		min_part_minutes: 30,
+		max_part_minutes: 90,
+		rhythm: 'NONE',
+		travel_minutes: 0,
+		day: '2026-12-24',
+		window: { start: '14:00', end: '17:30' },
 	};
 
 	// Act
@@ -83,7 +116,9 @@ test('fields are checked as the worker checks them', () => {
 	assert.deepStrictEqual(errors({ estimate_minutes: '0' }), { estimate_minutes: 'tasks_bad_estimate' });
 	assert.deepStrictEqual(errors({ estimate_minutes: 'a while' }), { estimate_minutes: 'tasks_bad_duration' });
 	assert.deepStrictEqual(errors({ min_part_minutes: 'soon' }), { min_part_minutes: 'tasks_bad_duration' });
-	assert.deepStrictEqual(errors({ min_part_minutes: '2 h', max_part_minutes: '1 h' }), { min_part_minutes: 'tasks_min_above_max' });
+	assert.deepStrictEqual(errors({ min_part_minutes: '2 h', max_part_minutes: '1 h' }), {
+		min_part_minutes: 'tasks_min_above_max',
+	});
 	assert.deepStrictEqual(errors({ day: '2026-02-30' }), { day: 'tasks_bad_day' });
 	assert.deepStrictEqual(errors({ window_start: '14:00' }), { window_start: 'tasks_bad_window' });
 	assert.deepStrictEqual(errors({ window_start: '17:00', window_end: '14:00' }), { window_start: 'tasks_bad_window' });
@@ -99,15 +134,28 @@ test('a save sends only what changed: new values set, cleared ones null', () => 
 	const body = T.changes(before, after);
 
 	// Assert
-	assert.deepStrictEqual(body, { split: false, min_part_minutes: null, day: '2026-12-24', window: { start: '09:00', end: '13:00' } });
+	assert.deepStrictEqual(body, {
+		split: false,
+		min_part_minutes: null,
+		day: '2026-12-24',
+		window: { start: '09:00', end: '13:00' },
+	});
 	assert.deepStrictEqual(T.changes(before, before), {});
 });
 
 test('the summary has one tag per control that is set, named like its field', () => {
 	// Arrange
 	const controls = {
-		exclude: true, estimate_minutes: 90, context: 'work', split: false, min_part_minutes: 15, max_part_minutes: 60,
-		rhythm: 'pomodoro', travel_minutes: 20, day: '2026-12-24', window: { start: '14:00', end: '17:00' },
+		exclude: true,
+		estimate_minutes: 90,
+		context: 'work',
+		split: false,
+		min_part_minutes: 15,
+		max_part_minutes: 60,
+		rhythm: 'pomodoro',
+		travel_minutes: 20,
+		day: '2026-12-24',
+		window: { start: '14:00', end: '17:00' },
 	};
 
 	// Act
@@ -115,19 +163,34 @@ test('the summary has one tag per control that is set, named like its field', ()
 
 	// Assert
 	assert.deepStrictEqual(tags, [
-		'not planned', 'estimate: 1 h 30 min', 'context: work', 'never split', 'shortest part: 15 min', 'longest block: 1 h',
-		'rhythm: pomodoro', 'travel time each way: 20 min', 'only on 2026-12-24',
+		'not planned',
+		'estimate: 1 h 30 min',
+		'context: work',
+		'never split',
+		'shortest part: 15 min',
+		'longest block: 1 h',
+		'rhythm: pomodoro',
+		'travel time each way: 20 min',
+		'only on 2026-12-24',
 		'time of day: 14:00–17:00',
 	]);
 });
 
 test('the summary tells a control set to its opposite or to none apart', () => {
-	assert.deepStrictEqual(T.summary({ exclude: false, split: true, rhythm: 'NONE', travel_minutes: 0 }),
-		['planned', 'may be split', 'no rhythm', 'travel time each way: 0 min']);
+	assert.deepStrictEqual(T.summary({ exclude: false, split: true, rhythm: 'NONE', travel_minutes: 0 }), [
+		'planned',
+		'may be split',
+		'no rhythm',
+		'travel time each way: 0 min',
+	]);
 });
 
 test('splitting is one of three modes: form, saved value and tag', () => {
-	for (const [value, field, tag] of [[true, 'true', 'may be split'], [false, 'false', 'never split'], ['always', 'always', 'always split']]) {
+	for (const [value, field, tag] of [
+		[true, 'true', 'may be split'],
+		[false, 'false', 'never split'],
+		['always', 'always', 'always split'],
+	]) {
 		// Act
 		const fields = T.fieldsOf({ split: value });
 		const read = T.readFields(fields);
@@ -147,8 +210,16 @@ test('the summary is empty when nothing is set', () => {
 });
 
 test('to-dos with a due date come first, the soonest first, then by title', () => {
-	const tasks = [{ title: 'b' }, { title: 'late', due: '2027-01-02' }, { title: 'a' }, { title: 'soon', due: '2026-12-20T09:00:00Z' }];
-	assert.deepStrictEqual(tasks.sort(T.compareTasks).map((x) => x.title), ['soon', 'late', 'a', 'b']);
+	const tasks = [
+		{ title: 'b' },
+		{ title: 'late', due: '2027-01-02' },
+		{ title: 'a' },
+		{ title: 'soon', due: '2026-12-20T09:00:00Z' },
+	];
+	assert.deepStrictEqual(
+		tasks.sort(T.compareTasks).map((x) => x.title),
+		['soon', 'late', 'a', 'b'],
+	);
 });
 
 test('the filter looks at title, categories and task list, without regard to case', () => {
@@ -159,7 +230,8 @@ test('the filter looks at title, categories and task list, without regard to cas
 
 // The uids in the order of the list, a node's subtasks in brackets.
 const ordered = (tasks, now) => {
-	const walk = (nodes) => nodes.map((n) => n.task.uid + (n.children.length ? '[' + walk(n.children) + ']' : '')).join(' ');
+	const walk = (nodes) =>
+		nodes.map((n) => n.task.uid + (n.children.length ? '[' + walk(n.children) + ']' : '')).join(' ');
 	return walk(T.order(T.tree(tasks), Date.parse(now)));
 };
 const block = (day) => ({ start: `2026-12-${day}T09:00:00Z`, end: `2026-12-${day}T10:00:00Z` });
@@ -204,7 +276,13 @@ const filtered = (tasks, filter) => {
 
 // The shown part of a tree as uids, a node's subtasks in brackets, a to-do shown only for a
 // subtask marked with "~".
-const shape = (nodes) => nodes.filter((n) => n.shown).map((n) => (n.match ? '' : '~') + n.task.uid + (n.children.some((c) => c.shown) ? '[' + shape(n.children) + ']' : '')).join(' ');
+const shape = (nodes) =>
+	nodes
+		.filter((n) => n.shown)
+		.map(
+			(n) => (n.match ? '' : '~') + n.task.uid + (n.children.some((c) => c.shown) ? '[' + shape(n.children) + ']' : ''),
+		)
+		.join(' ');
 
 test('subtasks are grouped under their parent, in the order of the list', () => {
 	// Arrange
@@ -254,7 +332,10 @@ test('a matching subtask is shown with its parent, a parent that matches shows o
 
 test('the filter counts the matching to-dos, not the parents shown for them', () => {
 	// Arrange
-	const nodes = T.tree([{ uid: 'p', title: 'Paint the shed' }, { uid: 'b', title: 'Buy brushes', parent: 'p' }]);
+	const nodes = T.tree([
+		{ uid: 'p', title: 'Paint the shed' },
+		{ uid: 'b', title: 'Buy brushes', parent: 'p' },
+	]);
 
 	// Act and assert
 	assert.strictEqual(T.mark(nodes, 'brushes'), 1);
@@ -308,7 +389,10 @@ test('blocks are done, running or planned, and a reset takes those that have beg
 
 test('a cleared estimate is sent as null, so the worker removes it', () => {
 	assert.deepStrictEqual(T.changes({ estimate_minutes: 60, split: true }, { split: true }), { estimate_minutes: null });
-	assert.deepStrictEqual(T.readFields(Object.assign(T.fieldsOf({ estimate_minutes: 60 }), { estimate_minutes: '' })).controls, {});
+	assert.deepStrictEqual(
+		T.readFields(Object.assign(T.fieldsOf({ estimate_minutes: 60 }), { estimate_minutes: '' })).controls,
+		{},
+	);
 });
 
 test('the estimate that applies now names where it comes from', () => {

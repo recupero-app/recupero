@@ -10,7 +10,12 @@
 	const views = {};
 	RC.views = views;
 
-	const dl = (pairs) => el('dl', { class: 'rc-dl' }, pairs.filter(Boolean).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])]));
+	const dl = (pairs) =>
+		el(
+			'dl',
+			{ class: 'rc-dl' },
+			pairs.filter(Boolean).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])]),
+		);
 
 	/* ---------- status ---------- */
 
@@ -19,10 +24,19 @@
 	function setupList() {
 		const file = RC.config.file;
 		if (!file || RC.config.broken || !window.RecuperoEntry.missingStep(file)) return [];
-		return [el('h2', { text: t('setup_title') }), el('ol', { class: 'rc-steps' }, window.RecuperoEntry.setupSteps(file).map((step) => el('li', {}, [
-			el('a', { href: '?page=' + step.page, text: t('setup_' + step.id) }),
-			step.done ? ' – ' + t('setup_done') : step.required ? null : ' – ' + t('setup_optional'),
-		])))];
+		return [
+			el('h2', { text: t('setup_title') }),
+			el(
+				'ol',
+				{ class: 'rc-steps' },
+				window.RecuperoEntry.setupSteps(file).map((step) =>
+					el('li', {}, [
+						el('a', { href: '?page=' + step.page, text: t('setup_' + step.id) }),
+						step.done ? ' – ' + t('setup_done') : step.required ? null : ' – ' + t('setup_optional'),
+					]),
+				),
+			),
+		];
 	}
 
 	views.status = async function (root) {
@@ -31,8 +45,11 @@
 		const { status, data } = result;
 		if (status !== 200) {
 			const message = t('worker_unreachable', { message: RC.reason(result) });
-			root.replaceChildren(...setupList(), el('p', { class: 'rc-msg rc-error', role: 'alert', text: message }),
-				RC.button(t('try_again'), () => views.status(root)));
+			root.replaceChildren(
+				...setupList(),
+				el('p', { class: 'rc-msg rc-error', role: 'alert', text: message }),
+				RC.button(t('try_again'), () => views.status(root)),
+			);
 			return;
 		}
 		const out = setupList();
@@ -42,63 +59,135 @@
 		const writes = data.plan && data.plan.writes;
 
 		// What needs attention first, then the week as the worker planned it.
-		if (file.hash && config.active_hash !== file.hash) out.push(el('p', { class: 'rc-msg rc-warn', text: t('file_differs') }));
+		if (file.hash && config.active_hash !== file.hash)
+			out.push(el('p', { class: 'rc-msg rc-warn', text: t('file_differs') }));
 		if (config.missing_secrets && config.missing_secrets.length) {
-			out.push(el('p', { class: 'rc-msg rc-error', text: t('missing_secrets', { names: config.missing_secrets.join(', ') }) }));
+			out.push(
+				el('p', { class: 'rc-msg rc-error', text: t('missing_secrets', { names: config.missing_secrets.join(', ') }) }),
+			);
 		}
 		if (config.last_error) {
 			const e = config.last_error;
-			out.push(el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }));
+			out.push(
+				el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }),
+			);
 		}
 		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
 		((view && view.kept) || []).forEach((k) => out.push(el('p', { class: 'rc-msg rc-warn', text: keptText(k) })));
 		if (view) out.push(el('h2', { text: t('planned_days') }), ...planView(view, file.instance || RC.config.instance));
 
 		const titles = {};
-		if (view) view.tasks.forEach((task) => { titles[task.task] = task.title; });
+		if (view)
+			view.tasks.forEach((task) => {
+				titles[task.task] = task.title;
+			});
 		if (data.plan) {
 			const p = data.plan;
-			const stat = (count, label, kind) => el('div', { class: 'rc-stat' + (count ? (kind ? ' rc-stat-' + kind : '') : ' rc-stat-none') }, [el('b', { text: String(count) }), el('span', { text: label })]);
-			out.push(el('h2', { text: t('plan') }), el('div', { class: 'rc-stats' }, [
-				stat(p.scheduled_task_count, t('scheduled')),
-				stat(p.conflict_count, t('conflicts'), 'warn'),
-				stat(p.deferred_task_count, t('deferred'), 'warn'),
-				stat(p.overdue_task_count, t('overdue'), 'error'),
-			]), dl([[t('planned_at'), RC.timeEl(p.planned_at)]]));
+			const stat = (count, label, kind) =>
+				el('div', { class: 'rc-stat' + (count ? (kind ? ' rc-stat-' + kind : '') : ' rc-stat-none') }, [
+					el('b', { text: String(count) }),
+					el('span', { text: label }),
+				]);
+			out.push(
+				el('h2', { text: t('plan') }),
+				el('div', { class: 'rc-stats' }, [
+					stat(p.scheduled_task_count, t('scheduled')),
+					stat(p.conflict_count, t('conflicts'), 'warn'),
+					stat(p.deferred_task_count, t('deferred'), 'warn'),
+					stat(p.overdue_task_count, t('overdue'), 'error'),
+				]),
+				dl([[t('planned_at'), RC.timeEl(p.planned_at)]]),
+			);
 			if (p.conflicts.length) {
-				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
+				out.push(
+					el(
+						'ul',
+						{},
+						p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) })),
+					),
+				);
 			}
 			const deferred = view ? deferredTasks(view) : [];
 			if (deferred.length) {
-				out.push(el('h3', { text: t('deferred_tasks') }), el('ul', { class: 'rc-deferred' }, deferred.map((d) => el('li', { text: d.title + ' – ' + t(d.reason, { minutes: d.minutes }) }))));
+				out.push(
+					el('h3', { text: t('deferred_tasks') }),
+					el(
+						'ul',
+						{ class: 'rc-deferred' },
+						deferred.map((d) => el('li', { text: d.title + ' – ' + t(d.reason, { minutes: d.minutes }) })),
+					),
+				);
 			}
 			if (writes) {
 				out.push(el('h3', { text: t('writes') + ': ' + writes.calendar }));
-				out.push(el('p', { text: t('writes_counts', { created: writes.created, updated: writes.updated, deleted: writes.deleted, blocks: t('count_blocks', { count: writes.block_count }), fixed: writes.fixed_count }) }));
+				out.push(
+					el('p', {
+						text: t('writes_counts', {
+							created: writes.created,
+							updated: writes.updated,
+							deleted: writes.deleted,
+							blocks: t('count_blocks', { count: writes.block_count }),
+							fixed: writes.fixed_count,
+						}),
+					}),
+				);
 				if (writes.error) out.push(el('p', { class: 'rc-msg rc-error', text: writes.error }));
 			}
 			out.push(el('h3', { text: t('calendars') }));
-			p.calendars.forEach((c) => out.push(el('p', { class: c.error ? 'rc-msg rc-error' : 'rc-muted', text: c.id + ': ' + (c.error || c.event_count + ' ' + t('events')) })));
+			p.calendars.forEach((c) =>
+				out.push(
+					el('p', {
+						class: c.error ? 'rc-msg rc-error' : 'rc-muted',
+						text: c.id + ': ' + (c.error || c.event_count + ' ' + t('events')),
+					}),
+				),
+			);
 		}
 		if (view && view.blocks.length) {
 			const now = new Date().toISOString();
-			out.push(el('h2', { text: t('next_blocks') }), el('ul', { class: 'rc-blocks' }, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', {}, [RC.dates.el(b.start, RC.time(b.start, view.timezone)), el('span', { text: blockTitle(b) })]))));
+			out.push(
+				el('h2', { text: t('next_blocks') }),
+				el(
+					'ul',
+					{ class: 'rc-blocks' },
+					view.blocks
+						.filter((b) => b.end > now)
+						.slice(0, 12)
+						.map((b) =>
+							el('li', {}, [
+								RC.dates.el(b.start, RC.time(b.start, view.timezone)),
+								el('span', { text: blockTitle(b) }),
+							]),
+						),
+				),
+			);
 		}
 
-		out.push(el('h2', { text: t('config_state') }), dl([
-			[t('config_state'), t('state_' + config.state)],
-			[t('planned_at'), RC.timeEl(config.loaded_at)],
-		]));
+		out.push(
+			el('h2', { text: t('config_state') }),
+			dl([
+				[t('config_state'), t('state_' + config.state)],
+				[t('planned_at'), RC.timeEl(config.loaded_at)],
+			]),
+		);
 
 		if (data.sync) {
 			const s = data.sync;
-			out.push(el('h2', { text: t('sync') }), dl([
-				[t('last_sync'), RC.timeEl(s.last_sync_at)],
-				[t('last_success'), RC.timeEl(s.last_success_at)],
-				['', t('open_tasks', { open: s.open_task_count, all: s.task_count })],
-			]));
+			out.push(
+				el('h2', { text: t('sync') }),
+				dl([
+					[t('last_sync'), RC.timeEl(s.last_sync_at)],
+					[t('last_success'), RC.timeEl(s.last_success_at)],
+					['', t('open_tasks', { open: s.open_task_count, all: s.task_count })],
+				]),
+			);
 			s.sources.forEach((src) => {
-				out.push(el('p', { class: src.error ? 'rc-msg rc-error' : 'rc-muted', text: src.id + ': ' + (src.error || t('open_tasks', { open: src.open_task_count, all: src.task_count })) }));
+				out.push(
+					el('p', {
+						class: src.error ? 'rc-msg rc-error' : 'rc-muted',
+						text: src.id + ': ' + (src.error || t('open_tasks', { open: src.open_task_count, all: src.task_count })),
+					}),
+				);
 			});
 		}
 		root.replaceChildren(...out);
@@ -115,11 +204,13 @@
 	   that is not planned at all starts after the horizon or finds no
 	   free time in it. */
 	function deferredTasks(view) {
-		return view.tasks.filter((task) => task.outcome === 'deferred').map((task) => ({
-			title: task.title || task.task,
-			reason: task.planned_minutes > 0 ? 'deferred_partly' : 'deferred_unplanned',
-			minutes: task.planned_minutes,
-		}));
+		return view.tasks
+			.filter((task) => task.outcome === 'deferred')
+			.map((task) => ({
+				title: task.title || task.task,
+				reason: task.planned_minutes > 0 ? 'deferred_partly' : 'deferred_unplanned',
+				minutes: task.planned_minutes,
+			}));
 	}
 	views.deferredTasks = deferredTasks;
 
@@ -147,12 +238,14 @@
 			input.value = '';
 			return password ? runTest(root, RC.configui.newTest(account, password), account.id) : undefined;
 		};
-		root.replaceChildren(el('form', { class: 'rc-test-password', onsubmit: send }, [
-			el('p', { class: 'rc-muted', text: t('test_password_hint') }),
-			el('label', { for: 'rc-test-password', text: t('test_password') }),
-			input,
-			el('button', { type: 'submit', text: t('test_connection') }),
-		]));
+		root.replaceChildren(
+			el('form', { class: 'rc-test-password', onsubmit: send }, [
+				el('p', { class: 'rc-muted', text: t('test_password_hint') }),
+				el('label', { for: 'rc-test-password', text: t('test_password') }),
+				input,
+				el('button', { type: 'submit', text: t('test_connection') }),
+			]),
+		);
 		input.focus();
 	};
 
@@ -161,12 +254,34 @@
 	   buttons is the row's actions. */
 	function listTable(heads, rows) {
 		return el('table', { class: 'rc-list' }, [
-			el('thead', {}, [el('tr', {}, heads.map((key) => el('th', { scope: 'col' }, [t(key)])))]),
-			el('tbody', {}, rows.map((values) => el('tr', {}, values.map((value, i) => el(i ? 'td' : 'th', {
-				scope: i ? null : 'row',
-				class: Array.isArray(value) ? 'rc-row-actions' : null,
-				'data-label': Array.isArray(value) ? null : t(heads[i]),
-			}, Array.isArray(value) ? value : [value]))))),
+			el('thead', {}, [
+				el(
+					'tr',
+					{},
+					heads.map((key) => el('th', { scope: 'col' }, [t(key)])),
+				),
+			]),
+			el(
+				'tbody',
+				{},
+				rows.map((values) =>
+					el(
+						'tr',
+						{},
+						values.map((value, i) =>
+							el(
+								i ? 'td' : 'th',
+								{
+									scope: i ? null : 'row',
+									class: Array.isArray(value) ? 'rc-row-actions' : null,
+									'data-label': Array.isArray(value) ? null : t(heads[i]),
+								},
+								Array.isArray(value) ? value : [value],
+							),
+						),
+					),
+				),
+			),
 		]);
 	}
 
@@ -192,11 +307,14 @@
 		root.replaceChildren(
 			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok') }),
 			el('h2', { text: t('collections') }),
-			listTable(['head_path', 'head_name', 'head_contains'], data.collections.map((c) => [
-				el('code', { text: c.path }),
-				c.name || '',
-				[c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', '),
-			])),
+			listTable(
+				['head_path', 'head_name', 'head_contains'],
+				data.collections.map((c) => [
+					el('code', { text: c.path }),
+					c.name || '',
+					[c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', '),
+				]),
+			),
 		);
 	}
 
@@ -205,23 +323,37 @@
 	views['caldav-test'] = function (root) {
 		const form = document.querySelector('main form[data-mdp-form]');
 		if (!form) return;
-		const button = RC.button(t('test_connection'), RC.busy(() => {
-			const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
-			return views.caldavTest({
-				type: 'caldav',
-				id: value('id').trim(),
-				url: value('caldav_url').trim(),
-				username: value('user_name').trim(),
-				password: { secret_file: value('password_secret_file').trim() },
-			});
-		}));
+		const button = RC.button(
+			t('test_connection'),
+			RC.busy(() => {
+				const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
+				return views.caldavTest({
+					type: 'caldav',
+					id: value('id').trim(),
+					url: value('caldav_url').trim(),
+					username: value('user_name').trim(),
+					password: { secret_file: value('password_secret_file').trim() },
+				});
+			}),
+		);
 		form.querySelector('button[type="submit"]').after(button);
 		root.replaceChildren();
 	};
 
 	views.collections = function (root) {
-		const accounts = (RC.config.instance.accounts || []);
-		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('picker_find', { account: a.id }), RC.busy(() => views.caldavTest(a))))));
+		const accounts = RC.config.instance.accounts || [];
+		root.replaceChildren(
+			el(
+				'div',
+				{ class: 'rc-actions' },
+				accounts.map((a) =>
+					RC.button(
+						t('picker_find', { account: a.id }),
+						RC.busy(() => views.caldavTest(a)),
+					),
+				),
+			),
+		);
 	};
 
 	/* ---------- preview ---------- */
@@ -240,14 +372,16 @@
 			const [h, m] = String(clock).split(':').map(Number);
 			return h * 60 + m;
 		};
-		return keys.flatMap((key) => {
-			const day = (new Date(key + 'T12:00:00Z').getUTCDay() + 6) % 7;
-			if (!contexts.length) return day < 5 ? [[9 * 60, 17 * 60]] : [];
-			return contexts.flatMap((c) => {
-				const hours = c.hours && c.hours[DAY_NAMES[day]];
-				return ((hours && hours.windows) || []).map((w) => [minutes(w.start), minutes(w.end)]);
-			});
-		}).filter(([start, end]) => start < end);
+		return keys
+			.flatMap((key) => {
+				const day = (new Date(key + 'T12:00:00Z').getUTCDay() + 6) % 7;
+				if (!contexts.length) return day < 5 ? [[9 * 60, 17 * 60]] : [];
+				return contexts.flatMap((c) => {
+					const hours = c.hours && c.hours[DAY_NAMES[day]];
+					return ((hours && hours.windows) || []).map((w) => [minutes(w.start), minutes(w.end)]);
+				});
+			})
+			.filter(([start, end]) => start < end);
 	}
 
 	/* The whole hours [from, to) that hold the entries and the windows with
@@ -255,7 +389,10 @@
 	function hourRange(entries, windows) {
 		let first = 24 * 60;
 		let last = 0;
-		const padded = (windows || []).map(([start, end]) => [Math.max(0, start - WINDOW_MARGIN), Math.min(24 * 60, end + WINDOW_MARGIN)]);
+		const padded = (windows || []).map(([start, end]) => [
+			Math.max(0, start - WINDOW_MARGIN),
+			Math.min(24 * 60, end + WINDOW_MARGIN),
+		]);
 		entries.concat(padded).forEach(([start, end]) => {
 			first = Math.min(first, start);
 			last = Math.max(last, end);
@@ -284,14 +421,30 @@
 			if (!contexts.includes(id)) contexts.push(id);
 			return 'rc-block rc-ctx-' + (contexts.indexOf(id) % 4);
 		};
-		const entries = view.blocks.map((b) => ({ start: b.start, end: b.end, title: blockTitle(b), cls: b.travel ? 'rc-travel' : colour(b.context), context: b.travel ? null : b.context }))
+		const entries = view.blocks
+			.map((b) => ({
+				start: b.start,
+				end: b.end,
+				title: blockTitle(b),
+				cls: b.travel ? 'rc-travel' : colour(b.context),
+				context: b.travel ? null : b.context,
+			}))
 			.concat(view.busy.map((b) => ({ start: b.start, end: b.end, title: b.title || t('busy'), cls: 'rc-busy' })));
 		const legend = (list) => {
-			const shown = new Set(list.map((e) => (e.context === undefined ? 'busy' : e.context === null ? 'travel' : 'ctx:' + e.context)));
-			return el('ul', { class: 'rc-legend' }, contexts.filter((id) => shown.has('ctx:' + id)).map((id) => el('li', { class: colour(id), text: id })).concat([
-				shown.has('travel') ? el('li', { class: 'rc-travel', text: t('travel') }) : null,
-				shown.has('busy') ? el('li', { class: 'rc-busy', text: t('busy_other') }) : null,
-			]));
+			const shown = new Set(
+				list.map((e) => (e.context === undefined ? 'busy' : e.context === null ? 'travel' : 'ctx:' + e.context)),
+			);
+			return el(
+				'ul',
+				{ class: 'rc-legend' },
+				contexts
+					.filter((id) => shown.has('ctx:' + id))
+					.map((id) => el('li', { class: colour(id), text: id }))
+					.concat([
+						shown.has('travel') ? el('li', { class: 'rc-travel', text: t('travel') }) : null,
+						shown.has('busy') ? el('li', { class: 'rc-busy', text: t('busy_other') }) : null,
+					]),
+			);
 		};
 		return { entries, legend };
 	}
@@ -336,32 +489,51 @@
 			label.style.top = top(h * 60) + 'px';
 			hourBody.appendChild(label);
 		}
-		const grid = el('div', { class: 'rc-week' }, [el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody])]);
+		const grid = el('div', { class: 'rc-week' }, [
+			el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody]),
+		]);
 		const range = options.range;
 		keys.forEach((key) => {
 			const format = (opts) => RC.dates.calendar(key, opts);
-			const head = el('div', { class: 'rc-day-head', title: format({ weekday: 'long', day: 'numeric', month: 'long' }) }, [
-				el('span', { text: format({ weekday: 'short' }) }),
-				el('b', { text: format({ day: 'numeric' }) }),
-				el('span', { class: 'rc-sr', text: ' ' + format({ month: 'long' }) }),
-			]);
+			const head = el(
+				'div',
+				{ class: 'rc-day-head', title: format({ weekday: 'long', day: 'numeric', month: 'long' }) },
+				[
+					el('span', { text: format({ weekday: 'short' }) }),
+					el('b', { text: format({ day: 'numeric' }) }),
+					el('span', { class: 'rc-sr', text: ' ' + format({ month: 'long' }) }),
+				],
+			);
 			const body = el('div', { class: 'rc-day-body' });
 			body.style.height = height;
 			(days[key] || []).forEach((e) => {
 				const [start, end] = span(e, key);
 				// The time is read out too; on screen the position shows it.
 				const when = RC.dates.span(e.start, e.end, tz);
-				const node = el('div', { class: 'rc-entry ' + e.cls, title: when + ': ' + e.title }, [el('span', { class: 'rc-sr', text: when + ': ' }), e.title]);
+				const node = el('div', { class: 'rc-entry ' + e.cls, title: when + ': ' + e.title }, [
+					el('span', { class: 'rc-sr', text: when + ': ' }),
+					e.title,
+				]);
 				node.style.top = top(start) + 'px';
-				node.style.height = Math.max(14, (end - start) / 60 * HOUR_PX) + 'px';
+				node.style.height = Math.max(14, ((end - start) / 60) * HOUR_PX) + 'px';
 				body.appendChild(node);
 			});
 			const outside = range && (key < range[0] || key > range[1]);
 			if (key === today) head.setAttribute('aria-current', 'date');
-			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') + (outside ? ' rc-outside' : '') }, [head, body]));
+			grid.appendChild(
+				el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') + (outside ? ' rc-outside' : '') }, [
+					head,
+					body,
+				]),
+			);
 		});
 
-		return [enlargeable(el('div', { class: 'rc-week-scroll', role: 'region', tabindex: '0', 'aria-label': t('preview_week') }, [grid])), legend(keys.flatMap((key) => days[key] || []))];
+		return [
+			enlargeable(
+				el('div', { class: 'rc-week-scroll', role: 'region', tabindex: '0', 'aria-label': t('preview_week') }, [grid]),
+			),
+			legend(keys.flatMap((key) => days[key] || [])),
+		];
 	}
 
 	/* The week grid in the wrapper and with the button markdown-pages.js
@@ -371,15 +543,30 @@
 		const pages = window.MarkdownPages;
 		if (!pages || typeof pages.enlarge !== 'function') return box;
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		[['viewBox', '0 0 24 24'], ['width', '16'], ['height', '16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'],
-			['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']].forEach(([k, v]) => svg.setAttribute(k, v));
+		[
+			['viewBox', '0 0 24 24'],
+			['width', '16'],
+			['height', '16'],
+			['fill', 'none'],
+			['stroke', 'currentColor'],
+			['stroke-width', '2'],
+			['stroke-linecap', 'round'],
+			['stroke-linejoin', 'round'],
+			['aria-hidden', 'true'],
+		].forEach(([k, v]) => svg.setAttribute(k, v));
 		// The library's expand icon.
 		['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'].forEach((d) => {
 			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 			path.setAttribute('d', d);
 			svg.appendChild(path);
 		});
-		const button = el('button', { type: 'button', class: 'mdp-enlarge mdp-table-expand', 'aria-label': t('preview_enlarge'), title: t('preview_enlarge'), onclick: () => pages.enlarge(box) });
+		const button = el('button', {
+			type: 'button',
+			class: 'mdp-enlarge mdp-table-expand',
+			'aria-label': t('preview_enlarge'),
+			title: t('preview_enlarge'),
+			onclick: () => pages.enlarge(box),
+		});
 		button.appendChild(svg);
 		return el('div', { class: 'mdp-table rc-week-box' }, [box, button]);
 	}
@@ -434,38 +621,79 @@
 		const body = el('div');
 		const label = el('b', { class: 'rc-plan-range' });
 		const count = el('span', { class: 'rc-muted' });
-		const prev = RC.button('‹', () => { page--; render(); }, 'secondary');
-		const next = RC.button('›', () => { page++; render(); }, 'secondary');
+		const prev = RC.button(
+			'‹',
+			() => {
+				page--;
+				render();
+			},
+			'secondary',
+		);
+		const next = RC.button(
+			'›',
+			() => {
+				page++;
+				render();
+			},
+			'secondary',
+		);
 		prev.setAttribute('aria-label', t('week_previous'));
 		next.setAttribute('aria-label', t('week_next'));
 		const pager = el('span', { class: 'rc-pager' }, [prev, label, next, count]);
-		const show = (to) => () => { mode = planMode = to; render(); };
+		const show = (to) => () => {
+			mode = planMode = to;
+			render();
+		};
 		const weekButton = RC.button(t('preview_week'), show('week'), 'secondary');
 		const listButton = RC.button(t('preview_list'), show('list'), 'secondary');
-		const switcher = el('span', { class: 'rc-switch', role: 'group', 'aria-label': t('preview_view') }, [weekButton, listButton]);
-		const summary = el('span', { class: 'rc-muted', text: RC.dates.period(first, last) + ' · ' + t('preview_days', { count: total }) });
+		const switcher = el('span', { class: 'rc-switch', role: 'group', 'aria-label': t('preview_view') }, [
+			weekButton,
+			listButton,
+		]);
+		const summary = el('span', {
+			class: 'rc-muted',
+			text: RC.dates.period(first, last) + ' · ' + t('preview_days', { count: total }),
+		});
 		// Said once, as the grid and the chips show bare times.
-		const zone = RC.dates.zoneName(new Date().toISOString(), tz) ? el('p', { class: 'rc-muted', text: t('times_in', { zone: tz }) }) : null;
+		const zone = RC.dates.zoneName(new Date().toISOString(), tz)
+			? el('p', { class: 'rc-muted', text: t('times_in', { zone: tz }) })
+			: null;
 
 		const list = () => {
 			const days = {};
-			entries.map((e) => [dayKeyIn(tz, e.start), e])
+			entries
+				.map((e) => [dayKeyIn(tz, e.start), e])
 				.filter(([key]) => key >= first && key <= last)
 				.sort((a, b) => Date.parse(a[1].start) - Date.parse(b[1].start))
-				.forEach(([key, e]) => { (days[key] = days[key] || []).push(e); });
+				.forEach(([key, e]) => {
+					(days[key] = days[key] || []).push(e);
+				});
 			const keys = Object.keys(days).sort();
 			if (!keys.length) return [el('p', { class: 'rc-muted', text: t('preview_nothing') })];
 			const now = RC.dates.key(new Date().toISOString(), tz);
-			return [el('ol', { class: 'rc-agenda' }, keys.map((key) => el('li', { class: key === first ? 'rc-today' : '', 'aria-current': key === now ? 'date' : null }, [
-				RC.dates.el(key, RC.dates.calendar(key, { weekday: 'short', day: 'numeric', month: 'short' })),
-				el('ul', {}, days[key].map((e) => {
-					const when = RC.dates.span(e.start, e.end, tz);
-					return el('li', { class: 'rc-chip ' + e.cls }, [
-						el('time', { datetime: e.start, text: when }),
-						' ' + e.title,
-					]);
-				})),
-			]))), legend(keys.flatMap((key) => days[key]))];
+			return [
+				el(
+					'ol',
+					{ class: 'rc-agenda' },
+					keys.map((key) =>
+						el('li', { class: key === first ? 'rc-today' : '', 'aria-current': key === now ? 'date' : null }, [
+							RC.dates.el(key, RC.dates.calendar(key, { weekday: 'short', day: 'numeric', month: 'short' })),
+							el(
+								'ul',
+								{},
+								days[key].map((e) => {
+									const when = RC.dates.span(e.start, e.end, tz);
+									return el('li', { class: 'rc-chip ' + e.cls }, [
+										el('time', { datetime: e.start, text: when }),
+										' ' + e.title,
+									]);
+								}),
+							),
+						]),
+					),
+				),
+				legend(keys.flatMap((key) => days[key])),
+			];
 		};
 
 		const render = () => {
@@ -534,16 +762,28 @@
 				if (cal.error && !cal.path) {
 					out.push(el('p', { class: 'rc-msg rc-warn', text: t('preview_calendar_failed', { message: cal.error }) }));
 				} else {
-					out.push(el('p', { class: 'rc-msg rc-ok' }, [t('preview_calendar_made', { path: cal.path, expires: RC.time(cal.expires_at) }), ' ', ...discardCalendar(cal.id)]));
+					out.push(
+						el('p', { class: 'rc-msg rc-ok' }, [
+							t('preview_calendar_made', { path: cal.path, expires: RC.time(cal.expires_at) }),
+							' ',
+							...discardCalendar(cal.id),
+						]),
+					);
 					if (cal.error) out.push(el('p', { class: 'rc-msg rc-error', text: cal.error }));
 				}
 			}
 			out.push(...planView(data, instance));
-			out.push(el('h2', { text: t('preview_tasks') }), listTable(['head_task', 'head_outcome', 'head_planned'], data.tasks.map((task) => [
-				task.title,
-				t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : ''),
-				t('minutes', { m: task.planned_minutes }),
-			])));
+			out.push(
+				el('h2', { text: t('preview_tasks') }),
+				listTable(
+					['head_task', 'head_outcome', 'head_planned'],
+					data.tasks.map((task) => [
+						task.title,
+						t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : ''),
+						t('minutes', { m: task.planned_minutes }),
+					]),
+				),
+			);
 			result.replaceChildren(...out);
 		};
 		const run = el('button', { type: 'button', text: t('preview_run'), onclick: RC.busy(plan) });
@@ -584,14 +824,23 @@
 			RC.invalid(out, data);
 			return false;
 		};
-		if (file.error) RC.message(out, t('invalid_at', { path: file.error.path || '/', message: file.error.message }), 'error');
-		root.replaceChildren(area, el('div', { class: 'rc-actions' }, [
-			RC.button(t('json_validate'), RC.busy(check)),
-			el('button', { type: 'button', text: t('save'), onclick: RC.busy(async () => {
-				// With the hash the text started from, not that of the file now.
-				if (await check()) await RC.save(out, { text: area.value });
-			}) }),
-		]), out);
+		if (file.error)
+			RC.message(out, t('invalid_at', { path: file.error.path || '/', message: file.error.message }), 'error');
+		root.replaceChildren(
+			area,
+			el('div', { class: 'rc-actions' }, [
+				RC.button(t('json_validate'), RC.busy(check)),
+				el('button', {
+					type: 'button',
+					text: t('save'),
+					onclick: RC.busy(async () => {
+						// With the hash the text started from, not that of the file now.
+						if (await check()) await RC.save(out, { text: area.value });
+					}),
+				}),
+			]),
+			out,
+		);
 	};
 
 	/* ---------- history ---------- */
@@ -621,44 +870,67 @@
 			RC.timeEl(backup.created),
 			el('code', { text: backup.name }),
 			[
-				RC.button(t('view'), RC.busy(async () => {
-					const b = await read(backup.name);
-					if (b) detail.replaceChildren(el('h2', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
-				})),
-				RC.button(t('compare'), RC.busy(async () => {
-					const b = await read(backup.name);
-					const current = b && await get('/api/config');
-					if (current) detail.replaceChildren(el('h2', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
-				})),
-				RC.button(t('restore'), RC.busy(async () => {
-					const lost = RC.config.dirty ? ' ' + t('confirm_restore_draft', { count: RC.changes().length }) : '';
-					if (!window.confirm(t('confirm_restore', { name: backup.name }) + lost)) return;
-					const current = await get('/api/config');
-					if (!current) return;
-					const restored = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
-					if (restored.status === 200) {
-						sessionStorage.removeItem('recupero-draft');
-						// The draft was based on the file before; it is gone with it.
-						RC.config.dirty = false;
-						RC.config.broken = null;
-						RC.renderBar();
-						await views.history(root);
-						root.appendChild(el('p', { class: 'rc-msg rc-ok', text: t('restored') }));
-						RC.say(t('restored'));
-					} else {
-						RC.failed(detail, 'not_restored', restored);
-					}
-				})),
-				RC.button(t('delete_backup'), RC.busy(async () => {
-					if (!window.confirm(t('confirm_delete', { name: backup.name }))) return;
-					const deleted = await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
-					if (deleted.status >= 200 && deleted.status < 300) await views.history(root);
-					else RC.failed(detail, 'not_deleted', deleted);
-				})),
+				RC.button(
+					t('view'),
+					RC.busy(async () => {
+						const b = await read(backup.name);
+						if (b)
+							detail.replaceChildren(el('h2', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
+					}),
+				),
+				RC.button(
+					t('compare'),
+					RC.busy(async () => {
+						const b = await read(backup.name);
+						const current = b && (await get('/api/config'));
+						if (current)
+							detail.replaceChildren(
+								el('h2', { text: backup.name + ' → instance.json' }),
+								RC.diffView(b.text, current.text || ''),
+							);
+					}),
+				),
+				RC.button(
+					t('restore'),
+					RC.busy(async () => {
+						const lost = RC.config.dirty ? ' ' + t('confirm_restore_draft', { count: RC.changes().length }) : '';
+						if (!window.confirm(t('confirm_restore', { name: backup.name }) + lost)) return;
+						const current = await get('/api/config');
+						if (!current) return;
+						const restored = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', {
+							base_hash: current.hash || null,
+						});
+						if (restored.status === 200) {
+							sessionStorage.removeItem('recupero-draft');
+							// The draft was based on the file before; it is gone with it.
+							RC.config.dirty = false;
+							RC.config.broken = null;
+							RC.renderBar();
+							await views.history(root);
+							root.appendChild(el('p', { class: 'rc-msg rc-ok', text: t('restored') }));
+							RC.say(t('restored'));
+						} else {
+							RC.failed(detail, 'not_restored', restored);
+						}
+					}),
+				),
+				RC.button(
+					t('delete_backup'),
+					RC.busy(async () => {
+						if (!window.confirm(t('confirm_delete', { name: backup.name }))) return;
+						const deleted = await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
+						if (deleted.status >= 200 && deleted.status < 300) await views.history(root);
+						else RC.failed(detail, 'not_deleted', deleted);
+					}),
+				),
 			],
 		]);
 		// Every row has the same buttons: their names say which backup.
-		rows.forEach(([, , buttons], i) => buttons.forEach((button) => button.setAttribute('aria-label', button.textContent + ': ' + RC.time(data[i].created))));
+		rows.forEach(([, , buttons], i) =>
+			buttons.forEach((button) =>
+				button.setAttribute('aria-label', button.textContent + ': ' + RC.time(data[i].created)),
+			),
+		);
 		root.replaceChildren(listTable(['head_created', 'head_file', 'actions'], rows), detail);
 	};
 
@@ -671,23 +943,42 @@
 		}
 		if (RC.session.authenticated) {
 			const note = el('div');
-			root.replaceChildren(el('p', { text: t('logged_in') }), el('button', { type: 'button', class: 'secondary', text: t('logout'), onclick: RC.busy(async () => {
-				const result = await RC.api('POST', '/api/logout');
-				if (result.status === 0 || result.status >= 500) {
-					RC.failed(note, 'not_logged_out', result);
-					return;
-				}
-				sessionStorage.clear();
-				window.location.href = '?page=login';
-			}) }), note);
+			root.replaceChildren(
+				el('p', { text: t('logged_in') }),
+				el('button', {
+					type: 'button',
+					class: 'secondary',
+					text: t('logout'),
+					onclick: RC.busy(async () => {
+						const result = await RC.api('POST', '/api/logout');
+						if (result.status === 0 || result.status >= 500) {
+							RC.failed(note, 'not_logged_out', result);
+							return;
+						}
+						sessionStorage.clear();
+						window.location.href = '?page=login';
+					}),
+				}),
+				note,
+			);
 			return;
 		}
 		const token = el('input', { type: 'password', id: 'rc-token', autocomplete: 'current-password', required: true });
-		const code = el('input', { type: 'text', id: 'rc-code', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6', required: true });
+		const code = el('input', {
+			type: 'text',
+			id: 'rc-code',
+			inputmode: 'numeric',
+			autocomplete: 'one-time-code',
+			pattern: '[0-9]{6}',
+			maxlength: '6',
+			required: true,
+		});
 		const out = el('div');
 		const form = el('form', {}, [
-			el('label', { for: 'rc-token', text: t('login_token') }), token,
-			el('label', { for: 'rc-code', text: t('login_code') }), code,
+			el('label', { for: 'rc-token', text: t('login_token') }),
+			token,
+			el('label', { for: 'rc-code', text: t('login_code') }),
+			code,
 			el('button', { type: 'submit', text: t('login') }),
 			out,
 			el('p', { class: 'rc-muted', text: t('login_help') }),

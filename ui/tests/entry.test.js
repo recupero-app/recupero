@@ -9,15 +9,21 @@ const assert = require('assert');
 const { test } = require('node:test');
 
 global.window = {};
-require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'entry.js'), 'utf8'), { filename: 'entry.js' });
+require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'entry.js'), 'utf8'), {
+	filename: 'entry.js',
+});
 const entry = window.RecuperoEntry;
 
 function memoryStorage() {
 	const store = {};
 	return {
 		getItem: (k) => (k in store ? store[k] : null),
-		setItem: (k, v) => { store[k] = String(v); },
-		removeItem: (k) => { delete store[k]; },
+		setItem: (k, v) => {
+			store[k] = String(v);
+		},
+		removeItem: (k) => {
+			delete store[k];
+		},
 	};
 }
 
@@ -48,7 +54,10 @@ test('an account, a task list and a target calendar complete the setup', () => {
 });
 
 test('without a saved configuration the first step is the account', () => {
-	assert.deepStrictEqual([null, {}, { instance: null }].map((file) => entry.missingStep(file).id), ['account', 'account', 'account']);
+	assert.deepStrictEqual(
+		[null, {}, { instance: null }].map((file) => entry.missingStep(file).id),
+		['account', 'account', 'account'],
+	);
 });
 
 test('contexts are marked when set, and not required', () => {

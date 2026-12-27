@@ -4,7 +4,7 @@
 (function () {
 	'use strict';
 
-	const RC = window.RC = {};
+	const RC = (window.RC = {});
 	const DRAFT_KEY = 'recupero-draft';
 	const REVERTED_KEY = 'recupero-reverted';
 	RC.page = new URLSearchParams(window.location.search).get('page') || '';
@@ -35,10 +35,17 @@
 		} catch (e) {
 			// Storage is switched off.
 		}
-		const choice = pages && pages.chooseLanguage && pages.chooseLanguage({
-			languages: languages, search: window.location.search, stored: stored, remember: true,
-			preferred: navigator.languages, detect: true,
-		});
+		const choice =
+			pages &&
+			pages.chooseLanguage &&
+			pages.chooseLanguage({
+				languages: languages,
+				search: window.location.search,
+				stored: stored,
+				remember: true,
+				preferred: navigator.languages,
+				detect: true,
+			});
 		return choice ? choice.lang : languages[0];
 	};
 
@@ -121,12 +128,16 @@
 		if (!region) return;
 		// Emptied first, so that the same text is read again.
 		region.textContent = '';
-		setTimeout(() => { region.textContent = text; }, 100);
+		setTimeout(() => {
+			region.textContent = text;
+		}, 100);
 	};
 
 	/* An error is an alert, which is announced as it arrives. */
 	RC.message = function (target, text, kind) {
-		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : null, text: text }));
+		target.replaceChildren(
+			RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : null, text: text }),
+		);
 		if (kind !== 'error') RC.say(text);
 	};
 
@@ -144,29 +155,45 @@
 		if (status === 403) return RC.t('fail_forbidden');
 		if (status === 429) return RC.t('fail_rate');
 		// The server's own words say what is wrong, such as a worker that has not reported yet.
-		if (status >= 500) return data && data.error ? RC.t('fail_server_detail', { message: data.error, status: status }) : RC.t('fail_server', { status: status });
+		if (status >= 500)
+			return data && data.error
+				? RC.t('fail_server_detail', { message: data.error, status: status })
+				: RC.t('fail_server', { status: status });
 		return (data && data.error) || String(status);
 	};
 
 	/* An error with a way out; `key` says what did not happen. */
 	RC.failed = function (target, key, result, retry) {
-		target.replaceChildren(...[
-			RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t(key, { reason: RC.reason(result) }) }),
-			retry ? RC.button(RC.t('try_again'), retry) : null,
-		].filter(Boolean));
+		target.replaceChildren(
+			...[
+				RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t(key, { reason: RC.reason(result) }) }),
+				retry ? RC.button(RC.t('try_again'), retry) : null,
+			].filter(Boolean),
+		);
 	};
 
 	/* A rejected configuration: the message and, where the path is known, a
 	   link to the page that holds the field. */
 	RC.invalid = function (target, data) {
 		const where = data.path && RC.configui && RC.configui.locate(data.path, RC.config.instance);
-		const text = !data.path || where ? RC.t('invalid', { message: data.error }) : RC.t('invalid_at', { path: data.path, message: data.error });
-		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-error', role: 'alert' }, where ? [
-			text + ' ',
-			RC.el('a', { href: RC.root + '?page=' + where.page, text: where.parts.join(' › ') }),
-			' ',
-			RC.el('small', { class: 'rc-muted', text: data.path }),
-		] : [text]));
+		const text =
+			!data.path || where
+				? RC.t('invalid', { message: data.error })
+				: RC.t('invalid_at', { path: data.path, message: data.error });
+		target.replaceChildren(
+			RC.el(
+				'p',
+				{ class: 'rc-msg rc-error', role: 'alert' },
+				where
+					? [
+							text + ' ',
+							RC.el('a', { href: RC.root + '?page=' + where.page, text: where.parts.join(' › ') }),
+							' ',
+							RC.el('small', { class: 'rc-muted', text: data.path }),
+						]
+					: [text],
+			),
+		);
 	};
 
 	RC.clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -208,7 +235,12 @@
 			const file = RC.config.file;
 			return ((file && file.instance) || RC.config.instance || {}).timezone || browserZone();
 		};
-		const parts = (zone, options, date) => Object.fromEntries(formatter(zone, options).formatToParts(date).map((p) => [p.type, p.value]));
+		const parts = (zone, options, date) =>
+			Object.fromEntries(
+				formatter(zone, options)
+					.formatToParts(date)
+					.map((p) => [p.type, p.value]),
+			);
 
 		/* The day of an instant as YYYY-MM-DD, to sort and compare. */
 		function key(iso, zone) {
@@ -227,18 +259,25 @@
 		/* Writes the day `value` (YYYY-MM-DD) with the given fields. */
 		const calendar = (value, options) => formatter('UTC', options).format(new Date(value + 'T12:00:00Z'));
 		/* The days from `first` to `last` (YYYY-MM-DD), without the year. */
-		const period = (first, last) => formatter('UTC', { day: 'numeric', month: 'short' })
-			.formatRange(new Date(first + 'T12:00:00Z'), new Date(last + 'T12:00:00Z'));
+		const period = (first, last) =>
+			formatter('UTC', { day: 'numeric', month: 'short' }).formatRange(
+				new Date(first + 'T12:00:00Z'),
+				new Date(last + 'T12:00:00Z'),
+			);
 
 		/* A day: YYYY-MM-DD as it is, an instant in the zone. */
-		const date = (value, zone) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? calendar(value, DATE) : formatter(zone || configured(), DATE).format(new Date(value)));
+		const date = (value, zone) =>
+			/^\d{4}-\d{2}-\d{2}$/.test(value)
+				? calendar(value, DATE)
+				: formatter(zone || configured(), DATE).format(new Date(value));
 
 		/* The name of the zone, where its time at `iso` is not the
 		   browser's; else ''. */
 		function zoneName(iso, zone) {
 			const shown = zone || configured();
 			const browser = browserZone();
-			if (shown === browser || (key(iso, shown) === key(iso, browser) && minutes(iso, shown) === minutes(iso, browser))) return '';
+			if (shown === browser || (key(iso, shown) === key(iso, browser) && minutes(iso, shown) === minutes(iso, browser)))
+				return '';
 			return parts(shown, { timeZoneName: 'short' }, new Date(iso)).timeZoneName || shown;
 		}
 		const named = (text, iso, zone) => {
@@ -247,22 +286,26 @@
 		};
 
 		/* Whole days, as an all-day event is: from midnight to midnight. */
-		const allDay = (start, end, zone) => Date.parse(end) > Date.parse(start) && minutes(start, zone) === 0 && minutes(end, zone) === 0;
+		const allDay = (start, end, zone) =>
+			Date.parse(end) > Date.parse(start) && minutes(start, zone) === 0 && minutes(end, zone) === 0;
 
 		/* The times of day of an entry whose day is shown beside it. */
-		const span = (start, end, zone) => (allDay(start, end, zone) ? RC.t('all_day') : clock(start, zone) + '–' + clock(end, zone));
+		const span = (start, end, zone) =>
+			allDay(start, end, zone) ? RC.t('all_day') : clock(start, zone) + '–' + clock(end, zone);
 
 		const dateTime = (iso, zone) => named(date(iso, zone) + ', ' + clock(iso, zone), iso, zone);
 
 		function range(start, end, zone) {
 			if (allDay(start, end, zone)) {
 				const last = new Date(Date.parse(end) - 1).toISOString();
-				const days = key(start, zone) === key(last, zone) ? date(start, zone) : date(start, zone) + ' – ' + date(last, zone);
+				const days =
+					key(start, zone) === key(last, zone) ? date(start, zone) : date(start, zone) + ' – ' + date(last, zone);
 				return days + ', ' + RC.t('all_day');
 			}
-			const text = key(start, zone) === key(end, zone)
-				? date(start, zone) + ', ' + clock(start, zone) + '–' + clock(end, zone)
-				: date(start, zone) + ', ' + clock(start, zone) + ' – ' + date(end, zone) + ', ' + clock(end, zone);
+			const text =
+				key(start, zone) === key(end, zone)
+					? date(start, zone) + ', ' + clock(start, zone) + '–' + clock(end, zone)
+					: date(start, zone) + ', ' + clock(start, zone) + ' – ' + date(end, zone) + ', ' + clock(end, zone);
 			return named(text, start, zone);
 		}
 
@@ -280,7 +323,8 @@
 	};
 
 	/* The same as an element, where it stands on its own. */
-	RC.timeEl = (iso, zone) => (iso && !isNaN(Date.parse(iso)) ? RC.dates.el(iso, RC.time(iso, zone)) : RC.time(iso, zone));
+	RC.timeEl = (iso, zone) =>
+		iso && !isNaN(Date.parse(iso)) ? RC.dates.el(iso, RC.time(iso, zone)) : RC.time(iso, zone);
 
 	/* ---------- backend ---------- */
 
@@ -295,9 +339,10 @@
 	}
 
 	// The scripts run before the page library has loaded its own.
-	const parsed = document.readyState === 'interactive'
-		? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
-		: Promise.resolve();
+	const parsed =
+		document.readyState === 'interactive'
+			? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+			: Promise.resolve();
 
 	RC.api = async function (method, path, body, extraHeaders) {
 		const headers = Object.assign({}, extraHeaders);
@@ -415,7 +460,10 @@
 		return file && file.instance && typeof file.instance === 'object' ? file.instance : RC.emptyInstance();
 	};
 
-	RC.changes = () => (RC.config.dirty && RC.configui && RC.configui.changes ? RC.configui.changes(savedInstance(), RC.config.instance) : []);
+	RC.changes = () =>
+		RC.config.dirty && RC.configui && RC.configui.changes
+			? RC.configui.changes(savedInstance(), RC.config.instance)
+			: [];
 
 	/* Takes one change back and loads the page again, so that its forms show
 	   the draft; the list opens there again. */
@@ -429,12 +477,19 @@
 
 	function changeList(changes) {
 		const summary = RC.el('summary', { text: RC.t('changes_show', { count: changes.length }) });
-		const list = RC.el('details', { class: 'rc-changes' }, [summary, RC.el('ul', {}, changes.map((change) => {
-			const button = RC.button(RC.t('revert'), () => revert(change));
-			button.setAttribute('aria-label', RC.t('revert_named', { name: change.where }));
-			const values = change.to === undefined ? RC.t('change_changed') : change.from + ' → ' + change.to;
-			return RC.el('li', {}, [RC.el('span', { text: change.where + ': ' + values + ' ' }), button]);
-		}))]);
+		const list = RC.el('details', { class: 'rc-changes' }, [
+			summary,
+			RC.el(
+				'ul',
+				{},
+				changes.map((change) => {
+					const button = RC.button(RC.t('revert'), () => revert(change));
+					button.setAttribute('aria-label', RC.t('revert_named', { name: change.where }));
+					const values = change.to === undefined ? RC.t('change_changed') : change.from + ' → ' + change.to;
+					return RC.el('li', {}, [RC.el('span', { text: change.where + ': ' + values + ' ' }), button]);
+				}),
+			),
+		]);
 		if (sessionStorage.getItem(REVERTED_KEY)) {
 			sessionStorage.removeItem(REVERTED_KEY);
 			list.open = true;
@@ -508,10 +563,12 @@
 	const sorted = (value) => {
 		if (Array.isArray(value)) return value.map(sorted);
 		if (value === null || typeof value !== 'object') return value;
-		return Object.keys(value).sort().reduce((out, key) => {
-			out[key] = sorted(value[key]);
-			return out;
-		}, {});
+		return Object.keys(value)
+			.sort()
+			.reduce((out, key) => {
+				out[key] = sorted(value[key]);
+				return out;
+			}, {});
 	};
 	RC.pretty = (value) => JSON.stringify(sorted(value), null, 2) + '\n';
 
@@ -545,7 +602,10 @@
 				RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t('conflict') }),
 				RC.diffView(data.current.text || '', mine),
 				RC.el('div', { class: 'rc-actions' }, [
-					RC.button(RC.t('overwrite'), RC.busy(() => RC.save(target, Object.assign({}, opts, { force: true, base: data.current.hash || null })))),
+					RC.button(
+						RC.t('overwrite'),
+						RC.busy(() => RC.save(target, Object.assign({}, opts, { force: true, base: data.current.hash || null }))),
+					),
 					RC.button(RC.t('discard'), RC.discard),
 				]),
 			);
@@ -597,7 +657,19 @@
 		const file = RC.config.file || {};
 		const baseChanged = (file.hash || null) !== RC.config.base;
 		const out = RC.el('div', { class: 'rc-bar-out' });
-		const save = RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: RC.busy(() => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } })) });
+		const save = RC.el('button', {
+			type: 'button',
+			id: 'rc-save',
+			text: RC.t('save_file'),
+			onclick: RC.busy(() =>
+				RC.save(out, {
+					onSaved: () => {
+						RC.config.file.hash = RC.config.base;
+						RC.renderBar();
+					},
+				}),
+			),
+		});
 		if (blocked.length) {
 			save.disabled = true;
 			save.setAttribute('aria-describedby', 'rc-save-blocked');
@@ -610,7 +682,16 @@
 				RC.el('a', { href: '?page=preview', role: 'button', class: 'secondary', text: RC.t('preview') }),
 				RC.button(RC.t('discard'), RC.discard),
 			]),
-			...(blocked.length ? [RC.el('p', { class: 'rc-msg rc-error', id: 'rc-save-blocked', role: 'status', text: RC.t('save_blocked', { fields: blocked.join(', ') }) })] : []),
+			...(blocked.length
+				? [
+						RC.el('p', {
+							class: 'rc-msg rc-error',
+							id: 'rc-save-blocked',
+							role: 'status',
+							text: RC.t('save_blocked', { fields: blocked.join(', ') }),
+						}),
+					]
+				: []),
 			...(changes.length ? [changeList(changes)] : []),
 			out,
 		);
@@ -638,7 +719,7 @@
 			}
 		};
 		const chain = [...new Set([RC.languages[0], RC.lang])];
-		RC.texts = Object.assign({}, ...await Promise.all(chain.map(load)));
+		RC.texts = Object.assign({}, ...(await Promise.all(chain.map(load))));
 	};
 
 	/* The texts written in the page's shell, marked with their key. */
@@ -699,12 +780,15 @@
 		document.addEventListener('mdp:rendered', (event) => {
 			if (event.detail && event.detail.region === 'main') {
 				const main = document.getElementById('main');
-				RC.ready.then(() => fn(main)).then(() => RC.renderBar()).catch((error) => {
-					console.error(error);
-					const note = RC.el('div');
-					RC.failed(note, 'not_loaded', { status: 0, data: null }, () => window.location.reload());
-					main.appendChild(note);
-				});
+				RC.ready
+					.then(() => fn(main))
+					.then(() => RC.renderBar())
+					.catch((error) => {
+						console.error(error);
+						const note = RC.el('div');
+						RC.failed(note, 'not_loaded', { status: 0, data: null }, () => window.location.reload());
+						main.appendChild(note);
+					});
 			}
 		});
 	};

@@ -65,27 +65,41 @@ self.RecuperoShell = { CACHE: CACHE, SHELL: SHELL, shellUrls: shellUrls, cacheKe
 
 self.addEventListener('install', (event) => {
 	// One file that cannot be loaded does not stop the rest.
-	event.waitUntil(caches.open(CACHE)
-		.then((cache) => Promise.all(shellUrls(self.registration.scope).map((url) => cache.add(url).catch(() => undefined))))
-		.then(() => self.skipWaiting()));
+	event.waitUntil(
+		caches
+			.open(CACHE)
+			.then((cache) =>
+				Promise.all(shellUrls(self.registration.scope).map((url) => cache.add(url).catch(() => undefined))),
+			)
+			.then(() => self.skipWaiting()),
+	);
 });
 
 self.addEventListener('activate', (event) => {
-	event.waitUntil(caches.keys()
-		.then((keys) => Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE).map((key) => caches.delete(key))))
-		.then(() => self.clients.claim()));
+	event.waitUntil(
+		caches
+			.keys()
+			.then((keys) =>
+				Promise.all(
+					keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE).map((key) => caches.delete(key)),
+				),
+			)
+			.then(() => self.clients.claim()),
+	);
 });
 
 self.addEventListener('fetch', (event) => {
 	const key = cacheKey(event.request, self.registration.scope);
 	if (!key) return;
-	event.respondWith(fetch(event.request)
-		.then((response) => {
-			if (response.ok && response.type === 'basic') {
-				const copy = response.clone();
-				event.waitUntil(caches.open(CACHE).then((cache) => cache.put(key, copy)));
-			}
-			return response;
-		})
-		.catch(() => caches.match(key).then((kept) => kept || Response.error())));
+	event.respondWith(
+		fetch(event.request)
+			.then((response) => {
+				if (response.ok && response.type === 'basic') {
+					const copy = response.clone();
+					event.waitUntil(caches.open(CACHE).then((cache) => cache.put(key, copy)));
+				}
+				return response;
+			})
+			.catch(() => caches.match(key).then((kept) => kept || Response.error())),
+	);
 });

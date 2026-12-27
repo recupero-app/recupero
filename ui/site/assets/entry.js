@@ -20,7 +20,12 @@
 		return [
 			step('account', 'accounts', true, some(instance.accounts)),
 			step('task_list', 'sources', true, some(instance.task_sources)),
-			step('target', 'sources', true, some(instance.calendars, (c) => c.role === 'target')),
+			step(
+				'target',
+				'sources',
+				true,
+				some(instance.calendars, (c) => c.role === 'target'),
+			),
 			step('contexts', 'contexts', false, some(instance.planning && instance.planning.contexts)),
 		];
 	}

@@ -11,11 +11,24 @@ const TASK_LISTS = 0;
 const saved = () => ({
 	schema_version: 4,
 	timezone: 'UTC',
-	accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example.org/', username: 'alex', password: { secret_file: 'home' } }],
+	accounts: [
+		{
+			type: 'caldav',
+			id: 'home',
+			url: 'https://dav.example.org/',
+			username: 'alex',
+			password: { secret_file: 'home' },
+		},
+	],
 	task_sources: [{ id: 'todos', account: 'home', collection: '/dav/todos/' }],
 });
 
-const FOUND = { collections: [{ path: '/dav/todos/', tasks: true, events: false }, { path: '/dav/work/', tasks: false, events: true }] };
+const FOUND = {
+	collections: [
+		{ path: '/dav/todos/', tasks: true, events: false },
+		{ path: '/dav/work/', tasks: false, events: true },
+	],
+};
 
 async function add(answer, path) {
 	const ui = await openForms('sources', saved(), { routes: { 'POST /api/caldav-test': answer } });
