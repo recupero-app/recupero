@@ -357,7 +357,7 @@
 		notifications: [{
 			object: 'notifications.ntfy',
 			fields: [
-				{ name: 'send_notifications', key: 'enabled', type: 'bool', fallback: false },
+				{ name: 'send_notifications', key: 'enabled', type: 'bool', fallback: false, needs: ['server_url', 'topic'] },
 				{ name: 'server_url', key: 'url', check: checkServer, requiredIf: whenSending },
 				{ name: 'topic', key: 'topic', check: checkTopic, requiredIf: whenSending },
 				{ name: 'token_secret_file', key: 'token', type: 'secret' },
@@ -1161,6 +1161,22 @@
 
 	/* ---------- object sections: applied as typed ---------- */
 
+	// The marked fields of each section of this page, by page and label. While
+	// there is one, the bar does not save: the draft holds its value from before.
+	const invalidSections = new Map();
+	const invalid = () => Array.from(invalidSections.values()).flat();
+
+	/* Notes the marked fields of `form`; true if they differ from before. */
+	function noteInvalid(form, section) {
+		const names = section.fields.filter((f) => {
+			const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+			return input && input.getAttribute('aria-invalid') === 'true';
+		}).map((f) => t('page_' + RC.page) + ' › ' + label(f.name));
+		const before = invalidSections.get(form) || [];
+		invalidSections.set(form, names);
+		return !same(before, names);
+	}
+
 	function bindObject(form, section) {
 		// Read only: a section left out of the file is not added by looking.
 		const current = () => {
@@ -1172,8 +1188,16 @@
 		const apply = () => {
 			const before = current();
 			const copy = RC.clone(before) || {};
-			if (!readForm(form, section, copy)) return;
-			if (same(copy, before) || (before === undefined && !Object.keys(copy).length)) return;
+			// A field that is invalid keeps its value; the others are applied.
+			readForm(form, section, copy);
+			const marked = noteInvalid(form, section);
+			// A switch is not applied while what it needs is missing.
+			section.fields.filter((f) => f.needs && f.needs.some((name) => form.querySelector('[name="' + CSS.escape(name) + '"][aria-invalid="true"]')))
+				.forEach((f) => setPath(copy, f.key, getPath(before || {}, f.key)));
+			if (same(copy, before) || (before === undefined && !Object.keys(copy).length)) {
+				if (marked) RC.renderBar();
+				return;
+			}
 			if (before === undefined) {
 				setPath(RC.config.instance, section.object, copy);
 			} else {
@@ -1499,5 +1523,5 @@
 	// A script's own `behavior` wins over CSS, so the setting is asked here.
 	RC.scrollBehavior = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
-	RC.configui = { specs: SPECS, locate: locate, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
+	RC.configui = { specs: SPECS, locate: locate, invalid: invalid, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();

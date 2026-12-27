@@ -374,7 +374,8 @@
 				if (note.firstChild) RC.message(note, RC.t('saved'), 'ok');
 			});
 		}
-		if (!RC.config.dirty && RC.config.saved && RC.page !== 'json' && RC.page !== 'login') {
+		const blocked = RC.configui && RC.configui.invalid ? RC.configui.invalid() : [];
+		if (!RC.config.dirty && RC.config.saved && !blocked.length && RC.page !== 'json' && RC.page !== 'login') {
 			RC.message(bar, RC.t('saved'), 'ok');
 			bar.hidden = false;
 			return;
@@ -386,13 +387,19 @@
 		const file = RC.config.file || {};
 		const baseChanged = (file.hash || null) !== RC.config.base;
 		const out = RC.el('div', { class: 'rc-bar-out' });
+		const save = RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: RC.busy(() => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } })) });
+		if (blocked.length) {
+			save.disabled = true;
+			save.setAttribute('aria-describedby', 'rc-save-blocked');
+		}
 		bar.replaceChildren(
 			RC.el('p', { text: RC.t(baseChanged ? 'unsaved_base_changed' : 'unsaved') }),
 			RC.el('div', { class: 'rc-actions' }, [
-				RC.el('button', { type: 'button', id: 'rc-save', text: RC.t('save_file'), onclick: RC.busy(() => RC.save(out, { onSaved: () => { RC.config.file.hash = RC.config.base; RC.renderBar(); } })) }),
+				save,
 				RC.el('a', { href: '?page=preview', role: 'button', class: 'secondary', text: RC.t('preview') }),
 				RC.button(RC.t('discard'), RC.discard),
 			]),
+			...(blocked.length ? [RC.el('p', { class: 'rc-msg rc-error', id: 'rc-save-blocked', role: 'status', text: RC.t('save_blocked', { fields: blocked.join(', ') }) })] : []),
 			out,
 		);
 		bar.hidden = false;

@@ -229,6 +229,7 @@
 	"page_categories": "Categories",
 	"page_notifications": "Notifications",
 	"page_sync": "Sync",
+	"save_blocked": "Cannot save yet. Correct first: {fields}",
 	"history_empty": "No backups yet.",
 	"view": "Show",
 	"compare": "Compare with current",

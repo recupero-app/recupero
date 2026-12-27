@@ -111,3 +111,25 @@ test('an entry can be edited after a setting beside the list changed', async () 
 	assert.deepStrictEqual(rhythmIds(ui.RC), ['short', 'long']);
 	assert.strictEqual(ui.RC.config.instance.planning.rhythms[1].work_minutes, 60);
 });
+
+test('an invalid field holds back Save, not the other changes of its section', async () => {
+	const ui = await openForms('planning', { planning: { horizon_days: 14 } });
+	const bar = ui.document.createElement('div');
+	bar.setAttribute('id', 'rc-bar');
+	ui.document.append(bar);
+	const save = () => bar.querySelector('[id="rc-save"]');
+
+	ui.type(0, 'horizon_days', '999');
+	ui.type(0, 'buffer_minutes', '20');
+	assert.strictEqual(ui.RC.config.instance.planning.buffer_minutes, 20);
+	assert.strictEqual(ui.RC.config.instance.planning.horizon_days, 14);
+	assert.strictEqual(save().disabled, true);
+	assert.deepStrictEqual(ui.RC.configui.invalid(), ['page_planning › Horizon days']);
+	assert.match(bar.textContent, /save_blocked/);
+	// Leaving the page keeps the valid change.
+	assert.strictEqual(JSON.parse(ui.storage.getItem('recupero-draft')).instance.planning.buffer_minutes, 20);
+
+	ui.type(0, 'horizon_days', '30');
+	assert.strictEqual(save().disabled, false);
+	assert.strictEqual(ui.RC.config.instance.planning.horizon_days, 30);
+});
