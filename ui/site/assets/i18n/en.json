@@ -491,5 +491,9 @@
 	"rhythm_item": "{id} – {work}/{rest} min",
 	"place_item": "{location} – {minutes} min",
 	"diff_too_long": "(too long to compare)",
-	"skip_to_content": "Skip to content"
+	"skip_to_content": "Skip to content",
+	"path_missing_tasks": "{name}: {path} is not a task list of account {account}. You can still save.",
+	"path_missing_events": "{name}: {path} is not a calendar of account {account}. You can still save.",
+	"path_unchecked": "{name}: {path} could not be checked: {reason}. You can still save.",
+	"path_account_unsaved": "its account is not saved yet"
 }
