@@ -680,3 +680,63 @@ fn the_parts_still_ahead_stay_when_the_first_one_has_passed() {
 
     assert_eq!(lengths(&p, "a"), [(30, Some(1)), (40, Some(2))]);
 }
+
+/// Three tasks in one block each, a meeting from 11:00 to 12:00 and an
+/// existing block of `peer` at 09:00: `long` needs 09:00 to 11:00 to be in
+/// time, `short` one of the two hours. Planning around the block of `peer`
+/// makes `long` late, planning anew makes `short` late.
+fn one_of_two_is_late(long: Task, short: Task) -> Plan {
+    let whole = |task: Task| Task {
+        split: Split::No,
+        ..task
+    };
+    run(
+        &[
+            whole(with_priority(task("peer", 60), 1)),
+            whole(long),
+            whole(short),
+        ],
+        &[busy(at(4, 11, 0), at(4, 12, 0))],
+        &[block("peer", at(4, 9, 0), at(4, 10, 0))],
+        at(4, 8, 0),
+    )
+}
+
+fn due(mut task: Task, due: Timestamp) -> Task {
+    task.due = Some(due);
+    task
+}
+
+#[test]
+fn of_two_late_tasks_the_less_important_one_is_late() {
+    let long = with_priority(due(task("long", 120), at(4, 11, 0)), 1);
+    let short = with_priority(due(task("short", 60), at(4, 11, 0)), 5);
+
+    let p = one_of_two_is_late(long, short);
+
+    assert_eq!(outcome(&p, "long"), Outcome::Scheduled);
+    assert_eq!(outcome(&p, "short"), Outcome::Late);
+}
+
+#[test]
+fn of_two_late_tasks_of_one_priority_the_less_urgent_one_is_late() {
+    let long = with_priority(due(task("long", 120), at(4, 11, 0)), 1);
+    let short = with_priority(due(task("short", 60), at(4, 11, 5)), 1);
+
+    let p = one_of_two_is_late(long, short);
+
+    assert_eq!(outcome(&p, "long"), Outcome::Scheduled);
+    assert_eq!(outcome(&p, "short"), Outcome::Late);
+}
+
+#[test]
+fn a_tie_between_late_tasks_keeps_the_existing_blocks() {
+    let long = with_priority(due(task("long", 120), at(4, 11, 0)), 1);
+    let short = with_priority(due(task("short", 60), at(4, 11, 0)), 1);
+
+    let p = one_of_two_is_late(long, short);
+
+    assert_eq!(blocks(&p, "peer"), [(at(4, 9, 0), at(4, 10, 0), Some(0))]);
+    assert_eq!(outcome(&p, "long"), Outcome::Late);
+    assert_eq!(outcome(&p, "short"), Outcome::Scheduled);
+}
