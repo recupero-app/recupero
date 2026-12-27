@@ -302,7 +302,7 @@
 				{ name: 'calendars', key: 'calendars', type: 'list', choices: () => calendarChoices(), choicesLabel: 'choices_calendars', choicesNone: 'choices_no_calendars', advanced: true },
 				{ name: 'event_categories', key: 'event_categories', type: 'list', categories: 'many', advanced: true },
 				{ name: 'task_lists', key: 'task_sources', type: 'list', choices: () => taskListChoices(), choicesLabel: 'choices_task_lists', choicesNone: 'choices_no_task_lists', advanced: true },
-				{ name: 'task_categories', key: 'task_categories', type: 'list', categories: 'many', advanced: true },
+				{ name: 'to-do_categories', key: 'task_categories', type: 'list', categories: 'many', advanced: true },
 				{ name: 'rhythm', key: 'rhythm', check: checkId, rhythms: true, advanced: true },
 			]),
 		}],
@@ -314,7 +314,7 @@
 				int('minimum_block_minutes', 'min_block_minutes', 5, 480, { fallback: 15 }),
 				int('buffer_minutes', 'buffer_minutes', 0, 240, { fallback: 10 }),
 				int('freeze_minutes', 'freeze_minutes', 0, 240, { fallback: 30 }),
-				{ name: 'split_tasks', key: 'split.enabled', type: 'bool', fallback: true },
+				{ name: 'split_to-dos', key: 'split.enabled', type: 'bool', fallback: true },
 				int('minimum_part_minutes', 'split.min_part_minutes', 5, 1440, { fallback: 30 }),
 			],
 		}, {
@@ -362,7 +362,7 @@
 				{ name: 'topic', key: 'topic', check: checkTopic, requiredIf: whenSending },
 				{ name: 'token_secret_file', key: 'token', type: 'secret' },
 				{ name: 'priority', key: 'priority', type: 'choice', fallback: 'default' },
-				{ name: 'task_titles_in_messages', key: 'include_titles', type: 'bool', fallback: true },
+				{ name: 'to-do_titles_in_messages', key: 'include_titles', type: 'bool', fallback: true },
 				{ name: 'no_time', key: 'events.no_time', type: 'bool', fallback: true },
 				{ name: 'late', key: 'events.late', type: 'bool', fallback: true },
 				{ name: 'put_off', key: 'events.deferred', type: 'bool', fallback: false },
@@ -981,7 +981,7 @@
 		});
 		const budgetId = set.id + '-budget';
 		const budget = RC.el('select', { id: budgetId }, BUDGET_PRESETS.map((m, i) => RC.el('option', { value: i, text: m == null ? t('budget_none') : formatDuration(m) })));
-		const useBudget = RC.button(t('preset_use'), () => {
+		const useBudget = RC.button(t('budget_set'), () => {
 			const max = BUDGET_PRESETS[Number(budget.value)];
 			write((day) => {
 				if (!day || !day.windows.length) return day;
@@ -1191,6 +1191,11 @@
 
 	let errorCount = 0;
 
+	function fieldLabel(form, input, f) {
+		const node = input.id && form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
+		return (node && node.textContent.replace(/\s*\*\s*$/, '').trim()) || label(f.name);
+	}
+
 	function showError(form, f, message) {
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
 		if (!input) return;
@@ -1210,7 +1215,8 @@
 			}
 			// Read out with the field, for screen readers.
 			input.setAttribute('aria-describedby', note.id);
-			note.textContent = message;
+			// The message names the field by its label on the page.
+			note.textContent = message.replace('{field}', fieldLabel(form, input, f));
 		} else {
 			input.removeAttribute('aria-invalid');
 			input.removeAttribute('aria-describedby');
@@ -1350,6 +1356,19 @@
 			save.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'center' });
 			save.focus({ preventScroll: true });
 		}));
+	}
+
+	/* The entries that name `item` of the list `list`. */
+	const REFERENCES = {
+		accounts: [['task_sources', 'account'], ['calendars', 'account']],
+		task_sources: [['planning.contexts', 'task_lists']],
+		calendars: [['planning.contexts', 'calendars']],
+		'planning.rhythms': [['planning.contexts', 'rhythm'], ['planning.categories', 'rhythm']],
+	};
+	function usedBy(list, item, instance) {
+		return (REFERENCES[list] || []).flatMap(([from, key]) => (getPath(instance || RC.config.instance, from) || [])
+			.filter((other) => [].concat(other[key] || []).includes(item.id))
+			.map((other) => String(other.id || other.name)));
 	}
 
 	function bindList(form, section, holder) {
@@ -1493,7 +1512,8 @@
 							if (first) first.focus({ preventScroll: true });
 						}),
 						RC.button(t('remove'), () => {
-							if (!window.confirm(t('confirm_remove', { name: name }))) return;
+							const users = usedBy(section.list, item);
+							if (!window.confirm(users.length ? t('confirm_remove_used', { name: name, users: users.join(', ') }) : t('confirm_remove', { name: name }))) return;
 							arr.splice(arr.indexOf(item), 1);
 							if (editing === item) reset();
 							else markFirst();
@@ -1631,5 +1651,5 @@
 	// A script's own `behavior` wins over CSS, so the setting is asked here.
 	RC.scrollBehavior = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
-	RC.configui = { specs: SPECS, locate: locate, changes: changes, invalid: invalid, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
+	RC.configui = { specs: SPECS, usedBy: usedBy, locate: locate, changes: changes, invalid: invalid, calendarChoices: calendarChoices, taskListChoices: taskListChoices, rhythmFor: rhythmFor, addPendingRhythm: addPendingRhythm, pendingRhythms: pendingRhythms, moveConfirmed: moveConfirmed, weekSummary: weekSummary, moveHours: moveHours, moveBudget: moveBudget, hoursPresets: HOURS_PRESETS, budgetPresets: BUDGET_PRESETS, field: FIELD, readForm: readForm, fillForm: fillForm, textToHours: textToHours, savedTest: savedTest, newTest: newTest, collections: collections, collectionPath: collectionPath, appliedText: appliedText, fromTemplate: fromTemplate, sortAZ: sortAZ, categoryChoices: categoryChoices };
 })();

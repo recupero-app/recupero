@@ -1,4 +1,4 @@
-# Tasks
+# To-dos
 
 Your open to-dos as the worker last read them, with Recupero's controls for
 each: whether and how it is planned. A to-do changes only when you press

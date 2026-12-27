@@ -8,7 +8,7 @@ Default duration minutes = ___:number
 Minimum block minutes = ___:number
 Buffer minutes = ___:number
 Freeze minutes = ___:number
-Split tasks = [x] yes
+Split to-dos = [x] yes
 Minimum part minutes = ___:number
 :::
 

@@ -1,5 +1,5 @@
 {
 	"main": [
-		{ "title": "Tasks", "href": "." }
+		{ "title": "To-dos", "href": "." }
 	]
 }

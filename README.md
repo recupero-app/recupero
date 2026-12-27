@@ -754,6 +754,20 @@ cargo test -p recupero-caldav --features sandbox-tests --test sandbox
 cargo test -p recupero --features sandbox-tests -- schedule::
 ```
 
+### Words in the interface
+
+One word for one thing, in the texts of `ui/site/`:
+
+| Term | Meaning | Not |
+| ---- | ------- | --- |
+| to-do | What there is to do, a `VTODO` | task |
+| task list | The list on the server that holds to-dos | collection |
+| calendar | The collection on the server that holds events | collection |
+| block | The time Recupero books for a to-do | slot |
+| event | An appointment in a calendar | appointment |
+
+A button names a verb and its object, and its confirmation uses the same verb.
+
 ### Working on the configuration UI
 
 The UI's pages and scripts are in `ui/site/`; markdown-pages.js and its

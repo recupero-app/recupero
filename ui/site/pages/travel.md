@@ -1,6 +1,6 @@
 # Travel time
 
-Blocks for the way to and from events and tasks with a location. A place is
+Blocks for the way to and from events and to-dos with a location. A place is
 the location text without links, or coordinates.
 
 ## Settings
