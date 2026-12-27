@@ -891,27 +891,30 @@ for (const [name, browserType] of ENGINES) {
 }
 
 // Touch: controls are at least 44 px high, and the task area still fits.
-test('chromium: touch targets on a phone', async (t) => {
-	const browser = await chromium.launch();
-	t.after(() => browser.close());
-	const context = await browser.newContext({ serviceWorkers: 'block', hasTouch: true, isMobile: true, viewport: { width: 375, height: 800 } });
-	const page = await context.newPage();
-	await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
-	await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
-	await page.goto(new URL('pwa/', url).href);
-	await page.locator('details.rc-task').nth(1).waitFor();
-	await page.locator('details.rc-task > summary').first().click();
+// Firefox cannot emulate a touch phone.
+for (const [name, browserType] of ENGINES.filter(([engine]) => engine !== 'firefox')) {
+	test(`${name}: touch targets on a phone`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const context = await browser.newContext({ serviceWorkers: 'block', hasTouch: true, isMobile: true, viewport: { width: 375, height: 800 } });
+		const page = await context.newPage();
+		await page.route('**/api/config', (route) => route.fulfill({ json: CONFIG }));
+		await page.route('**/api/tasks', (route) => route.fulfill({ json: { tasks: TASKS } }));
+		await page.goto(new URL('pwa/', url).href);
+		await page.locator('details.rc-task').nth(1).waitFor();
+		await page.locator('details.rc-task > summary').first().click();
 
-	const m = await page.evaluate(() => ({
-		small: [...document.querySelectorAll('button, select, summary, input:not([type=checkbox], [type=radio]), #sidebar nav a')]
-			.filter((el) => el.getClientRects().length && el.getBoundingClientRect().height < 43.5)
-			.map((el) => el.outerHTML.slice(0, 80)),
-		scrollWidth: document.documentElement.scrollWidth,
-		innerWidth: window.innerWidth,
-	}));
-	assert.deepEqual(m.small, []);
-	assert.ok(m.scrollWidth <= m.innerWidth, 'no horizontal scrolling');
-});
+		const m = await page.evaluate(() => ({
+			small: [...document.querySelectorAll('button, select, summary, input:not([type=checkbox], [type=radio]), #sidebar nav a')]
+				.filter((el) => el.getClientRects().length && el.getBoundingClientRect().height < 43.5)
+				.map((el) => el.outerHTML.slice(0, 80)),
+			scrollWidth: document.documentElement.scrollWidth,
+			innerWidth: window.innerWidth,
+		}));
+		assert.deepEqual(m.small, []);
+		assert.ok(m.scrollWidth <= m.innerWidth, 'no horizontal scrolling');
+	});
+}
 
 // The working hours on a phone: the order of the fields on screen is the
 // order of the focus, also with two windows on a day.

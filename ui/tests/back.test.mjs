@@ -17,7 +17,7 @@ const engines = {
 	firefox: [firefox, { firefoxUserPrefs: { 'browser.sessionhistory.max_total_viewers': 8 } }],
 	webkit: [webkit, {}],
 };
-const names = (process.env.RC_BROWSERS || 'chromium,firefox').split(',');
+const names = (process.env.RC_BROWSERS || 'chromium,firefox,webkit').split(',');
 
 async function type(page, name, value) {
 	const field = page.locator(`form [name="${name}"]`);
