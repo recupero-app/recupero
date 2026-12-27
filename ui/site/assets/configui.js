@@ -552,6 +552,47 @@
 		},
 	};
 
+	/* ---------- path check ---------- */
+
+	// One lookup per account and page: every entry of an account asks for the
+	// same list, and the server limits connection tests.
+	const lookups = new Map();
+
+	/* The account's collections as { found }, or why they are unknown as
+	   { reason }. A list found earlier in this session is used as it is. */
+	async function lookUp(id) {
+		const known = collections.all()[id];
+		if (Array.isArray(known)) return { found: known };
+		const account = (getPath(RC.config.instance, 'accounts') || []).find((a) => a.id === id);
+		const request = account && savedTest(account, RC.config.file && RC.config.file.instance);
+		if (!request) return { reason: t('path_account_unsaved') };
+		const result = await RC.api('POST', '/api/caldav-test', request);
+		if (result.status === 429) return { reason: t('too_many_tests') };
+		if (result.status !== 200) return { reason: RC.reason(result) };
+		if (result.data.error) return { reason: t('caldav_error_' + result.data.error) };
+		return { found: result.data.collections };
+	}
+
+	/* For an entry that is new or whose account or path differs from the saved
+	   file: a note that fills once the server has been asked, and stays empty
+	   if the path is there. Saving stays possible. Null for any other entry. */
+	function pathNote(section, item) {
+		const field = section.fields.find((f) => f.picker);
+		if (!field || !item.collection) return null;
+		const file = RC.config.file && RC.config.file.instance;
+		const saved = (file && getPath(file, section.list) || []).find((x) => x[section.key] === item[section.key]);
+		if (saved && saved.account === item.account && saved.collection === item.collection) return null;
+		const note = RC.el('div', { class: 'rc-path-note', role: 'status' });
+		const vars = { name: String(item[section.key]), path: item.collection, account: item.account };
+		const bare = (path) => String(path).replace(/\/+$/, '');
+		if (!lookups.has(item.account)) lookups.set(item.account, lookUp(item.account));
+		lookups.get(item.account).then((answer) => {
+			if (!answer.found) RC.message(note, t('path_unchecked', Object.assign({ reason: answer.reason }, vars)), 'info');
+			else if (!answer.found.some((c) => c[field.picker] && bare(c.path) === bare(item.collection))) RC.message(note, t('path_missing_' + field.picker, vars), 'warn');
+		});
+		return note;
+	}
+
 	/* Under a collection field: a list of the account's calendars to pick
 	   from, once a connection test has found them, or a button that finds
 	   them. Typing the path stays possible. */
@@ -1530,7 +1571,7 @@
 				const name = String(item[section.key]);
 				const cells = section.columns
 					? section.columns.map((c, i) => RC.el(i ? 'td' : 'th', { scope: i ? null : 'row', 'data-label': t(c.head) }, [c.value(item)]))
-					: [RC.el('td', {}, [section.label(item), extra ? RC.el('mark', { text: ' ' + extra }) : null])];
+					: [RC.el('td', {}, [section.label(item), extra ? RC.el('mark', { text: ' ' + extra }) : null, pathNote(section, item)])];
 				return RC.el('tr', {}, cells.concat([
 					RC.el('td', { class: 'rc-row-actions' }, [
 						RC.button(t('edit'), () => {
