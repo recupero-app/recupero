@@ -888,10 +888,10 @@ mod tests {
         assert_eq!(e.status, EventStatus::Confirmed);
         assert_eq!((e.location, e.geo), (None, None));
         let e = one_event(
-            "UID:e5\r\nDTSTART:20270105T090000Z\r\nLOCATION:Main Street 1\\, Berlin\r\n\
+            "UID:e5\r\nDTSTART:20270105T090000Z\r\nLOCATION:Musterstraße 1\\, Berlin\r\n\
              GEO: 52.520008;13.404954 ",
         );
-        assert_eq!(e.location.as_deref(), Some("Main Street 1, Berlin"));
+        assert_eq!(e.location.as_deref(), Some("Musterstraße 1, Berlin"));
         assert_eq!(e.geo.as_deref(), Some("52.520008;13.404954"));
     }
 

@@ -109,7 +109,7 @@ fn times() -> FixedTimes {
     FixedTimes::new(
         mins(20),
         &[
-            ("Main Street 1", mins(45)),
+            ("Musterstraße 1", mins(45)),
             ("home office", SignedDuration::ZERO),
         ],
     )
@@ -137,27 +137,27 @@ fn links_alone_are_no_place() {
     for online in [
         "",
         "   ",
-        "https://meet.example.org/abc-def",
-        " <https://example.org/j/1?pwd=x>, tel:+4930123 ",
-        "www.example.org/room; sip:room@example.org",
+        "https://meet.example.test/abc-def",
+        " <https://example.test/j/1?pwd=x>, tel:+493023125000 ",
+        "www.example.test/room; sip:room@example.test",
     ] {
         assert_eq!(place(online), None, "{online:?}");
     }
     assert_eq!(
-        place("  Main   Street 1,\n Berlin "),
-        Some("main street 1, berlin".into())
+        place("  Musterstraße   1,\n Berlin "),
+        Some("musterstraße 1, berlin".into())
     );
     // A room and a link: the room is the place, without the link.
     assert_eq!(
-        place("Room 4, https://meet.example.org/x"),
+        place("Room 4, https://meet.example.test/x"),
         Some("room 4".into())
     );
     assert_eq!(
-        place("https://meet.example.org/x; Room 4 (www.example.org) - Floor 2"),
+        place("https://meet.example.test/x; Room 4 (www.example.test) - Floor 2"),
         Some("room 4 - floor 2".into())
     );
     assert_eq!(
-        label("Room 4, HTTPS://meet.example.org/x"),
+        label("Room 4, HTTPS://meet.example.test/x"),
         Some("Room 4".into())
     );
 }
@@ -172,7 +172,7 @@ fn plausible_coordinates_are_a_place() {
         "+48.137154, +11.576124",
         "geo:48.137154,11.576124;u=35",
         "GEO:48.137154,11.576124,520",
-        "https://maps.example.org/x 48.137154, 11.576124",
+        "https://maps.example.test/x 48.137154, 11.576124",
     ] {
         assert_eq!(
             place(written).as_deref(),
@@ -228,7 +228,7 @@ fn coordinates_match_nearby_coordinates() {
 #[test]
 fn fixed_times_by_place() {
     let t = times();
-    let main = place("Office, MAIN STREET 1").unwrap();
+    let main = place("Office, MUSTERSTRAẞE 1").unwrap();
     let other = place("Dentist").unwrap();
     assert_eq!(t.of(&main), mins(45));
     assert_eq!(t.of(&other), mins(20));
@@ -298,7 +298,7 @@ fn the_same_place_twice_a_day_needs_no_trip_between() {
 fn another_place_the_same_day_is_one_trip_from_a_to_b() {
     let a = [
         appointment(at(4, 10, 0), at(4, 11, 0), "Dentist"),
-        appointment(at(4, 13, 0), at(4, 14, 0), "Main Street 1"),
+        appointment(at(4, 13, 0), at(4, 14, 0), "Musterstraße 1"),
     ];
     let got = trips(&a, &times(), BOTH, &tz());
     let between = &got[1];
@@ -327,8 +327,8 @@ fn another_place_the_same_day_is_one_trip_from_a_to_b() {
 fn an_appointment_inside_another_one_does_not_end_the_visit() {
     // At the same place: no trip between them, home after the outer one.
     let a = [
-        appointment(at(4, 9, 0), at(4, 17, 0), "Main Street 1"),
-        appointment(at(4, 10, 0), at(4, 11, 0), "Main Street 1"),
+        appointment(at(4, 9, 0), at(4, 17, 0), "Musterstraße 1"),
+        appointment(at(4, 10, 0), at(4, 11, 0), "Musterstraße 1"),
     ];
     assert_eq!(
         legs_of(&a, BOTH),
@@ -339,7 +339,7 @@ fn an_appointment_inside_another_one_does_not_end_the_visit() {
     );
     // At another place: a trip there, but home still after the outer one.
     let a = [
-        appointment(at(4, 9, 0), at(4, 17, 0), "Main Street 1"),
+        appointment(at(4, 9, 0), at(4, 17, 0), "Musterstraße 1"),
         appointment(at(4, 11, 0), at(4, 12, 0), "Dentist"),
     ];
     assert_eq!(
@@ -365,7 +365,7 @@ fn an_appointment_inside_another_one_does_not_end_the_visit() {
 #[test]
 fn the_next_trip_starts_from_the_appointment_that_ends_last() {
     let a = [
-        appointment(at(4, 9, 0), at(4, 15, 0), "Main Street 1"),
+        appointment(at(4, 9, 0), at(4, 15, 0), "Musterstraße 1"),
         appointment(at(4, 10, 0), at(4, 11, 0), "Dentist"),
         appointment(at(4, 16, 0), at(4, 17, 0), "Dentist"),
     ];
@@ -385,7 +385,7 @@ fn the_next_trip_starts_from_the_appointment_that_ends_last() {
 #[test]
 fn overlapping_appointments_go_home_after_the_latest_end() {
     let a = [
-        appointment(at(4, 9, 0), at(4, 12, 0), "Main Street 1"),
+        appointment(at(4, 9, 0), at(4, 12, 0), "Musterstraße 1"),
         appointment(at(4, 11, 0), at(4, 14, 0), "Dentist"),
     ];
     assert_eq!(
@@ -401,8 +401,8 @@ fn overlapping_appointments_go_home_after_the_latest_end() {
 #[test]
 fn an_appointment_within_one_of_several_days_adds_no_trip_home() {
     let a = [
-        appointment(at(4, 9, 0), at(6, 17, 0), "Main Street 1"),
-        appointment(at(5, 10, 0), at(5, 11, 0), "Main Street 1"),
+        appointment(at(4, 9, 0), at(6, 17, 0), "Musterstraße 1"),
+        appointment(at(5, 10, 0), at(5, 11, 0), "Musterstraße 1"),
     ];
     assert_eq!(
         legs_of(&a, BOTH),

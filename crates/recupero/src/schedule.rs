@@ -1191,7 +1191,7 @@ mod tests {
 
     const CONFIG: &str = r#"{
         "schema_version": 1, "timezone": "Europe/Berlin",
-        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.org/",
+        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.test/",
                       "username": "alex", "password": {"secret_file": "pw"}}],
         "task_sources": [{"id": "todos", "account": "home"}, {"id": "home-list", "account": "home"}],
         "calendars": [
@@ -1568,9 +1568,9 @@ mod tests {
             br#"{
             "schema_version": 1, "timezone": "Europe/Berlin",
             "accounts": [
-                {"id": "home", "type": "caldav", "url": "https://dav.example.org/dav.php/",
+                {"id": "home", "type": "caldav", "url": "https://dav.example.test/dav.php/",
                  "username": "alex", "password": {"secret_file": "pw"}},
-                {"id": "again", "type": "caldav", "url": "https://DAV.example.org",
+                {"id": "again", "type": "caldav", "url": "https://DAV.example.test",
                  "username": "alex", "password": {"secret_file": "pw"}}
             ],
             "calendars": [
@@ -2182,7 +2182,7 @@ mod tests {
             "dentist.ics",
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\n\
              UID:dentist\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270104T100000Z\r\n\
-             DTEND:20270104T110000Z\r\nSUMMARY:Dentist\r\nLOCATION:Main Street 1\r\n\
+             DTEND:20270104T110000Z\r\nSUMMARY:Dentist\r\nLOCATION:Musterstraße 1\r\n\
              END:VEVENT\r\nEND:VCALENDAR\r\n",
         );
         world.run(monday(7, 0));
@@ -3107,7 +3107,7 @@ mod tests {
                 "task_sources": [{{"id": "tasks", "account": "sandbox", "collection": "{tasks_path}"}}],
                 "calendars": [{{"id": "personal", "account": "sandbox", "collection": "{personal}", "role": "target"}}],
                 "planning": {{"travel": {{"enabled": true, "default_minutes": 20,
-                    "places": [{{"location": "Main Street 1", "minutes": 40}}]}}}}}}"#
+                    "places": [{{"location": "Musterstraße 1", "minutes": 40}}]}}}}}}"#
             )
             .as_bytes(),
         )
@@ -3177,13 +3177,13 @@ mod tests {
 
         // 1. Events with a place get travel; an online meeting gets none. An
         // errand gets its way there and back around its block.
-        put_event(dentist, at(10, 0), at(11, 0), "Dentist\\, Main Street 1");
+        put_event(dentist, at(10, 0), at(11, 0), "Dentist\\, Musterstraße 1");
         put_event(review, at(14, 0), at(15, 0), "Office");
         put_event(
             "test-travel-call",
             at(12, 0),
             at(12, 30),
-            "https://meet.example.org/abc",
+            "https://meet.example.test/abc",
         );
         client
             .put(
@@ -3314,7 +3314,7 @@ mod tests {
             .filter(|e| e.recupero_task.as_deref() == Some(dentist))
             .map(|e| e.uid.clone())
             .collect();
-        put_event(dentist, at(11, 0), at(12, 0), "Dentist\\, Main Street 1");
+        put_event(dentist, at(11, 0), at(12, 0), "Dentist\\, Musterstraße 1");
         run(&mut syncer, &mut scheduler);
         assert_eq!(travel_of(dentist), [leg("to", at(10, 20), at(11, 0))]);
         let after: Vec<String> = all_blocks()

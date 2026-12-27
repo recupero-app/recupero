@@ -1443,7 +1443,7 @@ mod tests {
 
     #[test]
     fn uids_hide_the_task() {
-        let uid = block_uid("task@example.org", 3);
+        let uid = block_uid("task@example.test", 3);
         assert!(uid.starts_with(UID_PREFIX));
         assert!(uid.ends_with("-3"));
         assert!(!uid.contains("example"));
