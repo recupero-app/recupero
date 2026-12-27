@@ -76,3 +76,11 @@ test('a second click on Save while it runs sends nothing', async () => {
 	assert.strictEqual(ui.requests.filter((r) => r.method === 'PUT').length, 1);
 	assert.strictEqual(bar.textContent, 'saved');
 });
+
+test('a server error keeps the server\'s own message', async () => {
+	const ui = await loadUi({});
+	assert.strictEqual(ui.RC.reason({ status: 503, data: { error: 'the worker has not reported yet' } }), 'fail_server_detail');
+	assert.strictEqual(ui.RC.reason({ status: 500, data: null }), 'fail_server');
+	ui.RC.texts.fail_server_detail = '{message} ({status})';
+	assert.strictEqual(ui.RC.reason({ status: 502, data: { error: 'the worker cannot be reached' } }), 'the worker cannot be reached (502)');
+});

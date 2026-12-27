@@ -84,7 +84,8 @@
 		if (status === 401) return RC.t('fail_session');
 		if (status === 403) return RC.t('fail_forbidden');
 		if (status === 429) return RC.t('fail_rate');
-		if (status >= 500) return RC.t('fail_server', { status: status });
+		// The server's own words say what is wrong, such as a worker that has not reported yet.
+		if (status >= 500) return data && data.error ? RC.t('fail_server_detail', { message: data.error, status: status }) : RC.t('fail_server', { status: status });
 		return (data && data.error) || String(status);
 	};
 

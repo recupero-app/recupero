@@ -213,6 +213,7 @@
 	"fail_forbidden": "the request was refused. Reload the page and try again.",
 	"fail_rate": "too many requests. Wait a minute and try again.",
 	"fail_server": "Recupero reported an error ({status}). Try again; if it stays, look at its log.",
+	"fail_server_detail": "{message} ({status}). Try again; if it stays, look at the log.",
 	"not_saved": "Not saved, your changes are kept: {reason}",
 	"not_loaded": "Not loaded: {reason}",
 	"not_checked": "Not checked: {reason}",
