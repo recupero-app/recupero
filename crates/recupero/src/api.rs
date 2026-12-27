@@ -1093,13 +1093,15 @@ mod tests {
         path: &str,
         body: &str,
     ) -> (u16, String, String) {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        write!(
-            stream,
+        // In one write: a server that refuses a header closes without reading
+        // what comes after it, and bytes still arriving then reset the
+        // connection before the answer is read.
+        let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: worker\r\n{headers}Content-Length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
+        );
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let status = response[9..12].parse().unwrap();

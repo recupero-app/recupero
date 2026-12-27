@@ -125,6 +125,8 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
             .map(|p| p.value.trim().to_owned())
             .filter(|s| !s.is_empty()),
         geo: geo(first("GEO")),
+        // Read as `UID` is, escapes and all, so that the two compare. The
+        // ledger and the blocks know a to-do by the `UID` as written.
         parent: props
             .iter()
             .filter(|p| p.name == "RELATED-TO")
@@ -132,7 +134,7 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
                 p.param("RELTYPE")
                     .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
             })
-            .map(|p| unescape_text(p.value.trim()))
+            .map(|p| p.value.trim().to_owned())
             .find(|v| !v.is_empty()),
         due,
         start,
@@ -645,6 +647,30 @@ mod tests {
     }
 
     #[test]
+    fn a_uid_with_an_escape_stays_the_key_its_blocks_are_known_by() {
+        let uid = r"a\,b\;c\\d";
+        let todo = task(&wrap(&format!("UID:{uid}")));
+        assert_eq!(todo.uid, uid);
+        let start = "2027-01-04T09:00:00Z".parse().unwrap();
+        let ics = crate::block_ics(&crate::BlockEvent {
+            uid: "recupero-1",
+            task_uid: &todo.uid,
+            item: None,
+            travel: None,
+            summary: "Block",
+            description: None,
+            color: None,
+            start,
+            end: start,
+            sequence: 0,
+            stamp: start,
+            hash: "abc",
+        });
+        let events = parse_events("/b.ics", &ics).unwrap();
+        assert_eq!(events[0].recupero_task.as_deref(), Some(uid));
+    }
+
+    #[test]
     fn reads_description_and_parent() {
         let t = task(&wrap(
             "UID:a\r\nDESCRIPTION:Steps:\\n- [ ] One\\n- [x] Two\r\n\
@@ -654,7 +680,7 @@ mod tests {
             t.description.as_deref(),
             Some("Steps:\n- [ ] One\n- [x] Two")
         );
-        assert_eq!(t.parent.as_deref(), Some("p,1"));
+        assert_eq!(t.parent.as_deref(), Some("p\\,1"));
         assert_eq!(t.checklist().len(), 2);
         let t = task(&wrap(
             "UID:a\r\nDESCRIPTION: \r\nRELATED-TO;RELTYPE=SIBLING:s",
