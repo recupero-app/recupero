@@ -20,7 +20,7 @@ pub mod widget;
 
 pub use diff::{Changes, ConfigDiff, diff};
 pub use error::ConfigError;
-pub use fs::{content_hash, write_atomic};
+pub use fs::{content_hash, write_atomic, write_atomic_mode};
 pub use instance::{
     Account, BusyMode, Calendar, CalendarRole, INSTANCE_FILE_NAME, Id, Instance, MAX_DEBOUNCE,
     MAX_SYNC_INTERVAL, MIN_SYNC_INTERVAL, SCHEMA_VERSION, SyncSettings, TaskSource,
