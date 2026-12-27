@@ -632,6 +632,20 @@
 			.forEach(([name, value]) => input.setAttribute(name, value));
 	}
 
+	/* A single checkbox is named by its setting, not by the "yes" the form
+	   syntax puts next to it under a caption. */
+	function nameCheckbox(form, f) {
+		if (f.type !== 'bool') return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		const set = input && input.closest && input.closest('fieldset');
+		const caption = set && set.querySelector('legend');
+		if (!caption || set.querySelectorAll('input').length !== 1) return;
+		const label = input.closest('label');
+		label.replaceChildren(input, ' ' + caption.textContent.trim());
+		label.className = 'rc-check';
+		set.replaceWith(label);
+	}
+
 	/* ---------- categories: chosen from those on the server ---------- */
 
 	/* The categories to choose from: those found on the server
@@ -1139,6 +1153,7 @@
 		}
 		group.replaceChildren(...rows.concat(errorRow ? [errorRow] : []));
 		showTotal();
+		markDay(group);
 	}
 
 	/* The windows of a day as typed so far, even if not valid yet. */
@@ -1201,7 +1216,7 @@
 		if (!input) return;
 		// A weekday's note is a row of its own below the day's windows.
 		const day = input.closest('tbody.rc-day');
-		const holder = day || input.closest('fieldset') || input;
+		const holder = day || input.closest('fieldset') || (input.type === 'checkbox' && input.closest('label')) || input;
 		const box = input.closest('details');
 		if (message && box) box.open = true;
 		let note = (day || holder.parentNode).querySelector('[data-rc-error="' + CSS.escape(f.name) + '"]');
@@ -1222,6 +1237,22 @@
 			input.removeAttribute('aria-describedby');
 			if (note) (note.closest('tr.rc-day-error') || note).remove();
 		}
+		if (day) markDay(day);
+	}
+
+	/* A weekday's error belongs to the fields one sees, not only to the
+	   hidden one that holds the day's text. */
+	function markDay(day) {
+		const note = day.querySelector('tr.rc-day-error [data-rc-error]');
+		day.querySelectorAll('input[type=time], input[type=number]').forEach((input) => {
+			if (note) {
+				input.setAttribute('aria-invalid', 'true');
+				input.setAttribute('aria-describedby', note.id);
+			} else {
+				input.removeAttribute('aria-invalid');
+				input.removeAttribute('aria-describedby');
+			}
+		});
 	}
 
 	/* Reads all fields of `form` into `target`, a copy of `existing` (or of
@@ -1298,7 +1329,7 @@
 			return typeof obj === 'object' && obj !== null ? obj : undefined;
 		};
 		fillForm(form, section, current() || {});
-		section.fields.forEach((f) => { attachOptions(form, f); attachLimits(form, f); });
+		section.fields.forEach((f) => { nameCheckbox(form, f); attachOptions(form, f); attachLimits(form, f); });
 		const apply = () => {
 			const before = current();
 			const copy = RC.clone(before) || {};
@@ -1379,7 +1410,7 @@
 		form.appendChild(cancel);
 		form.before(status);
 		// Why a click on the form's button changed nothing.
-		const outcome = RC.el('div', { 'aria-live': 'polite' });
+		const outcome = RC.el('div');
 		form.after(outcome);
 		const refreshPickers = () => {
 			if (!form.isConnected) {
@@ -1409,7 +1440,7 @@
 		// other entry loses it once this one is applied.
 		const movable = section.fields.find((f) => f.onlyOne && f.move);
 		const moveBox = movable ? form.querySelector('[name="' + CSS.escape(movable.name) + '"]') : null;
-		const moveNote = RC.el('div', { class: 'rc-move-note', 'aria-live': 'polite' });
+		const moveNote = RC.el('div', { class: 'rc-move-note' });
 		if (moveBox) (moveBox.closest('fieldset') || moveBox.closest('label') || moveBox).after(moveNote);
 		const moveHolder = () => items().find((item) => item !== editing && item[movable.key] === true);
 		function updateMove() {
@@ -1480,7 +1511,7 @@
 			}
 			status.hidden = true;
 			cancel.hidden = true;
-			section.fields.forEach((f) => { attachOptions(form, f); attachLimits(form, f); });
+			section.fields.forEach((f) => { nameCheckbox(form, f); attachOptions(form, f); attachLimits(form, f); });
 		}
 
 		function render() {

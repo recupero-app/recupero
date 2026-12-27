@@ -441,12 +441,6 @@
 		(controls.find((control) => controlKey(control) === key) || controls[0]).focus();
 	}
 
-	/* Fills the to-do's status region after it is on the page: screen readers
-	   announce a change of a region, not one that arrives already filled. */
-	function announce(item, text, kind) {
-		window.setTimeout(() => RC.message(item.querySelector('.rc-task-out'), text, kind), 100);
-	}
-
 	async function save(node, out, button) {
 		const task = node.task;
 		const read = readFields(readForm(node.item));
@@ -472,7 +466,7 @@
 		if (status === 200 && data && data.uid === task.uid) {
 			state.drafts.delete(task.uid);
 			guard();
-			announce(replace(node, data, true, focused), t('tasks_saved'), 'ok');
+			RC.message(replace(node, data, true, focused).querySelector('.rc-task-out'), t('tasks_saved'), 'ok');
 			return;
 		}
 		if (focused) restoreFocus(node.item, focused);
@@ -506,7 +500,7 @@
 		].filter(Boolean);
 		/* The space keeps the empty region rendered (`:empty` hides it), so it
 		   is there before its first message. */
-		const out = el('div', { class: 'rc-task-out', 'aria-live': 'polite' }, [' ']);
+		const out = el('div', { class: 'rc-task-out' });
 		const saveButton = named(el('button', { type: 'button', text: t('tasks_save'), disabled: !task.etag }), task.title || task.uid);
 		const item = el('details', { class: 'rc-task', 'data-uid': task.uid, open: open || state.drafts.has(task.uid) }, [
 			el('summary', {}, [
@@ -562,7 +556,7 @@
 
 	/* The same after blocks were deleted, with `text` below the to-do. */
 	function refresh(node, task, text) {
-		announce(replace(node, task, true), text, 'ok');
+		RC.message(replace(node, task, true).querySelector('.rc-task-out'), text, 'ok');
 	}
 
 	function refused(out, status, data) {

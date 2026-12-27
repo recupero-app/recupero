@@ -240,6 +240,44 @@ for (const [name, browserType] of ENGINES) {
 		assert.ok(await zone.evaluate((i) => [...i.list.options].some((o) => o.value === 'Europe/Berlin')), 'time zones to pick from');
 	});
 
+	test(`${name}: checkbox names, hour errors and status messages`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.goto(`${url}?page=travel`);
+		await page.getByRole('checkbox', { name: 'Plan travel time', exact: true }).waitFor();
+		assert.equal(await page.locator('main form fieldset').count(), 0, 'no caption apart from its checkbox');
+		assert.equal(await page.locator('#rc-live[role=status]').count(), 1, 'the live region is there before a message');
+
+		await page.goto(`${url}?page=contexts`);
+		await page.locator('table.rc-hours-table').waitFor();
+		await page.locator('input[name=id]').fill('work');
+		await page.locator('tbody.rc-day').first().locator('.rc-day-add').click();
+		await page.locator('tbody.rc-day').first().locator('input[type=time]').nth(1).fill('08:00');
+		await page.getByRole('button', { name: 'Apply context' }).click();
+		const invalid = page.locator('tbody.rc-day input[type=time][aria-invalid=true]');
+		await invalid.first().waitFor();
+		const note = await invalid.first().getAttribute('aria-describedby');
+		assert.ok((await page.locator(`#${note}`).textContent()).trim(), 'the field is described by the error');
+	});
+
+	test(`${name}: list tables have a head and headings keep their order`, async (t) => {
+		const browser = await browserType.launch();
+		t.after(() => browser.close());
+		const page = await browser.newPage({ serviceWorkers: 'block' });
+		await page.route('**/api/backups', (route) => route.fulfill({ json: [{ name: 'instance.json.1.backup', created: '2026-12-01T10:00:00Z' }] }));
+		await page.route('**/api/backups/*', (route) => route.fulfill({ json: { text: '{}' } }));
+		await page.goto(`${url}?page=history`);
+		const table = page.locator('main table.rc-list');
+		await table.waitFor();
+		assert.deepEqual(await table.locator('thead th[scope=col]').allTextContents(), ['Saved', 'File', 'Actions']);
+		assert.equal(await table.locator('tbody th[scope=row]').count(), 1);
+		assert.match(await table.getByRole('button', { name: 'Show' }).getAttribute('aria-label'), /^Show backup: .+\d$/, 'the name says which backup');
+		await table.getByRole('button', { name: 'Show' }).click();
+		await page.locator('main pre.rc-diff').waitFor();
+		assert.deepEqual(await page.locator('main :is(h1, h2, h3)').evaluateAll((all) => all.map((h) => h.tagName)), ['H1', 'H2']);
+	});
+
 	test(`${name}: the default context`, async (t) => {
 		const browser = await browserType.launch();
 		t.after(() => browser.close());
@@ -512,7 +550,7 @@ for (const [name, browserType] of ENGINES) {
 
 		await shortest.fill('45 min');
 		await first.getByRole('button', { name: /^Save:/ }).press('Enter');
-		await first.locator('.rc-task-out [role="status"]').getByText('Saved').waitFor();
+		await first.locator('.rc-task-out .rc-msg').getByText('Saved').waitFor();
 		assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /^Save:/);
 		await first.getByRole('button', { name: /^Undo changes:/ }).press('Enter');
 		assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /^Undo changes:/);
