@@ -247,3 +247,21 @@ proptest! {
         prop_assert_eq!(after, before);
     }
 }
+
+proptest! {
+    #[test]
+    fn a_subtask_names_its_parent_by_the_parents_uid(
+        uid in r"[a-z0-9]{1,8}(\\[,;\\][a-z0-9]{0,8}){0,3}",
+    ) {
+        let todo = |lines: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n{lines}END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            parse_task("/t.ics", None, &ics).unwrap().unwrap()
+        };
+        let parent = todo(&format!("UID:{uid}\r\n"));
+        let child = todo(&format!("UID:c\r\nRELATED-TO:{uid}\r\n"));
+
+        prop_assert_eq!(child.parent, Some(parent.uid));
+    }
+}
