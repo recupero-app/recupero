@@ -318,11 +318,7 @@
 
 	const dateText = (value) => {
 		if (!value) return '';
-		if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-			const [y, m, d] = value.split('-').map(Number);
-			return new Date(y, m - 1, d).toLocaleDateString();
-		}
-		return RC.time(value);
+		return /^\d{4}-\d{2}-\d{2}$/.test(value) ? RC.dates.date(value) : RC.time(value);
 	};
 
 	function select(id, name, value, options) {
@@ -500,8 +496,8 @@
 		const set = summary(task.controls);
 		const parent = state.nodes.get(task.parent);
 		const facts = [
-			task.due ? [t('tasks_due'), dateText(task.due)] : null,
-			task.start ? [t('tasks_start'), dateText(task.start)] : null,
+			task.due ? [t('tasks_due'), RC.dates.el(task.due, dateText(task.due))] : null,
+			task.start ? [t('tasks_start'), RC.dates.el(task.start, dateText(task.start))] : null,
 			task.priority ? [t('tasks_priority'), String(task.priority)] : null,
 			task.estimate_minutes ? [t('tasks_estimate_app'), formatMinutes(task.estimate_minutes)] : null,
 			task.categories && task.categories.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
@@ -516,10 +512,10 @@
 			el('summary', {}, [
 				el('span', { class: 'rc-task-title', text: task.title || task.uid }),
 				el('span', { class: 'rc-task-meta' }, [
-					task.due ? el('span', { text: t('tasks_due_short', { date: dateText(task.due) }) }) : null,
+					task.due ? RC.dates.el(task.due, t('tasks_due_short', { date: dateText(task.due) })) : null,
 				].concat(set.map((text) => el('span', { class: 'rc-task-badge rc-task-set', text: text })))),
 			]),
-			el('dl', { class: 'rc-dl rc-task-facts' }, facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
+			el('dl', { class: 'rc-dl rc-task-facts' }, facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])])),
 			(task.warnings || []).length ? el('ul', { class: 'rc-msg rc-warn rc-task-warnings' }, task.warnings.map((w) => el('li', { text: w }))) : null,
 			task.etag ? null : el('p', { class: 'rc-msg rc-warn', text: t('tasks_no_etag') }),
 			blocksSection(node, out),
@@ -614,7 +610,7 @@
 		const rows = blocks.map((block) => {
 			const where = blockState(block, now);
 			return el('li', { class: 'rc-task-block', 'data-block': block.uid }, [
-				el('span', { class: 'rc-task-block-time', text: RC.time(block.start) + ' – ' + new Date(block.end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+				el('time', { class: 'rc-task-block-time', datetime: block.start, text: RC.dates.range(block.start, block.end) }),
 				el('span', { class: 'rc-task-badge', text: t(BLOCK_STATES[where]) }),
 				block.travel ? el('span', { class: 'rc-task-badge', text: t('tasks_block_travel') }) : null,
 				block.fixed ? el('span', { class: 'rc-task-badge', text: t('tasks_block_fixed') }) : null,

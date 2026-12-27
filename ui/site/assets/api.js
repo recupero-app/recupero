@@ -113,11 +113,116 @@
 
 	RC.clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
-	RC.time = function (iso) {
+	/* ---------- dates and times ---------- */
+
+	/* Every date on a page is written here: in the page's language, in the
+	   time zone the instance plans in, the month as a word, without seconds.
+	   A function takes an instant (ISO 8601) and, where the data brings its
+	   own, the time zone to show it in. */
+	RC.dates = (function () {
+		const DATE = { day: 'numeric', month: 'short', year: 'numeric' };
+		const CLOCK = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+		const KEY = { year: 'numeric', month: '2-digit', day: '2-digit' };
+		const formatters = new Map();
+
+		// English is British: day before month, 24 hours.
+		const locale = () => (RC.lang === 'en' ? 'en-GB' : RC.lang);
+
+		/* Formatters are costly to make: one per language, zone and form.
+		   Without `zone` it is the browser's. */
+		function formatter(zone, options) {
+			const id = [locale(), zone, JSON.stringify(options)].join('|');
+			let found = formatters.get(id);
+			if (!found) {
+				try {
+					found = new Intl.DateTimeFormat(locale(), Object.assign({ timeZone: zone }, options));
+				} catch (e) {
+					// A zone the browser does not know, typed into the settings.
+					found = new Intl.DateTimeFormat(locale(), options);
+				}
+				formatters.set(id, found);
+			}
+			return found;
+		}
+
+		const browserZone = () => formatter(undefined, DATE).resolvedOptions().timeZone;
+		const configured = () => {
+			const file = RC.config.file;
+			return ((file && file.instance) || RC.config.instance || {}).timezone || browserZone();
+		};
+		const parts = (zone, options, date) => Object.fromEntries(formatter(zone, options).formatToParts(date).map((p) => [p.type, p.value]));
+
+		/* The day of an instant as YYYY-MM-DD, to sort and compare. */
+		function key(iso, zone) {
+			const p = parts(zone || configured(), KEY, new Date(iso));
+			return p.year + '-' + p.month + '-' + p.day;
+		}
+
+		/* The minutes since the start of the day. */
+		function minutes(iso, zone) {
+			const p = parts(zone || configured(), CLOCK, new Date(iso));
+			return Number(p.hour) * 60 + Number(p.minute);
+		}
+
+		const clock = (iso, zone) => formatter(zone || configured(), CLOCK).format(new Date(iso));
+
+		/* Writes the day `value` (YYYY-MM-DD) with the given fields. */
+		const calendar = (value, options) => formatter('UTC', options).format(new Date(value + 'T12:00:00Z'));
+		/* The days from `first` to `last` (YYYY-MM-DD), without the year. */
+		const period = (first, last) => formatter('UTC', { day: 'numeric', month: 'short' })
+			.formatRange(new Date(first + 'T12:00:00Z'), new Date(last + 'T12:00:00Z'));
+
+		/* A day: YYYY-MM-DD as it is, an instant in the zone. */
+		const date = (value, zone) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? calendar(value, DATE) : formatter(zone || configured(), DATE).format(new Date(value)));
+
+		/* The name of the zone, where its time at `iso` is not the
+		   browser's; else ''. */
+		function zoneName(iso, zone) {
+			const shown = zone || configured();
+			const browser = browserZone();
+			if (shown === browser || (key(iso, shown) === key(iso, browser) && minutes(iso, shown) === minutes(iso, browser))) return '';
+			return parts(shown, { timeZoneName: 'short' }, new Date(iso)).timeZoneName || shown;
+		}
+		const named = (text, iso, zone) => {
+			const name = zoneName(iso, zone);
+			return name ? text + ' ' + name : text;
+		};
+
+		/* Whole days, as an all-day event is: from midnight to midnight. */
+		const allDay = (start, end, zone) => Date.parse(end) > Date.parse(start) && minutes(start, zone) === 0 && minutes(end, zone) === 0;
+
+		/* The times of day of an entry whose day is shown beside it. */
+		const span = (start, end, zone) => (allDay(start, end, zone) ? RC.t('all_day') : clock(start, zone) + '–' + clock(end, zone));
+
+		const dateTime = (iso, zone) => named(date(iso, zone) + ', ' + clock(iso, zone), iso, zone);
+
+		function range(start, end, zone) {
+			if (allDay(start, end, zone)) {
+				const last = new Date(Date.parse(end) - 1).toISOString();
+				const days = key(start, zone) === key(last, zone) ? date(start, zone) : date(start, zone) + ' – ' + date(last, zone);
+				return days + ', ' + RC.t('all_day');
+			}
+			const text = key(start, zone) === key(end, zone)
+				? date(start, zone) + ', ' + clock(start, zone) + '–' + clock(end, zone)
+				: date(start, zone) + ', ' + clock(start, zone) + ' – ' + date(end, zone) + ', ' + clock(end, zone);
+			return named(text, start, zone);
+		}
+
+		/* A <time> element; `iso` is an instant or a day. */
+		const el = (iso, text) => RC.el('time', { datetime: iso, text: text });
+
+		return { key, minutes, clock, calendar, period, date, zoneName, allDay, span, dateTime, range, el };
+	})();
+
+	/* A date with its time, "never" for none, the value itself if it is not
+	   a date. */
+	RC.time = function (iso, zone) {
 		if (!iso) return RC.t('never');
-		const date = new Date(iso);
-		return isNaN(date) ? iso : date.toLocaleString();
+		return isNaN(Date.parse(iso)) ? iso : RC.dates.dateTime(iso, zone);
 	};
+
+	/* The same as an element, where it stands on its own. */
+	RC.timeEl = (iso, zone) => (iso && !isNaN(Date.parse(iso)) ? RC.dates.el(iso, RC.time(iso, zone)) : RC.time(iso, zone));
 
 	/* ---------- backend ---------- */
 

@@ -63,7 +63,7 @@
 				stat(p.conflict_count, t('conflicts'), 'warn'),
 				stat(p.deferred_task_count, t('deferred'), 'warn'),
 				stat(p.overdue_task_count, t('overdue'), 'error'),
-			]), dl([[t('planned_at'), RC.time(p.planned_at)]]));
+			]), dl([[t('planned_at'), RC.timeEl(p.planned_at)]]));
 			if (p.conflicts.length) {
 				out.push(el('ul', {}, p.conflicts.map((c) => el('li', { text: (titles[c.uid] || c.uid) + ' – ' + t('reason_' + c.reason) }))));
 			}
@@ -81,19 +81,19 @@
 		}
 		if (view && view.blocks.length) {
 			const now = new Date().toISOString();
-			out.push(el('h2', { text: t('next_blocks') }), el('ul', { class: 'rc-blocks' }, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', {}, [el('time', { datetime: b.start, text: RC.time(b.start) }), el('span', { text: blockTitle(b) })]))));
+			out.push(el('h2', { text: t('next_blocks') }), el('ul', { class: 'rc-blocks' }, view.blocks.filter((b) => b.end > now).slice(0, 12).map((b) => el('li', {}, [RC.dates.el(b.start, RC.time(b.start, view.timezone)), el('span', { text: blockTitle(b) })]))));
 		}
 
 		out.push(el('h2', { text: t('config_state') }), dl([
 			[t('config_state'), t('state_' + config.state)],
-			[t('planned_at'), RC.time(config.loaded_at)],
+			[t('planned_at'), RC.timeEl(config.loaded_at)],
 		]));
 
 		if (data.sync) {
 			const s = data.sync;
 			out.push(el('h2', { text: t('sync') }), dl([
-				[t('last_sync'), RC.time(s.last_sync_at)],
-				[t('last_success'), RC.time(s.last_success_at)],
+				[t('last_sync'), RC.timeEl(s.last_sync_at)],
+				[t('last_success'), RC.timeEl(s.last_success_at)],
 				['', t('open_tasks', { open: s.open_task_count, all: s.task_count })],
 			]));
 			s.sources.forEach((src) => {
@@ -251,7 +251,7 @@
 	views.contextWindows = contextWindows;
 	views.hourRange = hourRange;
 
-	const dayKeyIn = (tz, iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: tz });
+	const dayKeyIn = (tz, iso) => RC.dates.key(iso, tz);
 
 	/* The blocks and busy times of a plan as entries for the week grid and
 	   the list, and a legend of the given entries. Each context keeps its
@@ -285,11 +285,7 @@
 	function weekGrid(view, options) {
 		const tz = view.timezone;
 		const dayKey = (iso) => dayKeyIn(tz, iso);
-		const minutesOfDay = (iso) => {
-			const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
-			const get = (type) => Number(parts.find((p) => p.type === type).value);
-			return get('hour') * 60 + get('minute');
-		};
+		const minutesOfDay = (iso) => RC.dates.minutes(iso, tz);
 		const { entries, legend } = planEntries(view, options.instance);
 		const days = {};
 		entries.forEach((e) => {
@@ -320,11 +316,9 @@
 			hourBody.appendChild(label);
 		}
 		const grid = el('div', { class: 'rc-week' }, [el('div', { class: 'rc-hours', 'aria-hidden': 'true' }, [el('div', { class: 'rc-day-head' }), hourBody])]);
-		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
 		const range = options.range;
 		keys.forEach((key) => {
-			const date = new Date(key + 'T12:00:00Z');
-			const format = (opts) => date.toLocaleDateString(undefined, Object.assign({ timeZone: 'UTC' }, opts));
+			const format = (opts) => RC.dates.calendar(key, opts);
 			const head = el('div', { class: 'rc-day-head', title: format({ weekday: 'long', day: 'numeric', month: 'long' }) }, [
 				el('span', { text: format({ weekday: 'short' }) }),
 				el('b', { text: format({ day: 'numeric' }) }),
@@ -335,7 +329,7 @@
 			(days[key] || []).forEach((e) => {
 				const [start, end] = span(e, key);
 				// The time is read out too; on screen the position shows it.
-				const when = clock(e.start) + '–' + clock(e.end);
+				const when = RC.dates.span(e.start, e.end, tz);
 				const node = el('div', { class: 'rc-entry ' + e.cls, title: when + ': ' + e.title }, [el('span', { class: 'rc-sr', text: when + ': ' }), e.title]);
 				node.style.top = top(start) + 'px';
 				node.style.height = Math.max(14, (end - start) / 60 * HOUR_PX) + 'px';
@@ -415,11 +409,6 @@
 		let mode = planMode || (total > 7 ? 'list' : 'week');
 		let page = 0;
 
-		const noon = (key) => new Date(key + 'T12:00:00Z');
-		const dateFormat = (opts) => new Intl.DateTimeFormat(undefined, Object.assign({ timeZone: 'UTC' }, opts));
-		const period = (a, b) => dateFormat({ day: 'numeric', month: 'short' }).formatRange(noon(a), noon(b));
-		const clock = (iso) => new Date(iso).toLocaleTimeString([], { timeZone: tz, hour: '2-digit', minute: '2-digit' });
-
 		const body = el('div');
 		const label = el('b', { class: 'rc-plan-range' });
 		const count = el('span', { class: 'rc-muted' });
@@ -432,7 +421,9 @@
 		const weekButton = RC.button(t('preview_week'), show('week'), 'secondary');
 		const listButton = RC.button(t('preview_list'), show('list'), 'secondary');
 		const switcher = el('span', { class: 'rc-switch', role: 'group', 'aria-label': t('preview_view') }, [weekButton, listButton]);
-		const summary = el('span', { class: 'rc-muted', text: period(first, last) + ' · ' + t('preview_days', { count: total }) });
+		const summary = el('span', { class: 'rc-muted', text: RC.dates.period(first, last) + ' · ' + t('preview_days', { count: total }) });
+		// Said once, as the grid and the chips show bare times.
+		const zone = RC.dates.zoneName(new Date().toISOString(), tz) ? el('p', { class: 'rc-muted', text: t('times_in', { zone: tz }) }) : null;
 
 		const list = () => {
 			const days = {};
@@ -443,13 +434,13 @@
 			const keys = Object.keys(days).sort();
 			if (!keys.length) return [el('p', { class: 'rc-muted', text: t('preview_nothing') })];
 			return [el('ol', { class: 'rc-agenda' }, keys.map((key) => el('li', { class: key === first ? 'rc-today' : '' }, [
-				el('time', { datetime: key, text: dateFormat({ weekday: 'short', day: 'numeric', month: 'short' }).format(noon(key)) }),
+				RC.dates.el(key, RC.dates.calendar(key, { weekday: 'short', day: 'numeric', month: 'short' })),
 				el('ul', {}, days[key].map((e) => {
 					// The chip shows the start; the time span is read out and in the tooltip.
-					const when = clock(e.start) + '–' + clock(e.end);
+					const when = RC.dates.span(e.start, e.end, tz);
 					return el('li', { class: 'rc-chip ' + e.cls, title: when + ': ' + e.title }, [
 						el('span', { class: 'rc-sr', text: when + ': ' }),
-						el('time', { datetime: e.start, 'aria-hidden': 'true', text: clock(e.start) }),
+						el('time', { datetime: e.start, 'aria-hidden': 'true', text: RC.dates.allDay(e.start, e.end, tz) ? t('all_day') : RC.dates.clock(e.start, tz) }),
 						' ' + e.title,
 					]);
 				})),
@@ -463,7 +454,7 @@
 			summary.hidden = mode === 'week';
 			if (mode === 'week') {
 				const keys = weeks[page];
-				label.textContent = period(keys[0], keys[keys.length - 1]);
+				label.textContent = RC.dates.period(keys[0], keys[keys.length - 1]);
 				count.textContent = t('week_of', { n: page + 1, count: weeks.length });
 				prev.disabled = page === 0;
 				next.disabled = page === weeks.length - 1;
@@ -473,7 +464,7 @@
 			}
 		};
 		render();
-		return [el('div', { class: 'rc-plan-bar' }, [pager, summary, switcher]), body];
+		return [el('div', { class: 'rc-plan-bar' }, [pager, summary, switcher]), zone, body].filter(Boolean);
 	}
 
 	// The button that deletes the temporary calendar `id`. It stays usable
@@ -606,7 +597,7 @@
 		};
 		const read = (name) => get('/api/backups/' + encodeURIComponent(name));
 		const rows = data.map((backup) => el('tr', {}, [
-			el('td', { text: RC.time(backup.created) }),
+			el('td', {}, [RC.timeEl(backup.created)]),
 			el('td', {}, [el('code', { text: backup.name })]),
 			el('td', { class: 'rc-row-actions' }, [
 				RC.button(t('view'), RC.busy(async () => {

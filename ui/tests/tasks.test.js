@@ -17,6 +17,7 @@ global.addEventListener = () => {};
 global.RC = {
 	t: (key, vars) => String(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? String(vars[n]) : m)),
 	el: () => ({}),
+	dates: { date: (value) => value },
 	onPage() {},
 };
 require('vm').runInThisContext(fs.readFileSync(path.join(site, 'pwa', 'tasks.js'), 'utf8'), { filename: 'tasks.js' });
@@ -115,7 +116,7 @@ test('the summary has one tag per control that is set, named like its field', ()
 	// Assert
 	assert.deepStrictEqual(tags, [
 		'not planned', 'estimate: 1 h 30 min', 'context: work', 'never split', 'shortest part: 15 min', 'longest block: 1 h',
-		'rhythm: pomodoro', 'travel time each way: 20 min', 'only on ' + new Date(2026, 11, 24).toLocaleDateString(),
+		'rhythm: pomodoro', 'travel time each way: 20 min', 'only on 2026-12-24',
 		'time of day: 14:00–17:00',
 	]);
 });
