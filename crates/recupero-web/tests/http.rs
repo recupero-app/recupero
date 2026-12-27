@@ -132,6 +132,9 @@ fn start_full(
         base: format!("http://{addr}"),
         agent: Agent::config_builder()
             .http_status_as_error(false)
+            // A server that refuses a request without reading its body closes
+            // the connection; a pooled one would fail the request after it.
+            .max_idle_connections(0)
             .build()
             .new_agent(),
         secret,
