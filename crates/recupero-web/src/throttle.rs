@@ -448,7 +448,10 @@ mod tests {
         let net: Cidr = "10.0.0.0/8".parse().unwrap();
         assert!(net.contains(ip("10.1.2.3")));
         assert!(net.contains(ip("::ffff:10.1.2.3")));
-        assert!(!net.contains(ip("11.0.0.1")));
+        assert!(!net.contains(ip("192.0.2.1")));
+        // The first address past the prefix: catches a mask one bit too short.
+        let half: Cidr = "192.168.0.0/17".parse().unwrap();
+        assert!(half.contains(ip("192.168.127.1")) && !half.contains(ip("192.168.128.1")));
         let one: Cidr = "fd00::1".parse().unwrap();
         assert!(one.contains(ip("fd00::1")) && !one.contains(ip("fd00::2")));
         let all: Cidr = "0.0.0.0/0".parse().unwrap();

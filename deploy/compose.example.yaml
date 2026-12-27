@@ -102,7 +102,7 @@ services:
     environment:
       RECUPERO_WORKER_URL: http://worker:8081
       # Behind a reverse proxy with HTTPS:
-      # RECUPERO_WEB_ALLOWED_HOSTS: ui.example.org
+      # RECUPERO_WEB_ALLOWED_HOSTS: ui.example.test
       # The proxy's address or network, so that failed logins count per
       # client (from X-Forwarded-For) instead of for the proxy as a whole,
       # and the session cookie is Secure when the proxy sends

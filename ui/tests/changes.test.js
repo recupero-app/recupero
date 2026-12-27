@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { openForms } = require('./helpers/forms.js');
 
-const saved = { accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example.org', username: 'alex', password: { secret_file: 'home-password' } }], planning: { horizon_days: 14 } };
+const saved = { accounts: [{ type: 'caldav', id: 'home', url: 'https://dav.example.test', username: 'alex', password: { secret_file: 'home-password' } }], planning: { horizon_days: 14 } };
 
 async function edited(draft) {
 	const ui = await openForms('planning', saved);
@@ -16,7 +16,7 @@ async function edited(draft) {
 }
 const edit = (instance) => {
 	instance.planning.buffer_minutes = 20;
-	instance.accounts = [{ type: 'caldav', id: 'work', url: 'https://dav.example.net', username: 'kim', password: { secret_file: 'work-password' } }];
+	instance.accounts = [{ type: 'caldav', id: 'work', url: 'https://dav.other.test', username: 'kim', password: { secret_file: 'work-password' } }];
 };
 
 test('the list names a changed field, an added and a removed entry', async () => {

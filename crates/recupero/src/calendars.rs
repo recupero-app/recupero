@@ -520,7 +520,7 @@ mod tests {
 
     const CONFIG: &str = r#"{
         "schema_version": 1, "timezone": "UTC",
-        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.org/",
+        "accounts": [{"id": "home", "type": "caldav", "url": "https://dav.example.test/",
                       "username": "alex", "password": {"secret_file": "pw"}}],
         "calendars": [
             {"id": "main", "account": "home", "collection": "/c/main/", "role": "target"},
