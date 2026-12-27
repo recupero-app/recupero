@@ -34,7 +34,7 @@ const complete = () => ({
 });
 const missing = (instance) => {
 	const step = entry.missingStep({ instance: instance });
-	return step && step.id;
+	return step ? step.id : null;
 };
 
 test('an account, a task list and a target calendar complete the setup', () => {

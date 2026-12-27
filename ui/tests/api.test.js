@@ -67,7 +67,7 @@ test('saving sends the draft with its base and removes it', async () => {
 });
 
 test('a conflict keeps the draft and can be overwritten', async () => {
-	let current = { hash: 'hash-9', text: '{}' };
+	const current = { hash: 'hash-9', text: '{}' };
 	const { RC, storage, requests } = await open({
 		'PUT /api/config': (body) => (body.force ? [200, { hash: 'hash-10' }] : [409, { current: current }]),
 	});

@@ -4,7 +4,7 @@
    a page, in order, to an object or a list in the configuration. Input is
    checked here as it is typed; the backend checks it again, with the
    worker's own rules, before anything is saved. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -94,7 +94,7 @@
 			return { start: start, end: end };
 		});
 		const day = { windows: windows };
-		if (maxText !== undefined && maxText.trim()) {
+		if (maxText?.trim()) {
 			const max = maxText.trim();
 			if (!/^\d+$/.test(max) || Number(max) < 1 || Number(max) > 1440) throw new Error('hours');
 			day.max_minutes = parseInt(max, 10);
@@ -118,7 +118,7 @@
 	function weekSummary(hours) {
 		const groups = [];
 		DAYS.forEach(([, key], i) => {
-			const day = (hours || {})[key];
+			const day = hours?.[key];
 			if (!day || !Array.isArray(day.windows) || !day.windows.length) return;
 			let text = day.windows.map((w) => w.start + '–' + w.end).join(', ');
 			if (day.max_minutes != null) text += ' (' + t('at_most', { time: formatDuration(day.max_minutes) }) + ')';
@@ -218,7 +218,7 @@
 				case 'hours':
 					try {
 						return textToHours(raw);
-					} catch (e) {
+					} catch {
 						throw t('must_be_hours');
 					}
 				case 'optbool':
@@ -251,7 +251,7 @@
 		try {
 			const url = new URL(value);
 			return url.origin === new URL(accountUrl).origin ? url.pathname : value;
-		} catch (e) {
+		} catch {
 			return value;
 		}
 	}
@@ -295,6 +295,7 @@
 
 	/* ---------- page specs ---------- */
 
+	/** @type {Record<string, any[]>} */
 	const SPECS = {
 		accounts: [
 			{
@@ -308,8 +309,7 @@
 					{ name: 'user_name', key: 'username', required: true, keepEmpty: true },
 					{ name: 'password_secret_file', key: 'password', type: 'secret', required: true },
 				],
-				extra: (item) =>
-					missingSecrets().indexOf(item.password && item.password.secret_file) >= 0 ? t('secret_missing') : '',
+				extra: (item) => (missingSecrets().indexOf(item.password?.secret_file) >= 0 ? t('secret_missing') : ''),
 				actions: (item) => [
 					RC.button(
 						t('test_connection'),
@@ -360,7 +360,7 @@
 					{ head: 'working_hours', value: (c) => weekSummary(c.hours) },
 				],
 				defaults: { hours: {} },
-				fields: [
+				fields: /** @type {any[]} */ ([
 					{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
 					{
 						name: 'default_context',
@@ -371,7 +371,7 @@
 						move: true,
 						first: true,
 					},
-				]
+				])
 					.concat(DAYS.map(([name, key]) => ({ name: name, key: 'hours.' + key, type: 'hours' })))
 					.concat([
 						{
@@ -522,7 +522,7 @@
 			const index = section.list ? /^\[(\d+)\]\.?/.exec(rest) : null;
 			if (index) {
 				const item = (getPath(instance, base) || [])[Number(index[1])];
-				parts.push(item && item[section.key] ? String(item[section.key]) : '#' + (Number(index[1]) + 1));
+				parts.push(item?.[section.key] ? String(item[section.key]) : '#' + (Number(index[1]) + 1));
 				rest = rest.slice(index[0].length);
 			}
 			const field = section.fields.find((f) => under(rest, f.key));
@@ -630,7 +630,10 @@
 							to: t('change_removed'),
 							revert: () => {
 								let list = getPath(draft, section.list);
-								if (!Array.isArray(list)) setPath(draft, section.list, (list = []));
+								if (!Array.isArray(list)) {
+									list = [];
+									setPath(draft, section.list, list);
+								}
 								list.splice(i, 0, RC.clone(item));
 							},
 						});
@@ -690,7 +693,7 @@
 			try {
 				const found = JSON.parse(sessionStorage.getItem(COLLECTIONS_KEY) || '{}');
 				return found && typeof found === 'object' && !Array.isArray(found) ? found : {};
-			} catch (e) {
+			} catch {
 				return {};
 			}
 		},
@@ -720,7 +723,7 @@
 		const known = collections.all()[id];
 		if (Array.isArray(known)) return { found: known };
 		const account = (getPath(RC.config.instance, 'accounts') || []).find((a) => a.id === id);
-		const request = account && savedTest(account, RC.config.file && RC.config.file.instance);
+		const request = account && savedTest(account, RC.config.file?.instance);
 		if (!request) return { reason: t('path_account_unsaved') };
 		const result = await RC.api('POST', '/api/caldav-test', request);
 		if (result.status === 429) return { reason: t('too_many_tests') };
@@ -735,7 +738,7 @@
 	function pathNote(section, item) {
 		const field = section.fields.find((f) => f.picker);
 		if (!field || !item.collection) return null;
-		const file = RC.config.file && RC.config.file.instance;
+		const file = RC.config.file?.instance;
 		const saved = ((file && getPath(file, section.list)) || []).find((x) => x[section.key] === item[section.key]);
 		if (saved && saved.account === item.account && saved.collection === item.collection) return null;
 		const note = RC.el('div', { class: 'rc-path-note', role: 'status' });
@@ -756,7 +759,7 @@
 	function attachPicker(form, f) {
 		if (!f.picker) return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		let box = form.querySelector('[data-rc-picker="' + CSS.escape(f.name) + '"]');
 		if (!box) {
 			box = RC.el('div', { 'data-rc-picker': f.name, class: 'rc-picker' });
@@ -810,19 +813,19 @@
 	function timezones() {
 		try {
 			return Intl.supportedValuesOf('timeZone');
-		} catch (e) {
+		} catch {
 			return [];
 		}
 	}
 
 	function missingSecrets() {
-		return (RC.status && RC.status.config && RC.status.config.missing_secrets) || [];
+		return RC.status?.config?.missing_secrets || [];
 	}
 
 	function attachOptions(form, f) {
 		if (!f.options) return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		const id = input.id + '-options';
 		let datalist = document.getElementById(id);
 		if (!datalist) {
@@ -849,8 +852,8 @@
 	function nameCheckbox(form, f) {
 		if (f.type !== 'bool') return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		const set = input && input.closest && input.closest('fieldset');
-		const caption = set && set.querySelector('legend');
+		const set = input?.closest?.('fieldset');
+		const caption = set?.querySelector('legend');
 		if (!caption || set.querySelectorAll('input').length !== 1) return;
 		const label = input.closest('label');
 		label.replaceChildren(input, ' ' + caption.textContent.trim());
@@ -879,7 +882,7 @@
 	function attachCategories(form, f) {
 		if (!f.categories) return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		let box = form.querySelector('[data-rc-categories="' + CSS.escape(f.name) + '"]');
 		if (!box) {
 			box = RC.el('div', { 'data-rc-categories': f.name, class: 'rc-picker rc-categories' });
@@ -975,7 +978,7 @@
 	function collectionName(account, path, kind) {
 		const found = collections.of(account, kind) || [];
 		const hit = found.find((c) => c.path === path);
-		return hit && hit.name ? hit.name : '';
+		return hit?.name ? hit.name : '';
 	}
 
 	/* What a context can name: the calendars and the task lists set up on
@@ -1009,7 +1012,7 @@
 	function attachChoices(form, f) {
 		if (!f.choices) return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		let box = form.querySelector('[data-rc-choices="' + CSS.escape(f.name) + '"]');
 		if (!box) {
 			box = RC.el('div', { 'data-rc-choices': f.name, class: 'rc-picker rc-categories' });
@@ -1089,7 +1092,7 @@
 	function attachRhythm(form, f) {
 		if (!f.rhythms) return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		let box = form.querySelector('[data-rc-rhythm="' + CSS.escape(f.name) + '"]');
 		if (!box) {
 			box = RC.el('div', { 'data-rc-rhythm': f.name, class: 'rc-picker rc-rhythm' });
@@ -1236,7 +1239,7 @@
 	   make a window empty. Moving both is shifting the day; moving one is
 	   making it longer or shorter. */
 	function moveHours(day, edge, delta) {
-		if (!day || !day.windows.length) return day;
+		if (!day?.windows.length) return day;
 		const windows = day.windows.map((w) => ({ start: w.start, end: w.end }));
 		if (edge === 'start') {
 			const w = windows[0];
@@ -1256,7 +1259,7 @@
 	   one, from the sum of its windows. A maximum that reaches the sum is
 	   none: the windows hold no more. It never drops below an hour. */
 	function moveBudget(day, delta) {
-		if (!day || !day.windows.length) return day;
+		if (!day?.windows.length) return day;
 		const sum = windowSum(day);
 		const base = day.max_minutes != null ? Math.min(day.max_minutes, sum) : sum;
 		const max = Math.max(base + delta, Math.min(60, base));
@@ -1277,7 +1280,7 @@
 				let day;
 				try {
 					day = textToHours(input.value) || { windows: [] };
-				} catch (e) {
+				} catch {
 					day = null;
 				}
 				return { group: group, input: input, key: DAYS.find(([name]) => name === input.name)[1], day: day };
@@ -1304,7 +1307,7 @@
 			const hours = HOURS_PRESETS[Number(preset.value)];
 			if (days().some((d) => !d.day || d.day.windows.length) && !window.confirm(t('preset_replace'))) return;
 			write(
-				(day, key) => (hours[key] ? { windows: hours[key].windows.slice() } : { windows: [] }),
+				(_day, key) => (hours[key] ? { windows: hours[key].windows.slice() } : { windows: [] }),
 				t('preset_used', { name: weekSummary(hours) }),
 			);
 		});
@@ -1320,7 +1323,7 @@
 			const max = BUDGET_PRESETS[Number(budget.value)];
 			write(
 				(day) => {
-					if (!day || !day.windows.length) return day;
+					if (!day?.windows.length) return day;
 					const moved = Object.assign({}, day);
 					if (max == null) delete moved.max_minutes;
 					else moved.max_minutes = max;
@@ -1370,7 +1373,7 @@
 	function attachHours(form, f) {
 		if (f.type !== 'hours') return;
 		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
-		if (!input || input.tagName !== 'INPUT') return;
+		if (input?.tagName !== 'INPUT') return;
 		let group = input.closest('tbody.rc-day');
 		if (!group) {
 			const label = form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
@@ -1390,7 +1393,7 @@
 		let day;
 		try {
 			day = textToHours(input.value) || { windows: [] };
-		} catch (e) {
+		} catch {
 			day = { windows: [] };
 		}
 		renderHours(group, input, day);
@@ -1601,7 +1604,7 @@
 
 	function fieldLabel(form, input, f) {
 		const node = input.id && form.querySelector('label[for="' + CSS.escape(input.id) + '"]');
-		return (node && node.textContent.replace(/\s*\*\s*$/, '').trim()) || label(f.name);
+		return node?.textContent.replace(/\s*\*\s*$/, '').trim() || label(f.name);
 	}
 
 	function showError(form, f, message) {
@@ -1742,10 +1745,8 @@
 			const marked = noteInvalid(form, section);
 			// A switch is not applied while what it needs is missing.
 			section.fields
-				.filter(
-					(f) =>
-						f.needs &&
-						f.needs.some((name) => form.querySelector('[name="' + CSS.escape(name) + '"][aria-invalid="true"]')),
+				.filter((f) =>
+					f.needs?.some((name) => form.querySelector('[name="' + CSS.escape(name) + '"][aria-invalid="true"]')),
 				)
 				.forEach((f) => setPath(copy, f.key, getPath(before || {}, f.key)));
 			if (same(copy, before) || (before === undefined && !Object.keys(copy).length)) {
@@ -2109,12 +2110,12 @@
 	// there meanwhile would be overwritten when they are bound, so they wait.
 	const waiting = new Set();
 	document.addEventListener('mdp:rendered', (event) => {
-		if (!event.detail || event.detail.region !== 'main' || !SPECS[RC.page]) return;
+		if (event.detail?.region !== 'main' || !SPECS[RC.page]) return;
 		document
 			.getElementById('main')
 			.querySelectorAll('form[data-mdp-form]')
 			.forEach((form) =>
-				form.querySelectorAll('input, select, textarea, button').forEach((el) => {
+				form.querySelectorAll('input, select, textarea, button').forEach((/** @type {HTMLInputElement} */ el) => {
 					if (el.disabled) return;
 					el.disabled = true;
 					waiting.add(el);
@@ -2188,9 +2189,9 @@
 	   and secret file as saved; any other account needs its password typed
 	   once. Returns the request for a saved, unchanged account, else null. */
 	function savedTest(account, saved) {
-		const same = ((saved && saved.accounts) || []).find((a) => a.id === account.id);
+		const same = (saved?.accounts || []).find((a) => a.id === account.id);
 		if (!same) return null;
-		const secret = (a) => (a.password && a.password.secret_file) || '';
+		const secret = (a) => a.password?.secret_file || '';
 		const unchanged =
 			same.url === account.url && same.username === account.username && secret(same) === secret(account);
 		return unchanged ? { account: account.id } : null;

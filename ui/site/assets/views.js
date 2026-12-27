@@ -1,7 +1,7 @@
 /* Recupero UI: the views that are not forms – status, connection test,
    collections, preview, JSON, history and login. Each fills a
    <div data-rc-view="…"> of its page. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -39,7 +39,7 @@
 		];
 	}
 
-	views.status = async function (root) {
+	views.status = async (root) => {
 		RC.loading(root);
 		const [result, plan] = await Promise.all([RC.api('GET', '/api/status'), RC.api('GET', '/api/plan')]);
 		const { status, data } = result;
@@ -56,12 +56,12 @@
 		const config = data.config;
 		const file = RC.config.file || {};
 		const view = plan.status === 200 ? plan.data : null;
-		const writes = data.plan && data.plan.writes;
+		const writes = data.plan?.writes;
 
 		// What needs attention first, then the week as the worker planned it.
 		if (file.hash && config.active_hash !== file.hash)
 			out.push(el('p', { class: 'rc-msg rc-warn', text: t('file_differs') }));
-		if (config.missing_secrets && config.missing_secrets.length) {
+		if (config.missing_secrets?.length) {
 			out.push(
 				el('p', { class: 'rc-msg rc-error', text: t('missing_secrets', { names: config.missing_secrets.join(', ') }) }),
 			);
@@ -72,8 +72,8 @@
 				el('p', { class: 'rc-msg rc-error', text: t('last_error') + ': ' + (e.path ? e.path + ': ' : '') + e.message }),
 			);
 		}
-		if (writes && writes.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
-		((view && view.kept) || []).forEach((k) => out.push(el('p', { class: 'rc-msg rc-warn', text: keptText(k) })));
+		if (writes?.dry_run) out.push(el('p', { class: 'rc-msg rc-warn', text: t('dry_run_on') }));
+		(view?.kept || []).forEach((k) => out.push(el('p', { class: 'rc-msg rc-warn', text: keptText(k) })));
 		if (view) out.push(el('h2', { text: t('planned_days') }), ...planView(view, file.instance || RC.config.instance));
 
 		const titles = {};
@@ -143,7 +143,7 @@
 				),
 			);
 		}
-		if (view && view.blocks.length) {
+		if (view?.blocks.length) {
 			const now = new Date().toISOString();
 			out.push(
 				el('h2', { text: t('next_blocks') }),
@@ -225,11 +225,11 @@
 	   any other asks for its password once. The password field is
 	   write-only: it starts empty, is cleared as soon as the test is sent,
 	   and its value goes nowhere but into that one request. */
-	views.caldavTest = function (account) {
+	views.caldavTest = (account) => {
 		const root = document.querySelector('[data-rc-view="caldav-test"], [data-rc-view="collections"]');
 		if (!root) return;
 		root.scrollIntoView({ behavior: RC.scrollBehavior(), block: 'nearest' });
-		const saved = RC.configui.savedTest(account, RC.config.file && RC.config.file.instance);
+		const saved = RC.configui.savedTest(account, RC.config.file?.instance);
 		if (saved) return runTest(root, saved, account.id);
 		const input = el('input', { type: 'password', id: 'rc-test-password', autocomplete: 'off', required: true });
 		const send = (event) => {
@@ -320,13 +320,14 @@
 
 	/* Testing the account currently in the form: by id if it is saved like
 	   this, otherwise with its password typed once. */
-	views['caldav-test'] = function (root) {
+	views['caldav-test'] = (root) => {
 		const form = document.querySelector('main form[data-mdp-form]');
 		if (!form) return;
 		const button = RC.button(
 			t('test_connection'),
 			RC.busy(() => {
-				const value = (name) => (form.querySelector('[name="' + name + '"]') || {}).value || '';
+				const value = (name) =>
+					/** @type {HTMLInputElement} */ (form.querySelector('[name="' + name + '"]'))?.value || '';
 				return views.caldavTest({
 					type: 'caldav',
 					id: value('id').trim(),
@@ -340,7 +341,7 @@
 		root.replaceChildren();
 	};
 
-	views.collections = function (root) {
+	views.collections = (root) => {
 		const accounts = RC.config.instance.accounts || [];
 		root.replaceChildren(
 			el(
@@ -367,7 +368,7 @@
 	   (YYYY-MM-DD) as [start, end] minutes of the day. Without contexts the
 	   worker plans Monday to Friday, 09:00 to 17:00. */
 	function contextWindows(instance, keys) {
-		const contexts = (instance && instance.planning && instance.planning.contexts) || [];
+		const contexts = instance?.planning?.contexts || [];
 		const minutes = (clock) => {
 			const [h, m] = String(clock).split(':').map(Number);
 			return h * 60 + m;
@@ -377,8 +378,8 @@
 				const day = (new Date(key + 'T12:00:00Z').getUTCDay() + 6) % 7;
 				if (!contexts.length) return day < 5 ? [[9 * 60, 17 * 60]] : [];
 				return contexts.flatMap((c) => {
-					const hours = c.hours && c.hours[DAY_NAMES[day]];
-					return ((hours && hours.windows) || []).map((w) => [minutes(w.start), minutes(w.end)]);
+					const hours = c.hours?.[DAY_NAMES[day]];
+					return (hours?.windows || []).map((w) => [minutes(w.start), minutes(w.end)]);
 				});
 			})
 			.filter(([start, end]) => start < end);
@@ -416,7 +417,7 @@
 	   colour: its place in `planning.contexts` of `instance`; contexts the
 	   instance does not know follow them in the order of the plan. */
 	function planEntries(view, instance) {
-		const contexts = ((instance && instance.planning && instance.planning.contexts) || []).map((c) => c.id);
+		const contexts = (instance?.planning?.contexts || []).map((c) => c.id);
 		const colour = (id) => {
 			if (!contexts.includes(id)) contexts.push(id);
 			return 'rc-block rc-ctx-' + (contexts.indexOf(id) % 4);
@@ -464,7 +465,8 @@
 		const days = {};
 		entries.forEach((e) => {
 			const key = dayKey(e.start);
-			(days[key] = days[key] || []).push(e);
+			days[key] = days[key] || [];
+			days[key].push(e);
 		});
 		const today = dayKey(new Date().toISOString());
 		const keys = options.keys;
@@ -582,7 +584,7 @@
 	function firstWeekday() {
 		const locale = typeof Intl.Locale === 'function' ? new Intl.Locale(navigator.language || 'en') : null;
 		const info = locale && (typeof locale.getWeekInfo === 'function' ? locale.getWeekInfo() : locale.weekInfo);
-		return info && info.firstDay ? info.firstDay % 7 : 1;
+		return info?.firstDay ? info.firstDay % 7 : 1;
 	}
 
 	/* The pages of days (YYYY-MM-DD) that hold the days from `first` to
@@ -612,6 +614,7 @@
 		const first = dayKeyIn(tz, new Date().toISOString());
 		const last = [dayKeyIn(tz, new Date(Date.parse(view.horizon_end) - 1).toISOString())]
 			.concat(entries.map((e) => dayKeyIn(tz, e.start)))
+			// biome-ignore lint/complexity/useMathMinMax: the days are strings, which Math.max cannot compare.
 			.reduce((a, b) => (a > b ? a : b), first);
 		const weeks = weeksOf(first, last, firstWeekday());
 		const total = Math.round((Date.parse(last) - Date.parse(first)) / 864e5) + 1;
@@ -666,7 +669,8 @@
 				.filter(([key]) => key >= first && key <= last)
 				.sort((a, b) => Date.parse(a[1].start) - Date.parse(b[1].start))
 				.forEach(([key, e]) => {
-					(days[key] = days[key] || []).push(e);
+					days[key] = days[key] || [];
+					days[key].push(e);
 				});
 			const keys = Object.keys(days).sort();
 			if (!keys.length) return [el('p', { class: 'rc-muted', text: t('preview_nothing') })];
@@ -733,7 +737,7 @@
 	}
 	views.discardCalendar = discardCalendar;
 
-	views.preview = function (root) {
+	views.preview = (root) => {
 		// The bar says why; there is nothing to preview.
 		if (RC.config.broken) {
 			root.replaceChildren();
@@ -744,7 +748,7 @@
 		const result = el('div');
 		const plan = async () => {
 			result.replaceChildren(el('p', { 'aria-busy': 'true', text: t('preview_running') }));
-			const instance = draft || (RC.config.file && RC.config.file.instance) || RC.config.instance;
+			const instance = draft || RC.config.file?.instance || RC.config.instance;
 			const response = await RC.api('POST', '/api/preview', { instance: instance, calendar: checkbox.checked });
 			const { status, data } = response;
 			if (status === 422) {
@@ -797,7 +801,7 @@
 
 	/* ---------- JSON ---------- */
 
-	views.json = function (root) {
+	views.json = (root) => {
 		const file = RC.config.file || {};
 		const draft = RC.draftInstance();
 		const area = el('textarea', { class: 'rc-json', rows: 28, spellcheck: 'false', 'aria-label': 'instance.json' });
@@ -845,7 +849,7 @@
 
 	/* ---------- history ---------- */
 
-	views.history = async function (root) {
+	views.history = async (root) => {
 		RC.loading(root);
 		const result = await RC.api('GET', '/api/backups');
 		const { status, data } = result;
@@ -936,7 +940,7 @@
 
 	/* ---------- login ---------- */
 
-	views.login = function (root) {
+	views.login = (root) => {
 		if (RC.session.auth === 'none') {
 			RC.message(root, t('login_none'));
 			return;
@@ -991,7 +995,7 @@
 				window.location.href = '.';
 			} else {
 				// Here 401 means the token or code is wrong.
-				const reason = result.status === 401 ? (result.data && result.data.error) || result.status : RC.reason(result);
+				const reason = result.status === 401 ? result.data?.error || result.status : RC.reason(result);
 				RC.message(out, t('login_failed', { message: reason }), 'error');
 			}
 		});

@@ -63,7 +63,7 @@ function cacheKey(request, scope) {
 
 self.RecuperoShell = { CACHE: CACHE, SHELL: SHELL, shellUrls: shellUrls, cacheKey: cacheKey };
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', (/** @type {any} */ event) => {
 	// One file that cannot be loaded does not stop the rest.
 	event.waitUntil(
 		caches
@@ -75,7 +75,7 @@ self.addEventListener('install', (event) => {
 	);
 });
 
-self.addEventListener('activate', (event) => {
+self.addEventListener('activate', (/** @type {any} */ event) => {
 	event.waitUntil(
 		caches
 			.keys()
@@ -88,7 +88,7 @@ self.addEventListener('activate', (event) => {
 	);
 });
 
-self.addEventListener('fetch', (event) => {
+self.addEventListener('fetch', (/** @type {any} */ event) => {
 	const key = cacheKey(event.request, self.registration.scope);
 	if (!key) return;
 	event.respondWith(

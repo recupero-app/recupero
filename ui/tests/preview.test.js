@@ -109,7 +109,7 @@ test('a failed delete of the temporary calendar shows the error and leaves the b
 	Object.assign(RC, {
 		t: (key, values) => (values ? key + ': ' + values.message : key),
 		el: () => note,
-		button: (text, onclick) => {
+		button: (_text, onclick) => {
 			click = onclick;
 			return { disabled: false };
 		},

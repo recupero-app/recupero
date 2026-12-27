@@ -3,7 +3,7 @@
    worker's asked for live, with the time it last confirmed it so that a
    stale value shows; a worker that cannot be reached is "unknown", not an
    error. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -16,8 +16,8 @@
 	   line for each, when the worker last confirmed its version (null if
 	   unknown), and whether the two differ. */
 	function lines(data) {
-		const web = known(data && data.web);
-		const worker = known(data && data.worker);
+		const web = known(data?.web);
+		const worker = known(data?.worker);
 		const at = worker ? known(data.worker_reported_at) : null;
 		return {
 			web: t('version_web', { version: web || t('version_unknown') }),

@@ -68,8 +68,8 @@ async function loadUi(options) {
 	global.confirm = () => true;
 	global.fetch = async (url, init) => {
 		if (url.endsWith('.json')) return { status: 200, json: async () => ({}) };
-		const method = (init && init.method) || 'GET';
-		const body = init && init.body ? JSON.parse(init.body) : undefined;
+		const method = init?.method || 'GET';
+		const body = init?.body ? JSON.parse(init.body) : undefined;
 		requests.push({ method: method, url: url, headers: init.headers, body: body });
 		const route = routes[method + ' ' + url];
 		const [status, data] = typeof route === 'function' ? route(body) : route || [404, { error: 'no route' }];

@@ -15,8 +15,8 @@ const texts = JSON.parse(fs.readFileSync(path.join(site, 'assets', 'i18n', 'en.j
 global.window = global;
 global.RC = {
 	texts: texts,
-	t: (key) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key),
-	el: (tag, attrs) => ({ tag: tag, text: attrs && attrs.text }),
+	t: (key) => (Object.hasOwn(texts, key) ? texts[key] : key),
+	el: (tag, attrs) => ({ tag: tag, text: attrs?.text }),
 	onPage() {},
 };
 require('vm').runInThisContext(fs.readFileSync(path.join(site, 'assets', 'help.js'), 'utf8'), { filename: 'help.js' });

@@ -24,6 +24,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The scripts of the configuration UI, with the Node version of the
+      # image's site stage.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Lint and type-check the UI scripts
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx biome ci --error-on-warnings .
+          npx tsc --noEmit
+
       - name: Lint Markdown
         run: npx --yes markdownlint-cli2@0.24.2 "**/*.md"
 

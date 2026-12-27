@@ -16,7 +16,7 @@ global.window = global;
 global.addEventListener = () => {};
 global.RC = {
 	t: (key, vars) =>
-		String(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) =>
+		String(Object.hasOwn(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, n) =>
 			vars && n in vars ? String(vars[n]) : m,
 		),
 	el: () => ({}),

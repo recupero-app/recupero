@@ -1,16 +1,19 @@
 /* Recupero UI: talking to the backend, texts, the draft of the
    configuration being edited, and small DOM helpers. Everything goes to
    this site's own /api; nothing leaves the browser for anywhere else. */
-(function () {
+(() => {
 	'use strict';
 
-	const RC = (window.RC = {});
+	const RC = {};
+	window.RC = RC;
 	const DRAFT_KEY = 'recupero-draft';
 	const REVERTED_KEY = 'recupero-reverted';
 	RC.page = new URLSearchParams(window.location.search).get('page') || '';
 	// The site's root, from where this script is (assets/): the same for the
 	// configuration at / and the task area at /pwa/.
-	RC.root = document.currentScript ? new URL('../', document.currentScript.src).pathname : '';
+	RC.root = document.currentScript
+		? new URL('../', /** @type {HTMLScriptElement} */ (document.currentScript).src).pathname
+		: '';
 	// Which area this page belongs to: 'settings' (the configuration) or
 	// 'tasks' (the task area, <html data-rc-area="tasks">).
 	RC.area = document.documentElement.dataset.rcArea || 'settings';
@@ -27,30 +30,27 @@
 	/* The language of the page: the stored choice, then the browser's, then
 	   the default. The choice is made by the page library's rules, so the
 	   Markdown pages follow the same ones. */
-	RC.chooseLanguage = function (languages) {
+	RC.chooseLanguage = (languages) => {
 		const pages = window.MarkdownPages;
 		let stored = null;
 		try {
 			stored = localStorage.getItem('markdown-pages.language');
-		} catch (e) {
+		} catch {
 			// Storage is switched off.
 		}
-		const choice =
-			pages &&
-			pages.chooseLanguage &&
-			pages.chooseLanguage({
-				languages: languages,
-				search: window.location.search,
-				stored: stored,
-				remember: true,
-				preferred: navigator.languages,
-				detect: true,
-			});
+		const choice = pages?.chooseLanguage?.({
+			languages: languages,
+			search: window.location.search,
+			stored: stored,
+			remember: true,
+			preferred: navigator.languages,
+			detect: true,
+		});
 		return choice ? choice.lang : languages[0];
 	};
 
 	/* Sets the language of the scripts, the document and the dates. */
-	RC.setLanguage = function (languages) {
+	RC.setLanguage = (languages) => {
 		RC.languages = languages;
 		RC.lang = RC.chooseLanguage(languages);
 		document.documentElement.lang = RC.lang;
@@ -59,18 +59,18 @@
 
 	/* A text with its {placeholders} filled. A text that counts has one form
 	   per plural category, chosen by {count}: { "one": …, "other": … }. */
-	RC.t = function (key, vars) {
-		let text = Object.prototype.hasOwnProperty.call(RC.texts, key) ? RC.texts[key] : key;
+	RC.t = (key, vars) => {
+		let text = Object.hasOwn(RC.texts, key) ? RC.texts[key] : key;
 		if (text && typeof text === 'object' && !Array.isArray(text)) {
-			const form = new Intl.PluralRules(RC.lang).select(Number(vars && vars.count));
-			text = Object.prototype.hasOwnProperty.call(text, form) ? text[form] : text.other;
+			const form = new Intl.PluralRules(RC.lang).select(Number(vars?.count));
+			text = Object.hasOwn(text, form) ? text[form] : text.other;
 		}
 		return String(text).replace(/\{(\w+)\}/g, (m, name) => (vars && name in vars ? String(vars[name]) : m));
 	};
 
 	/* ---------- DOM ---------- */
 
-	RC.el = function (tag, attrs, children) {
+	RC.el = (tag, attrs, children) => {
 		const node = document.createElement(tag);
 		Object.keys(attrs || {}).forEach((key) => {
 			const value = attrs[key];
@@ -90,25 +90,22 @@
 
 	/* A click or submit handler that runs one request at a time: the button
 	   is disabled and marked busy until `run` is done. */
-	RC.busy = function (run) {
-		return async function (event) {
-			const button = event && (event.submitter || event.currentTarget || event.target);
-			if (!button) return run(event);
-			if (button.disabled) return undefined;
-			button.disabled = true;
-			button.setAttribute('aria-busy', 'true');
-			try {
-				return await run(event);
-			} finally {
-				button.disabled = false;
-				button.removeAttribute('aria-busy');
-			}
-		};
+	RC.busy = (run) => async (event) => {
+		const button = event && (event.submitter || event.currentTarget || event.target);
+		if (!button) return run(event);
+		if (button.disabled) return undefined;
+		button.disabled = true;
+		button.setAttribute('aria-busy', 'true');
+		try {
+			return await run(event);
+		} finally {
+			button.disabled = false;
+			button.removeAttribute('aria-busy');
+		}
 	};
 
-	RC.button = function (text, onclick, cls) {
-		return RC.el('button', { type: 'button', class: cls || 'secondary', text: text, onclick: onclick });
-	};
+	RC.button = (text, onclick, cls) =>
+		RC.el('button', { type: 'button', class: cls || 'secondary', text: text, onclick: onclick });
 
 	/* A screen reader announces changes of a live region that is there
 	   already, not one that arrives filled. So status messages are read out
@@ -123,7 +120,7 @@
 	}
 	liveRegion();
 
-	RC.say = function (text) {
+	RC.say = (text) => {
 		const region = liveRegion();
 		if (!region) return;
 		// Emptied first, so that the same text is read again.
@@ -134,21 +131,21 @@
 	};
 
 	/* An error is an alert, which is announced as it arrives. */
-	RC.message = function (target, text, kind) {
+	RC.message = (target, text, kind) => {
 		target.replaceChildren(
 			RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : null, text: text }),
 		);
 		if (kind !== 'error') RC.say(text);
 	};
 
-	RC.loading = function (target) {
+	RC.loading = (target) => {
 		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-info', 'aria-busy': 'true', text: RC.t('loading') }));
 		RC.say(RC.t('loading'));
 	};
 
 	/* Why a request failed, as a sentence with the next step. `result` is
 	   what RC.api resolved to. */
-	RC.reason = function (result) {
+	RC.reason = (result) => {
 		const { status, data, timeout } = result;
 		if (status === 0) return RC.t(timeout ? 'fail_timeout' : 'fail_offline');
 		if (status === 401) return RC.t('fail_session');
@@ -156,14 +153,14 @@
 		if (status === 429) return RC.t('fail_rate');
 		// The server's own words say what is wrong, such as a worker that has not reported yet.
 		if (status >= 500)
-			return data && data.error
+			return data?.error
 				? RC.t('fail_server_detail', { message: data.error, status: status })
 				: RC.t('fail_server', { status: status });
-		return (data && data.error) || String(status);
+		return data?.error || String(status);
 	};
 
 	/* An error with a way out; `key` says what did not happen. */
-	RC.failed = function (target, key, result, retry) {
+	RC.failed = (target, key, result, retry) => {
 		target.replaceChildren(
 			...[
 				RC.el('p', { class: 'rc-msg rc-error', role: 'alert', text: RC.t(key, { reason: RC.reason(result) }) }),
@@ -174,8 +171,8 @@
 
 	/* A rejected configuration: the message and, where the path is known, a
 	   link to the page that holds the field. */
-	RC.invalid = function (target, data) {
-		const where = data.path && RC.configui && RC.configui.locate(data.path, RC.config.instance);
+	RC.invalid = (target, data) => {
+		const where = data.path && RC.configui?.locate(data.path, RC.config.instance);
 		const text =
 			!data.path || where
 				? RC.t('invalid', { message: data.error })
@@ -204,7 +201,7 @@
 	   time zone the instance plans in, the month as a word, without seconds.
 	   A function takes an instant (ISO 8601) and, where the data brings its
 	   own, the time zone to show it in. */
-	RC.dates = (function () {
+	RC.dates = (() => {
 		const DATE = { day: 'numeric', month: 'short', year: 'numeric' };
 		const CLOCK = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
 		const KEY = { year: 'numeric', month: '2-digit', day: '2-digit' };
@@ -221,7 +218,7 @@
 			if (!found) {
 				try {
 					found = new Intl.DateTimeFormat(locale(), Object.assign({ timeZone: zone }, options));
-				} catch (e) {
+				} catch {
 					// A zone the browser does not know, typed into the settings.
 					found = new Intl.DateTimeFormat(locale(), options);
 				}
@@ -233,7 +230,7 @@
 		const browserZone = () => formatter(undefined, DATE).resolvedOptions().timeZone;
 		const configured = () => {
 			const file = RC.config.file;
-			return ((file && file.instance) || RC.config.instance || {}).timezone || browserZone();
+			return (file?.instance || RC.config.instance)?.timezone || browserZone();
 		};
 		const parts = (zone, options, date) =>
 			Object.fromEntries(
@@ -317,14 +314,14 @@
 
 	/* A date with its time, "never" for none, the value itself if it is not
 	   a date. */
-	RC.time = function (iso, zone) {
+	RC.time = (iso, zone) => {
 		if (!iso) return RC.t('never');
-		return isNaN(Date.parse(iso)) ? iso : RC.dates.dateTime(iso, zone);
+		return Number.isNaN(Date.parse(iso)) ? iso : RC.dates.dateTime(iso, zone);
 	};
 
 	/* The same as an element, where it stands on its own. */
 	RC.timeEl = (iso, zone) =>
-		iso && !isNaN(Date.parse(iso)) ? RC.dates.el(iso, RC.time(iso, zone)) : RC.time(iso, zone);
+		iso && !Number.isNaN(Date.parse(iso)) ? RC.dates.el(iso, RC.time(iso, zone)) : RC.time(iso, zone);
 
 	/* ---------- backend ---------- */
 
@@ -344,7 +341,7 @@
 			? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
 			: Promise.resolve();
 
-	RC.api = async function (method, path, body, extraHeaders) {
+	RC.api = async (method, path, body, extraHeaders) => {
 		const headers = Object.assign({}, extraHeaders);
 		if (method !== 'GET') {
 			headers['X-CSRF-Token'] = RC.session.csrf || '';
@@ -382,7 +379,7 @@
 
 	/* The next step of an incomplete setup as a sentence with a link to it;
 	   null once the worker can plan. */
-	RC.setupHint = function () {
+	RC.setupHint = () => {
 		const step = window.RecuperoEntry.missingStep(RC.config.file);
 		if (!step) return null;
 		return RC.el('p', { class: 'rc-msg rc-warn' }, [
@@ -402,7 +399,7 @@
 	function defaultTimezone() {
 		try {
 			return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-		} catch (e) {
+		} catch {
 			return 'UTC';
 		}
 	}
@@ -413,7 +410,7 @@
 	RC.loadError = null;
 
 	/* `pending` is a request for the configuration already on its way. */
-	RC.loadConfig = async function (pending) {
+	RC.loadConfig = async (pending) => {
 		const result = await (pending || RC.api('GET', '/api/config'));
 		const { status, data } = result;
 		if (status !== 200) {
@@ -424,7 +421,7 @@
 		let draft = null;
 		try {
 			draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
-		} catch (e) {
+		} catch {
 			draft = null;
 		}
 		const readable = !!data.instance && typeof data.instance === 'object' && !Array.isArray(data.instance);
@@ -432,7 +429,7 @@
 		// installation. The forms stay off, and a draft waits for the repair.
 		RC.config.broken = data.exists && !readable ? data.error || { message: '' } : null;
 		const fromFile = readable ? data.instance : RC.emptyInstance();
-		if (draft && draft.instance && !RC.config.broken) {
+		if (draft?.instance && !RC.config.broken) {
 			RC.config.instance = draft.instance;
 			RC.config.base = draft.base === undefined ? null : draft.base;
 			RC.config.dirty = true;
@@ -447,7 +444,7 @@
 		return data;
 	};
 
-	RC.changed = function () {
+	RC.changed = () => {
 		if (RC.config.broken) return;
 		RC.config.dirty = true;
 		RC.config.saved = false;
@@ -457,13 +454,11 @@
 
 	const savedInstance = () => {
 		const file = RC.config.file;
-		return file && file.instance && typeof file.instance === 'object' ? file.instance : RC.emptyInstance();
+		return file?.instance && typeof file.instance === 'object' ? file.instance : RC.emptyInstance();
 	};
 
 	RC.changes = () =>
-		RC.config.dirty && RC.configui && RC.configui.changes
-			? RC.configui.changes(savedInstance(), RC.config.instance)
-			: [];
+		RC.config.dirty && RC.configui?.changes ? RC.configui.changes(savedInstance(), RC.config.instance) : [];
 
 	/* Takes one change back and loads the page again, so that its forms show
 	   the draft; the list opens there again. */
@@ -498,7 +493,7 @@
 		return list;
 	}
 
-	RC.discard = function () {
+	RC.discard = () => {
 		if (!window.confirm(RC.t('confirm_discard', { count: RC.changes().length }))) return;
 		sessionStorage.removeItem(DRAFT_KEY);
 		window.location.reload();
@@ -507,7 +502,7 @@
 	RC.draftInstance = () => (RC.config.dirty ? RC.config.instance : null);
 
 	/* Line-based difference of two texts (longest common subsequence). */
-	RC.diff = function (a, b) {
+	RC.diff = (a, b) => {
 		const x = String(a || '').split('\n');
 		const y = String(b || '').split('\n');
 		const n = x.length;
@@ -538,7 +533,7 @@
 		return out;
 	};
 
-	RC.diffView = function (a, b) {
+	RC.diffView = (a, b) => {
 		const lines = RC.diff(a, b);
 		// Unchanged runs are shortened to three lines of context.
 		const keep = lines.map((l, k) => l.op !== ' ' || lines.slice(Math.max(0, k - 3), k + 4).some((o) => o.op !== ' '));
@@ -574,7 +569,7 @@
 
 	/* Saves the draft (or `text` from the JSON page). Shows conflicts with
 	   a difference and "overwrite anyway". Resolves to true when saved. */
-	RC.save = async function (target, options) {
+	RC.save = async (target, options) => {
 		const opts = options || {};
 		const body = opts.text !== undefined ? { text: opts.text } : { instance: RC.config.instance };
 		body.base_hash = opts.base !== undefined ? opts.base : RC.config.base;
@@ -616,7 +611,7 @@
 	};
 
 	/* The bar above every page while there are unsaved changes. */
-	RC.renderBar = function () {
+	RC.renderBar = () => {
 		const bar = document.getElementById('rc-bar');
 		if (!bar) return;
 		if (RC.loadError && RC.page !== 'login') {
@@ -644,7 +639,7 @@
 				if (note.firstChild) RC.message(note, RC.t('saved'), 'ok');
 			});
 		}
-		const blocked = RC.configui && RC.configui.invalid ? RC.configui.invalid() : [];
+		const blocked = RC.configui?.invalid ? RC.configui.invalid() : [];
 		if (!RC.config.dirty && RC.config.saved && !blocked.length && RC.page !== 'json' && RC.page !== 'login') {
 			RC.message(bar, RC.t('saved'), 'ok');
 			bar.hidden = false;
@@ -709,12 +704,12 @@
 
 	/* The texts of the chosen language over those of the default, so a text
 	   not translated yet shows in the default. */
-	RC.loadTexts = async function () {
+	RC.loadTexts = async () => {
 		const load = async (lang) => {
 			try {
 				const response = await fetch(RC.root + 'assets/i18n/' + lang + '.json', { cache: 'no-cache' });
 				return await response.json();
-			} catch (e) {
+			} catch {
 				return {};
 			}
 		};
@@ -727,11 +722,11 @@
 		if (!document.querySelectorAll) return;
 		for (const node of document.querySelectorAll('[data-rc-t]')) {
 			const key = node.getAttribute('data-rc-t');
-			if (Object.prototype.hasOwnProperty.call(RC.texts, key)) node.textContent = RC.t(key);
+			if (Object.hasOwn(RC.texts, key)) node.textContent = RC.t(key);
 		}
 	}
 
-	RC.ready = (async function () {
+	RC.ready = (async () => {
 		// Asked for together; each is used only when its turn comes.
 		const sessionAnswer = RC.api('GET', '/api/session');
 		const configAnswer = RC.page === 'login' && RC.area === 'settings' ? null : RC.api('GET', '/api/config');
@@ -776,7 +771,7 @@
 	})();
 
 	/* Calls `fn` once the page's main region is rendered and RC is ready. */
-	RC.onPage = function (fn) {
+	RC.onPage = (fn) => {
 		document.addEventListener('mdp:rendered', (event) => {
 			if (event.detail && event.detail.region === 'main') {
 				const main = document.getElementById('main');

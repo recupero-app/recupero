@@ -4,7 +4,7 @@
    Only the first page of a visit in a tab is redirected, so the Status page
    of the configuration stays reachable afterwards. Shared by the
    configuration (index.html) and the PWA area (pwa/index.html). */
-(function () {
+(() => {
 	'use strict';
 
 	const KEY = 'recupero-entered';
@@ -15,7 +15,7 @@
 	   it and whether the saved configuration (an answer of /api/config) has
 	   it. Without the required ones the worker plans nothing. */
 	function setupSteps(file) {
-		const instance = (file && file.instance) || {};
+		const instance = file?.instance || {};
 		const step = (id, page, required, done) => ({ id: id, page: page, required: required, done: done });
 		return [
 			step('account', 'accounts', true, some(instance.accounts)),
@@ -26,7 +26,7 @@
 				true,
 				some(instance.calendars, (c) => c.role === 'target'),
 			),
-			step('contexts', 'contexts', false, some(instance.planning && instance.planning.contexts)),
+			step('contexts', 'contexts', false, some(instance.planning?.contexts)),
 		];
 	}
 

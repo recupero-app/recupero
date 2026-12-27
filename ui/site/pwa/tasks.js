@@ -4,7 +4,7 @@
    on to the worker; the worker reads and writes the to-do with the
    account's credentials, which never reach the browser. A to-do is written
    only when its Save button is pressed, never on its own. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -200,9 +200,7 @@
 	function estimateNow(effective) {
 		const eff = effective || {};
 		if (!Number.isInteger(eff.estimate_minutes)) return t('tasks_none');
-		const from = Object.prototype.hasOwnProperty.call(ESTIMATE_SOURCES, eff.estimate_source)
-			? ESTIMATE_SOURCES[eff.estimate_source]
-			: null;
+		const from = Object.hasOwn(ESTIMATE_SOURCES, eff.estimate_source) ? ESTIMATE_SOURCES[eff.estimate_source] : null;
 		return formatMinutes(eff.estimate_minutes) + (from ? ' (' + t(from) + ')' : '');
 	}
 
@@ -297,8 +295,8 @@
 
 	/* The ids offered for contexts and rhythms, from the saved configuration. */
 	function choices(instance) {
-		const planning = (instance && instance.planning) || {};
-		const ids = (list) => (Array.isArray(list) ? list.map((x) => x && x.id).filter(Boolean) : []);
+		const planning = instance?.planning || {};
+		const ids = (list) => (Array.isArray(list) ? list.map((x) => x?.id).filter(Boolean) : []);
 		return { contexts: ids(planning.contexts), rhythms: ids(planning.rhythms) };
 	}
 
@@ -601,7 +599,7 @@
 		}
 		if (focused) restoreFocus(node.item, focused);
 		const key = refusal(status);
-		const detail = data && data.error ? data.error + (data.path ? ' (' + data.path + ')' : '') : String(status);
+		const detail = data?.error ? data.error + (data.path ? ' (' + data.path + ')' : '') : String(status);
 		out.replaceChildren(
 			el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
 				t(key, { message: detail }),
@@ -626,7 +624,7 @@
 			task.start ? [t('tasks_start'), RC.dates.el(task.start, dateText(task.start))] : null,
 			task.priority ? [t('tasks_priority'), String(task.priority)] : null,
 			task.estimate_minutes ? [t('tasks_estimate_app'), formatMinutes(task.estimate_minutes)] : null,
-			task.categories && task.categories.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
+			task.categories?.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
 			task.parent ? [t('tasks_parent'), parent ? parent.task.title : task.parent] : null,
 			[t('tasks_source'), task.source],
 		].filter(Boolean);
@@ -724,7 +722,7 @@
 							: 'tasks_block_failed';
 		out.replaceChildren(
 			el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
-				t(key, { message: (data && data.error) || String(status) }),
+				t(key, { message: data?.error || String(status) }),
 				status === 409 || status === 404 ? RC.button(t('tasks_reload'), () => load()) : null,
 			]),
 		);
@@ -886,7 +884,7 @@
 					? t('tasks_offline')
 					: status === 503
 						? t('tasks_not_read')
-						: t('worker_unreachable', { message: (data && data.error) || status });
+						: t('worker_unreachable', { message: data?.error || status });
 			const hint = status === 503 ? setupHint() : null;
 			if (hint) message.replaceChildren(hint);
 			else RC.message(message, text, status === 503 ? 'warn' : 'error');

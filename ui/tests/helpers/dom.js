@@ -144,7 +144,8 @@ class Element {
 	}
 
 	addEventListener(type, listener) {
-		(this.listeners[type] = this.listeners[type] || []).push(listener);
+		this.listeners[type] = this.listeners[type] || [];
+		this.listeners[type].push(listener);
 	}
 
 	removeEventListener(type, listener) {
@@ -182,7 +183,7 @@ function createDocument() {
 	document.documentElement = { dataset: {} };
 	document.currentScript = null;
 	document.createElement = (tag) => new Element(tag);
-	document.createElementNS = (ns, tag) => new Element(tag);
+	document.createElementNS = (_ns, tag) => new Element(tag);
 	document.createTextNode = (text) => new Text(text);
 	document.getElementById = (id) => document.querySelector('[id="' + id + '"]');
 	document.dispatchEvent = (event) => document.fire(event.type, event);

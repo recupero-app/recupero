@@ -12,7 +12,7 @@ const example = path.join(ui, '..', 'deploy', 'instance.example.json');
 global.CSS = { escape: (s) => s };
 global.sessionStorage = { getItem: () => null, setItem() {} };
 const listeners = [];
-global.document = { addEventListener: (n, f) => listeners.push(f), getElementById: () => null };
+global.document = { addEventListener: (_n, f) => listeners.push(f), getElementById: () => null };
 global.window = global;
 global.RC = {
 	t: (k) => k,
@@ -42,8 +42,6 @@ function fakeForm(fields) {
 	return { querySelectorAll: (sel) => els[/name="(.*)"/.exec(sel)[1]] || [], querySelector: () => null };
 }
 const get = (o, p) => p.split('.').reduce((v, k) => (v == null ? undefined : v[k]), o);
-// What serde reads: null and absent are the same for Option fields.
-const norm = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x === null ? undefined : x)));
 
 function check(instance, name) {
 	RC.config.instance = instance;

@@ -155,6 +155,7 @@ for (const [name, browserType] of ENGINES) {
 					content: box(document.querySelector('.rc-content')),
 					last: box(items[items.length - 1]),
 					version: box(document.getElementById('rc-version')),
+					// biome-ignore lint/performance/useDomNodeTextContent: the text as it is shown, with its line breaks.
 					text: document.getElementById('rc-version').innerText,
 					scrollWidth: document.documentElement.scrollWidth,
 					innerWidth: window.innerWidth,
@@ -203,8 +204,8 @@ for (const [name, browserType] of ENGINES) {
 				}),
 			);
 			assert.equal(boxes.length, 6, `${width}px: two windows on Monday, one on Tuesday`);
-			const froms = boxes.filter((b, i) => i % 2 === 0);
-			const tos = boxes.filter((b, i) => i % 2 === 1);
+			const froms = boxes.filter((_b, i) => i % 2 === 0);
+			const tos = boxes.filter((_b, i) => i % 2 === 1);
 			froms.forEach((b) => assert.ok(Math.abs(b.left - froms[0].left) <= 1, `${width}px: ${b.label} lines up`));
 			tos.forEach((b) => assert.ok(Math.abs(b.left - tos[0].left) <= 1, `${width}px: ${b.label} lines up`));
 			assert.ok(froms[1].top > froms[0].top + 10, `${width}px: the second window is on a row of its own`);
@@ -519,7 +520,7 @@ for (const [name, browserType] of ENGINES) {
 				scrollWidth: document.documentElement.scrollWidth,
 				innerWidth: window.innerWidth,
 				unnamed: [...document.querySelectorAll('details.rc-task[open] input, details.rc-task[open] select')].filter(
-					(el) => !(el.labels && el.labels.length) && !el.getAttribute('aria-label'),
+					(el) => !el.labels?.length && !el.getAttribute('aria-label'),
 				).length,
 				outside: [...document.querySelectorAll('details.rc-task[open] input, details.rc-task[open] select')].filter(
 					(el) =>
@@ -952,7 +953,7 @@ for (const [name, browserType] of ENGINES) {
 		];
 		for (const field of fields) assert.equal(await page.locator(`[name=${field}]`).count(), 1, `field ${field}`);
 		assert.equal(await page.locator('select[name=priority]').count(), 1, 'priority is a list');
-		const ntfy = () => page.evaluate(() => (window.RC.config.instance.notifications || {}).ntfy);
+		const ntfy = () => page.evaluate(() => window.RC.config.instance.notifications?.ntfy);
 
 		assert.equal(await ntfy(), undefined, 'nothing written by looking');
 		await page.locator('input[name=send_notifications]').check();

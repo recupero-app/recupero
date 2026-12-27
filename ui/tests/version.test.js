@@ -48,7 +48,7 @@ global.document = {
 global.RC = {
 	texts: texts,
 	t: (key, vars) =>
-		(Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, name) =>
+		(Object.hasOwn(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, name) =>
 			vars && name in vars ? String(vars[name]) : m,
 		),
 	el: element,

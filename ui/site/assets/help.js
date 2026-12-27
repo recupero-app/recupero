@@ -3,7 +3,7 @@
    The hints are part of this site; the only thing outside it is the link to
    the documentation at the end, and nothing is loaded from there unless it
    is followed. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
