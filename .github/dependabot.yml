@@ -25,12 +25,12 @@ updates:
           - "*"
 
   # Cargo tools the workflows install (.github/tools/Cargo.toml). The exact
-  # versions are raised, never widened, so the installs follow each update.
+  # versions are exact (=x.y.z); the default strategy, `auto`, raises them,
+  # so the installs follow each update.
   - package-ecosystem: cargo
     directory: /.github/tools
     schedule:
       interval: weekly
-    versioning-strategy: increase
     commit-message:
       prefix: ci
       include: scope
@@ -39,8 +39,11 @@ updates:
         patterns:
           - "*"
 
+  # The base images, and the hadolint image the lint workflow runs.
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /.github/hadolint
     schedule:
       interval: weekly
     commit-message:
