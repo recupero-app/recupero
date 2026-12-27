@@ -172,6 +172,8 @@
 	"preview_calendar_made": "Temporary calendar: {path}, deleted at {expires}.",
 	"preview_calendar_failed": "No temporary calendar: {message}",
 	"preview_discard_calendar": "Delete temporary calendar",
+	"preview_discarded": "Temporary calendar deleted.",
+	"preview_discard_failed": "The temporary calendar could not be deleted: {message}",
 	"preview_source_draft": "Planning with your unsaved changes.",
 	"preview_source_file": "Planning with the saved instance.json.",
 	"preview_tasks": "Tasks",
