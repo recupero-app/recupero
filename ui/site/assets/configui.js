@@ -1626,10 +1626,6 @@
 			return;
 		}
 		if (!RC.config.instance) return;
-		if (RC.page === 'accounts') {
-			const { status, data } = await RC.api('GET', '/api/status');
-			if (status === 200) RC.status = data;
-		}
 		const forms = Array.from(main.querySelectorAll('form[data-mdp-form]'));
 		// Nothing is edited over a file that cannot be read.
 		if (RC.config.broken) {
@@ -1649,6 +1645,11 @@
 		if (!RC.config.file.exists && RC.page === 'accounts') {
 			// Below the page's hints, if help.js has put them up already.
 			(main.querySelector('#rc-help') || main.querySelector('h1')).after(RC.el('p', { class: 'rc-msg rc-info', text: t('no_config') }));
+		}
+		if (RC.page === 'accounts') {
+			// After the forms are bound, so a slow worker holds nothing up.
+			const { status, data } = await RC.api('GET', '/api/status');
+			if (status === 200) RC.status = data;
 		}
 		if (spec.some((section) => section.fields.some((f) => f.categories))) {
 			// Asked for after the forms are bound, so a slow or absent worker

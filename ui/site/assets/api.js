@@ -286,6 +286,19 @@
 
 	RC.session = { auth: 'totp', authenticated: false, csrf: null };
 
+	// Several requests of a start may answer 401: go to the login once.
+	let leaving = false;
+	function toLogin() {
+		if (leaving) return;
+		leaving = true;
+		window.location.href = RC.loginUrl;
+	}
+
+	// The scripts run before the page library has loaded its own.
+	const parsed = document.readyState === 'interactive'
+		? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+		: Promise.resolve();
+
 	RC.api = async function (method, path, body, extraHeaders) {
 		const headers = Object.assign({}, extraHeaders);
 		if (method !== 'GET') {
@@ -318,9 +331,7 @@
 		} finally {
 			clearTimeout(timer);
 		}
-		if (response.status === 401 && RC.page !== 'login') {
-			window.location.href = RC.loginUrl;
-		}
+		if (response.status === 401 && RC.page !== 'login') toLogin();
 		return { status: response.status, data: data };
 	};
 
@@ -356,8 +367,9 @@
 	// Why the settings could not be loaded; null once they are.
 	RC.loadError = null;
 
-	RC.loadConfig = async function () {
-		const result = await RC.api('GET', '/api/config');
+	/* `pending` is a request for the configuration already on its way. */
+	RC.loadConfig = async function (pending) {
+		const result = await (pending || RC.api('GET', '/api/config'));
 		const { status, data } = result;
 		if (status !== 200) {
 			RC.loadError = result;
@@ -639,9 +651,14 @@
 	}
 
 	RC.ready = (async function () {
+		// Asked for together; each is used only when its turn comes.
+		const sessionAnswer = RC.api('GET', '/api/session');
+		const configAnswer = RC.page === 'login' && RC.area === 'settings' ? null : RC.api('GET', '/api/config');
+		await parsed;
+		RC.setLanguage(window.RecuperoLanguages || RC.languages);
 		await RC.loadTexts();
 		translateShell();
-		const session = await RC.api('GET', '/api/session');
+		const session = await sessionAnswer;
 		const { status, data } = session;
 		if (status === 200 && data) RC.session = data;
 		// Not reachable (offline): stay on the page, which says so, rather
@@ -653,12 +670,14 @@
 			return;
 		}
 		if (RC.session.auth !== 'none' && !RC.session.authenticated) {
-			if (RC.page !== 'login' || RC.area !== 'settings') window.location.href = RC.loginUrl;
+			if (RC.page !== 'login' || RC.area !== 'settings') toLogin();
 			return;
 		}
 		const first = window.RecuperoEntry.firstPage(sessionStorage);
 		if (RC.page === 'login' && RC.area === 'settings') return;
-		const file = await RC.loadConfig();
+		const file = await RC.loadConfig(configAnswer);
+		// Unsaved changes are known now; the bar does not wait for the page.
+		if (RC.config.dirty) RC.renderBar();
 		// A visit starts in the PWA area once the setup is complete, else on
 		// the Status page. Later in the visit both can be opened.
 		const complete = !window.RecuperoEntry.missingStep(file);
