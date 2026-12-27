@@ -149,6 +149,20 @@
 		input.focus();
 	};
 
+	/* A list as a table with a head, so that every value has its column's
+	   name; narrow screens show that name before the value. A list of
+	   buttons is the row's actions. */
+	function listTable(heads, rows) {
+		return el('table', { class: 'rc-list' }, [
+			el('thead', {}, [el('tr', {}, heads.map((key) => el('th', { scope: 'col' }, [t(key)])))]),
+			el('tbody', {}, rows.map((values) => el('tr', {}, values.map((value, i) => el(i ? 'td' : 'th', {
+				scope: i ? null : 'row',
+				class: Array.isArray(value) ? 'rc-row-actions' : null,
+				'data-label': Array.isArray(value) ? null : t(heads[i]),
+			}, Array.isArray(value) ? value : [value]))))),
+		]);
+	}
+
 	/* `account`: the id the found calendars are remembered under, for the
 	   pickers of the task lists and calendars page. */
 	async function runTest(root, request, account) {
@@ -170,12 +184,12 @@
 		if (account) RC.configui.collections.remember(account, data.collections);
 		root.replaceChildren(
 			el('p', { class: 'rc-msg rc-ok', text: t('connection_ok') }),
-			el('h3', { text: t('collections') }),
-			el('table', { class: 'rc-list' }, [el('tbody', {}, data.collections.map((c) => el('tr', {}, [
-				el('td', {}, [el('code', { text: c.path })]),
-				el('td', { text: c.name || '' }),
-				el('td', { text: [c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', ') }),
-			])))]),
+			el('h2', { text: t('collections') }),
+			listTable(['head_path', 'head_name', 'head_contains'], data.collections.map((c) => [
+				el('code', { text: c.path }),
+				c.name || '',
+				[c.tasks ? t('tasks') : '', c.events ? t('events') : ''].filter(Boolean).join(', '),
+			])),
 		);
 	}
 
@@ -336,10 +350,11 @@
 				body.appendChild(node);
 			});
 			const outside = range && (key < range[0] || key > range[1]);
+			if (key === today) head.setAttribute('aria-current', 'date');
 			grid.appendChild(el('div', { class: 'rc-day' + (key === today ? ' rc-today' : '') + (outside ? ' rc-outside' : '') }, [head, body]));
 		});
 
-		return [enlargeable(el('div', { class: 'rc-week-scroll' }, [grid])), legend(keys.flatMap((key) => days[key] || []))];
+		return [enlargeable(el('div', { class: 'rc-week-scroll', role: 'region', tabindex: '0', 'aria-label': t('preview_week') }, [grid])), legend(keys.flatMap((key) => days[key] || []))];
 	}
 
 	/* The week grid in the wrapper and with the button markdown-pages.js
@@ -433,14 +448,13 @@
 				.forEach(([key, e]) => { (days[key] = days[key] || []).push(e); });
 			const keys = Object.keys(days).sort();
 			if (!keys.length) return [el('p', { class: 'rc-muted', text: t('preview_nothing') })];
-			return [el('ol', { class: 'rc-agenda' }, keys.map((key) => el('li', { class: key === first ? 'rc-today' : '' }, [
+			const now = RC.dates.key(new Date().toISOString(), tz);
+			return [el('ol', { class: 'rc-agenda' }, keys.map((key) => el('li', { class: key === first ? 'rc-today' : '', 'aria-current': key === now ? 'date' : null }, [
 				RC.dates.el(key, RC.dates.calendar(key, { weekday: 'short', day: 'numeric', month: 'short' })),
 				el('ul', {}, days[key].map((e) => {
-					// The chip shows the start; the time span is read out and in the tooltip.
 					const when = RC.dates.span(e.start, e.end, tz);
-					return el('li', { class: 'rc-chip ' + e.cls, title: when + ': ' + e.title }, [
-						el('span', { class: 'rc-sr', text: when + ': ' }),
-						el('time', { datetime: e.start, 'aria-hidden': 'true', text: RC.dates.allDay(e.start, e.end, tz) ? t('all_day') : RC.dates.clock(e.start, tz) }),
+					return el('li', { class: 'rc-chip ' + e.cls }, [
+						el('time', { datetime: e.start, text: when }),
 						' ' + e.title,
 					]);
 				})),
@@ -518,11 +532,11 @@
 				}
 			}
 			out.push(...planView(data, instance));
-			out.push(el('h2', { text: t('preview_tasks') }), el('table', { class: 'rc-list' }, [el('tbody', {}, data.tasks.map((task) => el('tr', {}, [
-				el('td', { text: task.title }),
-				el('td', { text: t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : '') }),
-				el('td', { text: task.planned_minutes + ' min' }),
-			])))]));
+			out.push(el('h2', { text: t('preview_tasks') }), listTable(['head_task', 'head_outcome', 'head_planned'], data.tasks.map((task) => [
+				task.title,
+				t('outcome_' + task.outcome) + (task.overdue ? ', ' + t('overdue') : ''),
+				task.planned_minutes + ' min',
+			])));
 			result.replaceChildren(...out);
 		};
 		const run = el('button', { type: 'button', text: t('preview_run'), onclick: RC.busy(plan) });
@@ -596,18 +610,18 @@
 			return null;
 		};
 		const read = (name) => get('/api/backups/' + encodeURIComponent(name));
-		const rows = data.map((backup) => el('tr', {}, [
-			el('td', {}, [RC.timeEl(backup.created)]),
-			el('td', {}, [el('code', { text: backup.name })]),
-			el('td', { class: 'rc-row-actions' }, [
+		const rows = data.map((backup) => [
+			RC.timeEl(backup.created),
+			el('code', { text: backup.name }),
+			[
 				RC.button(t('view'), RC.busy(async () => {
 					const b = await read(backup.name);
-					if (b) detail.replaceChildren(el('h3', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
+					if (b) detail.replaceChildren(el('h2', { text: backup.name }), el('pre', { class: 'rc-diff', text: b.text }));
 				})),
 				RC.button(t('compare'), RC.busy(async () => {
 					const b = await read(backup.name);
 					const current = b && await get('/api/config');
-					if (current) detail.replaceChildren(el('h3', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
+					if (current) detail.replaceChildren(el('h2', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
 				})),
 				RC.button(t('restore'), RC.busy(async () => {
 					const lost = RC.config.dirty ? ' ' + t('confirm_restore_draft', { count: RC.changes().length }) : '';
@@ -622,7 +636,8 @@
 						RC.config.broken = null;
 						RC.renderBar();
 						await views.history(root);
-						root.appendChild(el('p', { class: 'rc-msg rc-ok', role: 'status', text: t('restored') }));
+						root.appendChild(el('p', { class: 'rc-msg rc-ok', text: t('restored') }));
+						RC.say(t('restored'));
 					} else {
 						RC.failed(detail, 'not_restored', restored);
 					}
@@ -633,9 +648,11 @@
 					if (deleted.status >= 200 && deleted.status < 300) await views.history(root);
 					else RC.failed(detail, 'not_deleted', deleted);
 				})),
-			]),
-		]));
-		root.replaceChildren(el('table', { class: 'rc-list' }, [el('tbody', {}, rows)]), detail);
+			],
+		]);
+		// Every row has the same buttons: their names say which backup.
+		rows.forEach(([, , buttons], i) => buttons.forEach((button) => button.setAttribute('aria-label', button.textContent + ': ' + RC.time(data[i].created))));
+		root.replaceChildren(listTable(['head_created', 'head_file', 'actions'], rows), detail);
 	};
 
 	/* ---------- login ---------- */
