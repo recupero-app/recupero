@@ -1,5 +1,6 @@
 //! Recupero: a self-hosted calendar assistant.
 
+mod account;
 mod api;
 mod api_key;
 mod blocks;
