@@ -275,7 +275,7 @@ console.log('hours ok');
 	const offline = C.categoryChoices(['Kunde']);
 
 	// Assert
-	assert.strictEqual(byField('contexts', 0, 'task_categories').categories, 'many');
+	assert.strictEqual(byField('contexts', 0, 'to-do_categories').categories, 'many');
 	assert.strictEqual(byField('contexts', 0, 'event_categories').categories, 'many');
 	assert.strictEqual(byField('categories', 0, 'name').categories, 'one');
 	assert.deepStrictEqual(sorted, ['alpha', 'Beta', 'work-2', 'work-10', 'Zeta']);

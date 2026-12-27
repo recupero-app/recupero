@@ -261,7 +261,7 @@ for (const [name, browserType] of ENGINES) {
 		assert.ok(!(await box.isChecked()), 'the second is not');
 		await box.check();
 		assert.match(await page.locator('.rc-move-note').textContent(), /Default is active in first/);
-		await page.getByRole('button', { name: 'Yes, make this the default' }).focus();
+		await page.getByRole('button', { name: 'Make this context the default' }).focus();
 		await page.keyboard.press('Enter');
 		assert.ok(await box.evaluate((el) => el === document.activeElement), 'focus back on the checkbox');
 		await apply.click();
@@ -387,7 +387,7 @@ for (const [name, browserType] of ENGINES) {
 		assert.match(described, /^e\.g\. 30 min, 1 h 30 min or PT1H30M · /, 'the format is visible');
 		assert.match(await first.locator('.rc-task-fields').textContent(), /Not set \(now: work\)/);
 		assert.equal(await first.getByLabel('Estimate', { exact: true }).inputValue(), '');
-		assert.match(await first.locator('.rc-task-fields').textContent(), /Applies now: 2 h \(from X-ESTIMATED-DURATION\)/);
+		assert.match(await first.locator('.rc-task-fields').textContent(), /Applies now: 2 h \(from the estimate in the to-do app\)/);
 
 		// Editing writes nothing; a wrong value is refused here.
 		await first.getByLabel('Splitting').selectOption('always');
@@ -492,7 +492,7 @@ for (const [name, browserType] of ENGINES) {
 		const saved = Object.assign({}, WITH_BLOCKS[0], { etag: '"v2"', controls: { min_part_minutes: 45 } });
 		const { browser, page } = await taskPage(browserType, (route) => route.fulfill({ json: saved }), WITH_BLOCKS);
 		t.after(() => browser.close());
-		assert.equal(await page.title(), 'Tasks | Recupero');
+		assert.equal(await page.title(), 'To-dos | Recupero');
 		const levels = await page.evaluate(() => [...document.querySelectorAll('main h1, main h2, main h3')].map((h) => Number(h.tagName[1])));
 		assert.ok(levels[0] === 1 && levels.every((level, i) => !i || level <= levels[i - 1] + 1), `heading order: ${levels}`);
 
@@ -669,7 +669,7 @@ for (const [name, browserType] of ENGINES) {
 		const page = await browser.newPage();
 		await page.goto(`${url}?page=notifications`);
 		await page.locator('input[name=server_url]').waitFor();
-		const fields = ['send_notifications', 'server_url', 'topic', 'token_secret_file', 'priority', 'task_titles_in_messages',
+		const fields = ['send_notifications', 'server_url', 'topic', 'token_secret_file', 'priority', 'to-do_titles_in_messages',
 			'no_time', 'late', 'put_off', 'other_conflicts', 'errors', 'block_starts_soon', 'minutes_before_a_block'];
 		for (const field of fields) assert.equal(await page.locator(`[name=${field}]`).count(), 1, `field ${field}`);
 		assert.equal(await page.locator('select[name=priority]').count(), 1, 'priority is a list');
@@ -791,7 +791,7 @@ for (const [name, browserType] of ENGINES) {
 			await list.waitFor();
 			const at = `${width}px`;
 
-			assert.equal(await page.locator('h3', { hasText: 'Deferred tasks' }).count(), 1, `${at}: a heading`);
+			assert.equal(await page.locator('h3', { hasText: 'Deferred to-dos' }).count(), 1, `${at}: a heading`);
 			const items = await list.locator('li').allTextContents();
 			assert.deepEqual(items, [
 				'Sort the photos of the whole year with a rather long title that has to wrap – not planned: no free time in the horizon, or it starts after it',

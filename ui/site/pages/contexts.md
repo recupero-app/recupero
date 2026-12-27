@@ -21,7 +21,7 @@ Sunday = ___
 Calendars = ___
 Event categories = ___
 Task lists = ___
-Task categories = ___
+To-do categories = ___
 Rhythm = ___
 [[ Apply context ]]
 :::

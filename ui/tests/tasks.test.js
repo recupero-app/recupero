@@ -314,8 +314,8 @@ test('a cleared estimate is sent as null, so the worker removes it', () => {
 test('the estimate that applies now names where it comes from', () => {
 	const cases = [
 		['recupero', 90, '1 h 30 min (set here)'],
-		['estimated-duration', 60, '1 h (from X-ESTIMATED-DURATION)'],
-		['duration', 45, '45 min (from DURATION)'],
+		['estimated-duration', 60, '1 h (from the estimate in the to-do app)'],
+		['duration', 45, '45 min (from the duration in the to-do app)'],
 		['category', 20, '20 min (from its category)'],
 		['default', 30, '30 min (default)'],
 		['something-new', 30, '30 min'],

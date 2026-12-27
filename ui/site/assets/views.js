@@ -200,7 +200,7 @@
 
 	views.collections = function (root) {
 		const accounts = (RC.config.instance.accounts || []);
-		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('find_collections', { account: a.id }), RC.busy(() => views.caldavTest(a))))));
+		root.replaceChildren(el('div', { class: 'rc-actions' }, accounts.map((a) => RC.button(t('picker_find', { account: a.id }), RC.busy(() => views.caldavTest(a))))));
 	};
 
 	/* ---------- preview ---------- */
@@ -627,7 +627,7 @@
 						RC.failed(detail, 'not_restored', restored);
 					}
 				})),
-				RC.button(t('remove'), RC.busy(async () => {
+				RC.button(t('delete_backup'), RC.busy(async () => {
 					if (!window.confirm(t('confirm_delete', { name: backup.name }))) return;
 					const deleted = await RC.api('DELETE', '/api/backups/' + encodeURIComponent(backup.name));
 					if (deleted.status >= 200 && deleted.status < 300) await views.history(root);
