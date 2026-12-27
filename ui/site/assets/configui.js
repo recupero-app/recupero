@@ -88,12 +88,14 @@
 		return day;
 	}
 
+	const rhythmText = (r) => t('rhythm_item', { id: r.id, work: r.work_minutes, rest: r.break_minutes });
+
 	/* Minutes as hours and minutes: 390 → "6h 30m". */
 	function formatDuration(total) {
 		const h = Math.floor(total / 60);
 		const m = total % 60;
-		if (!h) return m + 'm';
-		return m ? h + 'h ' + m + 'm' : h + 'h';
+		if (!h) return t('short_minutes', { m: m });
+		return m ? t('short_hours_minutes', { h: h, m: m }) : t('short_hours', { h: h });
 	}
 
 	/* A week's hours in a few words: days in a row with the same windows
@@ -319,7 +321,7 @@
 			],
 		}, {
 			list: 'planning.rhythms', key: 'id',
-			label: (r) => r.id + ' – ' + r.work_minutes + '/' + r.break_minutes + ' min',
+			label: (r) => rhythmText(r),
 			templates: RHYTHM_TEMPLATES,
 			fields: [
 				{ name: 'id', key: 'id', required: true, check: checkId, unique: true },
@@ -338,7 +340,7 @@
 				{ name: 'way_back', key: 'return', type: 'bool', fallback: true },
 			],
 		}, {
-			list: 'planning.travel.places', key: 'location', label: (p) => p.location + ' – ' + p.minutes + ' min',
+			list: 'planning.travel.places', key: 'location', label: (p) => t('place_item', { location: p.location, minutes: p.minutes }),
 			fields: [
 				{ name: 'location', key: 'location', required: true, unique: fold },
 				int('minutes', 'minutes', 0, 480, { required: true }),
@@ -835,7 +837,7 @@
 		if (rhythms.length) {
 			const id = input.id + '-rhythms';
 			const select = RC.el('select', { id: id, onchange: () => { if (select.value) set(select.value); } },
-				[RC.el('option', { value: '', text: t('rhythm_choose') })].concat(rhythms.map((r) => RC.el('option', { value: r.id, text: r.id + ' – ' + r.work_minutes + '/' + r.break_minutes + ' min' }))));
+				[RC.el('option', { value: '', text: t('rhythm_choose') })].concat(rhythms.map((r) => RC.el('option', { value: r.id, text: rhythmText(r) }))));
 			select.value = rhythms.some((r) => r.id === value) ? value : '';
 			parts.push(RC.el('label', { for: id, text: t('rhythm_label') }), select);
 		}
@@ -1115,7 +1117,7 @@
 		add.disabled = windows.length > 0 && lastEnd >= 1440;
 
 		const budget = RC.el('td', { class: 'rc-day-budget', 'data-label': t('hours_budget') }, windows.length ? [
-			RC.el('span', { class: 'rc-budget-fields' }, [hoursIn, RC.el('span', { 'aria-hidden': 'true', text: 'h' }), minutesIn, RC.el('span', { 'aria-hidden': 'true', text: 'm' })]),
+			RC.el('span', { class: 'rc-budget-fields' }, [hoursIn, RC.el('span', { 'aria-hidden': 'true', text: t('unit_hours') }), minutesIn, RC.el('span', { 'aria-hidden': 'true', text: t('unit_minutes') })]),
 		] : []);
 		hoursIn.addEventListener('change', sync);
 		minutesIn.addEventListener('change', sync);
