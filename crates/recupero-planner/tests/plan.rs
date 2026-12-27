@@ -333,6 +333,41 @@ fn daily_budget_counts_busy_time_and_blocks() {
 }
 
 #[test]
+fn busy_time_outside_the_working_hours_counts_toward_the_budget() {
+    let mut s = settings();
+    s.contexts = vec![weekdays("work", &[window((9, 0), (17, 0))], Some(480))];
+    let counted = |start, end| Busy {
+        budget_of: vec![0],
+        ..busy(start, end)
+    };
+    // Monday: two hours, one of them before work, and a dinner of three.
+    // Until midnight one more hour, the rest of it is Tuesday's.
+    let events = [
+        counted(at(4, 8, 0), at(4, 10, 0)),
+        counted(at(4, 18, 0), at(4, 21, 0)),
+        counted(at(4, 23, 0), at(5, 1, 0)),
+    ];
+    let mut t = task("t", 180);
+    t.split = Split::Yes { min_part: mins(30) };
+
+    let p = plan(&[t], &events, &s, at(4, 7, 0));
+
+    // 8 h - 6 h = 2 h left on Monday.
+    assert_eq!(
+        blocks(&p, "t"),
+        vec![(at(4, 10, 0), at(4, 12, 0)), (at(5, 9, 0), at(5, 10, 0))]
+    );
+    // Tuesday: 8 h - 1 h.
+    let mut long = task("long", 480);
+    long.split = Split::Yes { min_part: mins(30) };
+    let p = plan(&[long], &events[2..], &s, at(5, 0, 30));
+    assert_eq!(
+        blocks(&p, "long"),
+        vec![(at(5, 9, 0), at(5, 16, 0)), (at(6, 9, 0), at(6, 10, 0))]
+    );
+}
+
+#[test]
 fn blocks_count_toward_the_budget() {
     let mut s = settings();
     s.contexts = vec![weekdays("work", &[window((8, 0), (18, 0))], Some(120))];
