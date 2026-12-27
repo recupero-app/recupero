@@ -96,9 +96,27 @@ pub struct LedgerBlock {
     /// (see [`Ledger::record_sources`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// For a block of a repeating to-do, the run it was planned for
+    /// ([`Task::run`](recupero_caldav::Task::run)); it counts for no other.
+    /// None for blocks found again by their marker and for those written
+    /// before Recupero kept it, which count for the run a plan first sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
+/// The current run of each repeating to-do, by `UID`.
+pub type Runs<'a> = BTreeMap<&'a str, &'a str>;
+
 impl LedgerBlock {
+    /// Whether it was planned for an earlier run of its to-do than the
+    /// current one.
+    fn of_an_earlier_run(&self, runs: &Runs<'_>) -> bool {
+        matches!(
+            (&self.run, runs.get(self.task.as_str())),
+            (Some(then), Some(now)) if then != now
+        )
+    }
+
     #[must_use]
     pub fn key(&self) -> UnitKey {
         UnitKey {
@@ -309,6 +327,19 @@ impl Ledger {
         }
     }
 
+    /// Notes with each block of a repeating to-do the run it is for. A block
+    /// that has not begun at `now` is for the current one; the others keep
+    /// theirs.
+    pub fn record_runs(&mut self, runs: &Runs<'_>, now: Timestamp) {
+        for b in &mut self.blocks {
+            if (b.run.is_none() || b.start > now)
+                && let Some(run) = runs.get(b.task.as_str())
+            {
+                b.run = Some((*run).to_owned());
+            }
+        }
+    }
+
     /// Where to start reading the target calendar at `now`, so that
     /// [`reconcile_within`] sees which of the blocks that count as
     /// [spent](Ledger::spent) were deleted: the start of the earliest block
@@ -331,11 +362,16 @@ impl Ledger {
             .filter(move |b| b.task == task && b.start < now)
     }
 
-    /// Time spent per unit: the blocks that have ended.
+    /// Time spent per unit: the blocks that have ended, of a repeating to-do
+    /// those of its current run.
     #[must_use]
-    pub fn spent(&self, now: Timestamp) -> BTreeMap<UnitKey, SignedDuration> {
+    pub fn spent(&self, now: Timestamp, runs: &Runs<'_>) -> BTreeMap<UnitKey, SignedDuration> {
         let mut out: BTreeMap<UnitKey, SignedDuration> = BTreeMap::new();
-        for b in self.blocks.iter().filter(|b| b.end <= now) {
+        for b in self
+            .blocks
+            .iter()
+            .filter(|b| b.end <= now && !b.of_an_earlier_run(runs))
+        {
             *out.entry(b.key()).or_default() += b.end.duration_since(b.start);
         }
         out
@@ -343,9 +379,9 @@ impl Ledger {
 
     /// Time per unit by which its blocks were lengthened by hand.
     #[must_use]
-    pub fn extra(&self) -> BTreeMap<UnitKey, SignedDuration> {
+    pub fn extra(&self, runs: &Runs<'_>) -> BTreeMap<UnitKey, SignedDuration> {
         let mut out: BTreeMap<UnitKey, SignedDuration> = BTreeMap::new();
-        for b in &self.blocks {
+        for b in self.blocks.iter().filter(|b| !b.of_an_earlier_run(runs)) {
             let extra = b.extra();
             if extra.is_positive() {
                 *out.entry(b.key()).or_default() += extra;
@@ -811,6 +847,7 @@ fn adopt(
             written: (!fixed).then(|| end.duration_since(start)),
             travel,
             source: None,
+            run: None,
         });
     }
     adopted
@@ -1263,6 +1300,7 @@ fn create(
         written: Some(span.1.duration_since(span.0)),
         travel: key.travel.map(|l| leg_name(l).to_owned()),
         source: None,
+        run: None,
         uid,
     });
     Ok(())
@@ -1358,6 +1396,7 @@ mod tests {
             written: Some(end.duration_since(start)),
             travel: None,
             source: None,
+            run: None,
         }
     }
 
@@ -1483,7 +1522,7 @@ mod tests {
         assert_eq!(b.etag.as_deref(), Some("\"user\""));
         // Lengthened by half an hour: that is extra time for the task.
         assert_eq!(
-            l.extra()[&UnitKey::task("a")],
+            l.extra(&Runs::new())[&UnitKey::task("a")],
             SignedDuration::from_mins(30)
         );
     }
@@ -1520,7 +1559,7 @@ mod tests {
         let reach = in_berlin();
 
         let mut l = ledger(vec![b.clone()]);
-        assert_eq!(l.spent(ts(12, 0)).len(), 1);
+        assert_eq!(l.spent(ts(12, 0), &Runs::new()).len(), 1);
         let found = reconcile_within(&mut l, &[&e], &open, &none(), ts(12, 0), &reach);
         assert_eq!((found.changed, found.deleted, found.adopted), (1, 0, 0));
         assert_eq!(
@@ -1528,9 +1567,12 @@ mod tests {
             (berlin(5, 10, 0), berlin(5, 11, 30))
         );
         assert!(l.blocks[0].fixed);
-        assert!(l.spent(ts(12, 0)).is_empty(), "it is still to be done");
+        assert!(
+            l.spent(ts(12, 0), &Runs::new()).is_empty(),
+            "it is still to be done"
+        );
         assert_eq!(
-            l.extra()[&UnitKey::task("a")],
+            l.extra(&Runs::new())[&UnitKey::task("a")],
             SignedDuration::from_mins(30)
         );
         let again = reconcile_within(&mut l, &[&e], &open, &none(), ts(12, 0), &reach);
@@ -1637,7 +1679,7 @@ mod tests {
             assert_eq!(found.changed, 1, "edit {n}");
             assert!(l.blocks[0].fixed, "edit {n}");
             // Not lengthened: no extra time.
-            assert_eq!(l.extra(), BTreeMap::new(), "edit {n}");
+            assert_eq!(l.extra(&Runs::new()), BTreeMap::new(), "edit {n}");
         }
     }
 
@@ -1684,7 +1726,7 @@ mod tests {
         let left: Vec<&str> = l.blocks.iter().map(|b| b.task.as_str()).collect();
         assert_eq!(left, ["a", "c"]);
         assert_eq!(
-            l.spent(ts(9, 0))[&UnitKey::task("a")],
+            l.spent(ts(9, 0), &Runs::new())[&UnitKey::task("a")],
             SignedDuration::from_hours(1)
         );
     }
@@ -1726,7 +1768,7 @@ mod tests {
         assert_eq!(left, ["c", "d"]);
         // Past time needs no avoiding.
         assert_eq!(l.avoid, []);
-        let spent = l.spent(ts(18, 0));
+        let spent = l.spent(ts(18, 0), &Runs::new());
         assert!(!spent.contains_key(&UnitKey::task("a")));
         assert!(!spent.contains_key(&UnitKey::task("b")));
         assert_eq!(spent[&UnitKey::task("c")], SignedDuration::from_hours(1));

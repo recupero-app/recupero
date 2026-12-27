@@ -105,6 +105,12 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
     )
     .or_else(|| estimate(first("DURATION"), EstimateSource::Duration));
 
+    let (due, start) = (at("DUE")?, at("DTSTART")?);
+    let run = props
+        .iter()
+        .any(|p| p.name == "RRULE" || p.name == "RDATE")
+        .then(|| format!("{}/{}", run_date(start), run_date(due)));
+
     Ok(Some(Task {
         uid,
         href: href.to_owned(),
@@ -128,8 +134,9 @@ pub fn parse_task(href: &str, etag: Option<&str>, ics: &str) -> Result<Option<Ta
             })
             .map(|p| unescape_text(p.value.trim()))
             .find(|v| !v.is_empty()),
-        due: at("DUE")?,
-        start: at("DTSTART")?,
+        due,
+        start,
+        run,
         priority: first("PRIORITY")
             .and_then(|p| p.value.trim().parse::<u8>().ok())
             .filter(|p| (1..=9).contains(p)),
@@ -223,6 +230,17 @@ fn geo(property: Option<&Property>) -> Option<String> {
     property
         .map(|p| p.value.trim().to_owned())
         .filter(|v| !v.is_empty())
+}
+
+/// A date of [`Task::run`]. The same moment written differently, say in
+/// another time zone, is the same text.
+fn run_date(date: Option<DateValue>) -> String {
+    match date {
+        Some(DateValue::Date(date)) => date.to_string(),
+        Some(DateValue::Floating(time)) => time.to_string(),
+        Some(DateValue::Instant(time)) => time.to_string(),
+        None => String::new(),
+    }
 }
 
 /// A usable estimate: a positive duration. Anything else is ignored.
@@ -601,6 +619,29 @@ mod tests {
         for bad in ["", "P", "PT", "2H", "PT2", "P2H", "PT1D", "PTT1H", "P1.5H"] {
             assert_eq!(parse_duration(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_repeating_to_do_names_its_run_by_its_dates() {
+        let run = |lines: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:a\r\n{lines}END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            parse_task("/a.ics", None, &ics).unwrap().unwrap().run
+        };
+        let weekly = "DTSTART:20270104T080000Z\r\nDUE;VALUE=DATE:20270108\r\nRRULE:FREQ=WEEKLY\r\n";
+        assert_eq!(
+            run(weekly).as_deref(),
+            Some("2027-01-04T08:00:00Z/2027-01-08")
+        );
+        // The same moment in another time zone is the same run.
+        let zoned = weekly.replace(
+            "DTSTART:20270104T080000Z",
+            "DTSTART;TZID=Europe/Berlin:20270104T090000",
+        );
+        assert_eq!(run(&zoned), run(weekly));
+        assert_eq!(run("RDATE:20270111T080000Z\r\n").as_deref(), Some("/"));
+        assert_eq!(run("DUE:20270108T180000Z\r\n"), None);
     }
 
     #[test]

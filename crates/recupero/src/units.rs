@@ -753,6 +753,7 @@ mod tests {
             }),
             categories: Vec::new(),
             color: None,
+            run: None,
             list_color: None,
             controls: Controls::default(),
         }

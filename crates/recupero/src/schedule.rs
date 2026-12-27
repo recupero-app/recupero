@@ -244,7 +244,12 @@ impl Scheduler {
         let ledger = self.ledger.as_ref().unwrap_or(&empty);
         // Again: blocks may have been found again by their marker.
         let held = ledger.held(&sources);
-        let units = units(instance, &tz, tasks, &ledger.spent(now), &ledger.extra());
+        let runs: blocks::Runs<'_> = tasks
+            .iter()
+            .filter_map(|(_, t)| Some((t.uid.as_str(), t.run.as_deref()?)))
+            .collect();
+        let spent = ledger.spent(now, &runs);
+        let units = units(instance, &tz, tasks, &spent, &ledger.extra(&runs));
         let keys: BTreeMap<String, UnitKey> = units
             .iter()
             .map(|u| (u.task.uid.clone(), u.key.clone()))
@@ -310,6 +315,7 @@ impl Scheduler {
 
         if let Some(ledger) = &mut self.ledger {
             ledger.record_sources(&sources);
+            ledger.record_runs(&runs, now);
         }
         if let Some(ledger) = &self.ledger
             && self.persist
@@ -1230,6 +1236,7 @@ mod tests {
             estimate: None,
             categories: Vec::new(),
             color: None,
+            run: None,
             list_color: None,
             controls: Controls::default(),
         }
@@ -1353,6 +1360,7 @@ mod tests {
                 written: None,
                 travel: None,
                 source: None,
+                run: None,
             });
         }
         let mut meeting = event(
@@ -1362,7 +1370,12 @@ mod tests {
         meeting.href = "/c/main/meeting.ics".into();
         let settings = settings(&instance);
         let planned = |ledger: &Ledger| {
-            let tasks = planner_tasks(&instance, &tz, &refs, &ledger.spent(now));
+            let tasks = planner_tasks(
+                &instance,
+                &tz,
+                &refs,
+                &ledger.spent(now, &blocks::Runs::new()),
+            );
             let plan = planner::plan(&tasks, &[], &settings, now);
             names.map(|name| {
                 plan.blocks
@@ -1806,6 +1819,43 @@ mod tests {
         assert!(error.contains("HTTP 404"), "{error}");
         assert!(error.contains("blocks of its to-dos are kept"), "{error}");
         assert!(sync.error.unwrap().starts_with("task source \"first\""));
+    }
+
+    /// A weekly to-do of an hour with the dates of one run. Completing it,
+    /// some apps keep the object and its `UID` and move both dates on.
+    fn add_weekly(world: &World, start: &str, due: &str) {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+             UID:weekly\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:weekly\r\n\
+             DTSTART:{start}\r\nDUE:{due}\r\nRRULE:FREQ=WEEKLY\r\n\
+             X-ESTIMATED-DURATION:PT1H\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        );
+        world.stub.put("/first/", "weekly.ics", &ics);
+    }
+
+    #[test]
+    fn the_next_run_of_a_repeating_to_do_is_planned_in_full() {
+        // Arrange: the block of the first run has ended.
+        let mut world = World::new();
+        add_weekly(&world, "20270104T000000Z", "20270108T180000Z");
+        world.run(monday(7, 0));
+        let first = world.blocks("weekly");
+        assert_eq!(first.len(), 1);
+        world.run(first[0].end);
+
+        // Act: the run is completed, so the to-do moves on a week.
+        add_weekly(&world, "20270111T000000Z", "20270115T180000Z");
+        let next_monday = monday(7, 0) + SignedDuration::from_hours(7 * 24);
+        world.run(next_monday);
+
+        // Assert
+        let planned: SignedDuration = world
+            .blocks("weekly")
+            .iter()
+            .filter(|b| b.start >= next_monday)
+            .map(|b| b.end.duration_since(b.start))
+            .sum();
+        assert_eq!(planned, SignedDuration::from_hours(1));
     }
 
     #[test]
