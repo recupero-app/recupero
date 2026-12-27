@@ -622,6 +622,16 @@
 		datalist.replaceChildren(...sortAZ(f.options()).map((v) => RC.el('option', { value: v })));
 	}
 
+	/* A number field tells the browser the limits its check uses. The forms
+	   are novalidate, so the message stays the one from parse(). */
+	function attachLimits(form, f) {
+		if (f.type !== 'int') return;
+		const input = form.querySelector('[name="' + CSS.escape(f.name) + '"]');
+		if (!input) return;
+		Object.entries({ min: f.min, max: f.max, step: 1, inputmode: 'numeric' })
+			.forEach(([name, value]) => input.setAttribute(name, value));
+	}
+
 	/* ---------- categories: chosen from those on the server ---------- */
 
 	/* The categories to choose from: those found on the server
@@ -1282,7 +1292,7 @@
 			return typeof obj === 'object' && obj !== null ? obj : undefined;
 		};
 		fillForm(form, section, current() || {});
-		section.fields.forEach((f) => attachOptions(form, f));
+		section.fields.forEach((f) => { attachOptions(form, f); attachLimits(form, f); });
 		const apply = () => {
 			const before = current();
 			const copy = RC.clone(before) || {};
@@ -1451,7 +1461,7 @@
 			}
 			status.hidden = true;
 			cancel.hidden = true;
-			section.fields.forEach((f) => attachOptions(form, f));
+			section.fields.forEach((f) => { attachOptions(form, f); attachLimits(form, f); });
 		}
 
 		function render() {

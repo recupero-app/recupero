@@ -353,8 +353,9 @@
 		const yesNo = (value) => t(value ? 'yes' : 'tasks_no');
 		const durationInput = (name) => el('input', {
 			id: id(name), name: name, type: 'text', value: fields[name], inputmode: 'text', autocomplete: 'off', spellcheck: 'false',
-			placeholder: t('tasks_duration_placeholder'),
 		});
+		/* The format stays readable while something is typed. */
+		const durationField = (name, label, hint) => field(id(name), label, durationInput(name), t('tasks_duration_placeholder') + ' · ' + hint);
 		const effMinutes = (value) => (value === undefined || value === null ? t('tasks_none') : formatMinutes(value) + ' (' + icalDuration(value) + ')');
 		const contexts = withCurrent(state.choices.contexts, fields.context);
 		const rhythms = withCurrent(state.choices.rhythms, fields.rhythm);
@@ -369,7 +370,7 @@
 				['true', t('tasks_exclude_true')],
 				['false', t('tasks_exclude_false')],
 			])),
-			field(id('estimate_minutes'), t('tasks_estimate_control'), durationInput('estimate_minutes'), t('tasks_not_set_is', { now: estimateNow(eff) })),
+			durationField('estimate_minutes', t('tasks_estimate_control'), t('tasks_not_set_is', { now: estimateNow(eff) })),
 			field(id('context'), t('tasks_context'), select(id('context'), 'context', fields.context, [
 				['', t('tasks_not_set_now', { now: eff.context || t('tasks_none') })],
 			].concat(contexts.map((c) => [c, state.choices.contexts.includes(c) ? c : t('tasks_unknown_id', { id: c })])))),
@@ -379,13 +380,13 @@
 				['always', t('tasks_split_always')],
 				['false', t('tasks_split_false')],
 			]), t('tasks_split_hint')),
-			field(id('min_part_minutes'), t('tasks_min_part'), durationInput('min_part_minutes'), t('tasks_not_set_is', { now: effMinutes(eff.min_part_minutes) })),
-			field(id('max_part_minutes'), t('tasks_max_part'), durationInput('max_part_minutes'), t('tasks_max_part_hint')),
+			durationField('min_part_minutes', t('tasks_min_part'), t('tasks_not_set_is', { now: effMinutes(eff.min_part_minutes) })),
+			durationField('max_part_minutes', t('tasks_max_part'), t('tasks_max_part_hint')),
 			field(id('rhythm'), t('tasks_rhythm'), select(id('rhythm'), 'rhythm', fields.rhythm, [
 				['', t('tasks_not_set_now', { now: eff.rhythm || t('tasks_none') })],
 				['NONE', t('tasks_rhythm_none')],
 			].concat(rhythms.map((r) => [r, state.choices.rhythms.includes(r) ? r : t('tasks_unknown_id', { id: r })])))),
-			field(id('travel_minutes'), t('tasks_travel'), durationInput('travel_minutes'), t('tasks_not_set_is', { now: travel })),
+			durationField('travel_minutes', t('tasks_travel'), t('tasks_not_set_is', { now: travel })),
 			field(id('day'), t('tasks_day'), el('input', { id: id('day'), name: 'day', type: 'date', value: fields.day }), t('tasks_day_hint')),
 			el('div', { class: 'rc-task-field rc-task-window', role: 'group', 'aria-labelledby': id('window') }, [
 				el('span', { class: 'rc-task-label', id: id('window'), text: t('tasks_window') }),

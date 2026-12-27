@@ -623,6 +623,29 @@ fn only_allowed_hosts_are_answered_against_dns_rebinding() {
 }
 
 #[test]
+fn a_browser_reads_why_its_host_is_refused() {
+    let ui = start(false);
+    let host = Some("evil.test");
+    let browser = [("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")];
+    let (status, body) = ui.raw("GET", "/", host, &browser, "");
+    assert_eq!(status, 421);
+    assert!(body.starts_with("<!doctype html>"), "{body}");
+    assert!(body.contains("RECUPERO_WEB_ALLOWED_HOSTS"), "{body}");
+    assert!(!body.contains("evil.test"), "{body}");
+
+    for headers in [
+        &[][..],
+        &[("Accept", "application/json")],
+        &[("Accept", "*/*")],
+    ] {
+        let (status, body) = ui.raw("GET", "/api/session", host, headers, "");
+        assert_eq!(status, 421);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "host not allowed; see --allowed-hosts");
+    }
+}
+
+#[test]
 fn a_reverse_proxy_needs_its_public_name_on_the_list() {
     // The proxy passes the public name on as `Host` …
     let ui = start_with(false, &["ui.example.test"]).unwrap();
