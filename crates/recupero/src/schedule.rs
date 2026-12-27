@@ -24,6 +24,8 @@ use report::{busy_view, plan_view};
 use target::{UnitSets, save_ledger};
 
 // What the tests of this module use of its parts.
+#[cfg(all(test, feature = "sandbox-tests"))]
+use recupero_planner::Outcome;
 #[cfg(test)]
 use {
     jiff::civil::time,
