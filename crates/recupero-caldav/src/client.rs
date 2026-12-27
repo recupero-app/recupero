@@ -14,8 +14,7 @@ use crate::ical::parse_task;
 use crate::recur::parse_events_in;
 use crate::task::DateValue;
 use crate::xml::{
-    CALDAV, DAV, PROPFIND_ETAG, REPORT_VTODOS, Response, parse_multistatus_with_token,
-    report_vevents,
+    DAV, PROPFIND_ETAG, REPORT_VTODOS, Response, parse_multistatus_with_token, report_vevents,
 };
 
 /// Redirects followed per request, all on the same host.
@@ -158,19 +157,7 @@ impl<'a> Client<'a> {
     /// unparsed (`REPORT calendar-query`, RFC 4791, 7.8).
     pub fn vtodo_objects(&self, path: &str) -> Result<Vec<CalendarObject>, Error> {
         let responses = self.multistatus("REPORT", path, "1", REPORT_VTODOS)?;
-        Ok(responses
-            .iter()
-            .filter_map(|response| {
-                let data = response.text(CALDAV, "calendar-data")?;
-                Some(CalendarObject {
-                    href: self
-                        .resolve(&response.href)
-                        .unwrap_or_else(|_| response.href.clone()),
-                    etag: response.text(DAV, "getetag").map(str::to_owned),
-                    data: data.to_owned(),
-                })
-            })
-            .collect())
+        Ok(self.objects(&responses))
     }
 
     /// Reads the events of a collection that overlap `start..end`. The

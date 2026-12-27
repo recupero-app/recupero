@@ -98,18 +98,7 @@ impl Client<'_> {
                     report_vevent_etags(&utc_basic(start), &utc_basic(end))
                 }
             };
-            let responses = match self.multistatus("REPORT", path, "1", &body) {
-                Err(error) if error.is_server_error() => {
-                    delta.fallbacks.push(Fallback {
-                        request: "REPORT calendar-query",
-                        status: status_of(&error),
-                        object: None,
-                        instead: "listed by PROPFIND instead",
-                    });
-                    self.multistatus("PROPFIND", path, "1", PROPFIND_ETAG)?
-                }
-                other => other?,
-            };
+            let responses = self.query_or_list(path, &body, &mut delta.fallbacks)?;
             for response in responses {
                 let Ok(href) = self.resolve(&response.href) else {
                     continue;
@@ -290,8 +279,24 @@ impl Client<'_> {
         to: &str,
         fallbacks: &mut Vec<Fallback>,
     ) -> Result<Vec<String>, Error> {
-        let responses = match self.multistatus("REPORT", path, "1", &report_vevent_etags(from, to))
-        {
+        let responses = self.query_or_list(path, &report_vevent_etags(from, to), fallbacks)?;
+        Ok(responses
+            .iter()
+            .filter_map(|r| self.resolve(&r.href).ok())
+            .filter(|href| href != path)
+            .collect())
+    }
+
+    /// The answer to the `calendar-query` `body`; if the server fails on it
+    /// (HTTP 5xx), every member of the collection (`PROPFIND`) instead,
+    /// which `fallbacks` then tells.
+    fn query_or_list(
+        &self,
+        path: &str,
+        body: &str,
+        fallbacks: &mut Vec<Fallback>,
+    ) -> Result<Vec<Response>, Error> {
+        match self.multistatus("REPORT", path, "1", body) {
             Err(error) if error.is_server_error() => {
                 fallbacks.push(Fallback {
                     request: "REPORT calendar-query",
@@ -299,15 +304,10 @@ impl Client<'_> {
                     object: None,
                     instead: "listed by PROPFIND instead",
                 });
-                self.multistatus("PROPFIND", path, "1", PROPFIND_ETAG)?
+                self.multistatus("PROPFIND", path, "1", PROPFIND_ETAG)
             }
-            other => other?,
-        };
-        Ok(responses
-            .iter()
-            .filter_map(|r| self.resolve(&r.href).ok())
-            .filter(|href| href != path)
-            .collect())
+            other => other,
+        }
     }
 
     /// The calendar objects in a `multistatus` answer that carry data.
