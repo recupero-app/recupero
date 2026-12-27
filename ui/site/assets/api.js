@@ -69,12 +69,36 @@
 		return RC.el('button', { type: 'button', class: cls || 'secondary', text: text, onclick: onclick });
 	};
 
+	/* A screen reader announces changes of a live region that is there
+	   already, not one that arrives filled. So status messages are read out
+	   through this one, which stays in the page. */
+	let live;
+	function liveRegion() {
+		if (!live && typeof document !== 'undefined' && document.body) {
+			live = RC.el('p', { id: 'rc-live', class: 'rc-sr', role: 'status' });
+			document.body.appendChild(live);
+		}
+		return live;
+	}
+	liveRegion();
+
+	RC.say = function (text) {
+		const region = liveRegion();
+		if (!region) return;
+		// Emptied first, so that the same text is read again.
+		region.textContent = '';
+		setTimeout(() => { region.textContent = text; }, 100);
+	};
+
+	/* An error is an alert, which is announced as it arrives. */
 	RC.message = function (target, text, kind) {
-		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : 'status', text: text }));
+		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-' + (kind || 'info'), role: kind === 'error' ? 'alert' : null, text: text }));
+		if (kind !== 'error') RC.say(text);
 	};
 
 	RC.loading = function (target) {
-		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-info', role: 'status', 'aria-busy': 'true', text: RC.t('loading') }));
+		target.replaceChildren(RC.el('p', { class: 'rc-msg rc-info', 'aria-busy': 'true', text: RC.t('loading') }));
+		RC.say(RC.t('loading'));
 	};
 
 	/* Why a request failed, as a sentence with the next step. `result` is

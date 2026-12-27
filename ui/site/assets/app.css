@@ -422,6 +422,8 @@ time { font-family: var(--mono); font-size: 0.9em; }
 .mdp-enlarge-content > .rc-week-scroll { max-height: calc(100dvh - 6rem); margin: 0; }
 .rc-day-head { position: sticky; top: 0; z-index: 1; height: 3.1rem; text-align: center; padding: 0.3rem var(--space-1); font-size: var(--text-xs); color: var(--muted); background: var(--sunken); border-bottom: 1px solid var(--border); }
 .rc-day-head b { display: block; margin: 0.05rem auto 0; font-size: var(--text-base); line-height: 1.6rem; width: 1.7rem; color: var(--text); }
+label.rc-check:has(> input) { display: flex; gap: var(--space-1); width: fit-content; margin-top: 0.85rem; }
+.rc-week-scroll:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .rc-today .rc-day-head b { background: var(--primary); color: var(--on-primary); border-radius: 50%; }
 .rc-day-body { position: relative; background: repeating-linear-gradient(to bottom, var(--border) 0 1px, transparent 1px 48px); }
 .rc-entry { position: absolute; left: 3px; right: 3px; overflow: hidden; font-size: var(--text-xs); line-height: 1.2; padding: 2px 5px; border-radius: 5px;
@@ -456,7 +458,7 @@ time { font-family: var(--mono); font-size: 0.9em; }
 .rc-agenda > li > time { font-family: inherit; font-size: var(--text-sm); color: var(--muted); }
 .rc-agenda > li.rc-today > time { color: var(--primary-text); font-weight: 600; }
 .rc-agenda ul { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; padding: 0; margin: 0; }
-.rc-chip { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: 1.3; padding: 0.15rem var(--space-2);
+.rc-chip { margin: 0; max-width: 100%; overflow-wrap: anywhere; font-size: var(--text-xs); line-height: 1.3; padding: 0.15rem var(--space-2);
 	border-radius: 5px; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 20%, var(--surface)); }
 .rc-chip time { color: var(--muted-strong); }
 .rc-chip.rc-busy { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--busy) 22%, var(--surface)) 0 5px, var(--surface) 5px 9px); }
