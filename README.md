@@ -48,7 +48,10 @@ events into your calendar. It replans when something changes. What works:
   asks each task list and calendar for its change token, one small request
   each. Of what changed it fetches only the changed objects: the server
   lists them (`sync-collection`, RFC 6578), or else the `ETag`s are
-  compared, which finds deletions too. While it is quiet (outside the
+  compared, which finds deletions too. Where a task source has no configured
+  list, one request lists all of them, so a new list is found at the next
+  check. The calendar home holding the lists is looked up again every hour,
+  after an error and after a configuration change. While it is quiet (outside the
   working hours of every context, or after an hour without changes) it
   checks every `sync.quiet_interval_seconds` (default 300). After a change
   it waits until nothing more changed for `sync.debounce_seconds` (default

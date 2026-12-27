@@ -387,7 +387,13 @@ impl<'a> Client<'a> {
     /// Finds the user's calendars that can hold to-dos: principal, then
     /// calendar home, then its calendars (RFC 4791, 6.2.1; RFC 5397).
     pub fn task_lists(&self) -> Result<Vec<Collection>, Error> {
-        let mut lists = self.calendars()?;
+        self.task_lists_in(&self.home()?)
+    }
+
+    /// [`Client::task_lists`] in the calendar home `home`, as
+    /// [`Client::home`] found it: one request.
+    pub fn task_lists_in(&self, home: &str) -> Result<Vec<Collection>, Error> {
+        let mut lists = self.calendars_in(home)?;
         lists.retain(|c| c.supports_vtodo);
         Ok(lists)
     }
@@ -395,8 +401,11 @@ impl<'a> Client<'a> {
     /// Finds all of the user's calendars, whatever they hold, sorted by
     /// path.
     pub fn calendars(&self) -> Result<Vec<Collection>, Error> {
-        let home = self.home()?;
-        let responses = self.multistatus("PROPFIND", &home, "1", PROPFIND_COLLECTION)?;
+        self.calendars_in(&self.home()?)
+    }
+
+    fn calendars_in(&self, home: &str) -> Result<Vec<Collection>, Error> {
+        let responses = self.multistatus("PROPFIND", home, "1", PROPFIND_COLLECTION)?;
         let mut lists: Vec<Collection> =
             responses.iter().filter_map(|r| self.calendar(r)).collect();
         lists.sort_by(|a, b| a.href.cmp(&b.href));
