@@ -36,7 +36,7 @@ fn status_schema_file_is_current() {
 
 /// The schema versions that have been released. Add a version when it is
 /// released, together with its copy in `schema/released/`.
-const RELEASED: [(&str, u32); 2] = [("instance", 3), ("status", 2)];
+const RELEASED: [(&str, u32); 3] = [("instance", 3), ("instance", 4), ("status", 2)];
 
 #[test]
 fn every_released_version_has_its_frozen_schema() {

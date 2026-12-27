@@ -692,11 +692,15 @@ UPDATE_SCHEMA=1 cargo test -p recupero-config --test schema
 ```
 
 Released versions are frozen: [`schema/released/`](schema/released/) keeps
-the schema of every released version (`instance-v3`, `status-v2` since
+the schema of every released version (`instance-v4` and `status-v2` since
 0.1.0), and a test fails if the schema changes while `SCHEMA_VERSION` or
 `STATUS_SCHEMA_VERSION` still names a released version. Both schemas reject
 unknown keys, so any change, even a new optional key, needs the next
 version. Copy the new schema into `schema/released/` when it is released.
+
+`instance-v3` was frozen while 0.1.0 was being prepared and was used by
+pre-release builds only. The worker reads an `instance.json` of version 1, 2
+or 3 unchanged: the later versions only added keys.
 
 For CalDAV work, use the
 [sandbox](https://github.com/schreibtischhelden/caldav-sandbox-baikal):
