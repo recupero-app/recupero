@@ -1115,18 +1115,25 @@ fn plan_view(
     }
 }
 
-/// The summary for `status.json`, without the calendar details.
+/// The summary for `status.json`, without the calendar details. The
+/// counters count to-dos, each once: the entries of a to-do planned in
+/// several units (its checklist items) all carry its `UID` here.
 pub fn plan_status(plan: &Plan) -> PlanStatus {
-    let count = |f: &dyn Fn(&planner::TaskPlan) -> bool| {
-        u32::try_from(plan.tasks.iter().filter(|t| f(t)).count()).unwrap_or(u32::MAX)
+    let mut to_dos: BTreeMap<&str, Vec<&planner::TaskPlan>> = BTreeMap::new();
+    for t in &plan.tasks {
+        to_dos.entry(&t.uid).or_default().push(t);
+    }
+    let count = |f: &dyn Fn(&[&planner::TaskPlan]) -> bool| {
+        u32::try_from(to_dos.values().filter(|units| f(units)).count()).unwrap_or(u32::MAX)
     };
+    let planned = |t: &&planner::TaskPlan| matches!(t.outcome, Outcome::Scheduled | Outcome::Late);
     PlanStatus {
         planned_at: now(),
         horizon_end: rfc3339(plan.end),
-        scheduled_task_count: count(&|t| matches!(t.outcome, Outcome::Scheduled | Outcome::Late)),
-        conflict_count: count(&|t| t.outcome.is_conflict()),
-        deferred_task_count: count(&|t| t.outcome == Outcome::Deferred),
-        overdue_task_count: count(&|t| t.overdue),
+        scheduled_task_count: count(&|units| units.iter().all(planned)),
+        conflict_count: count(&|units| units.iter().any(|t| t.outcome.is_conflict())),
+        deferred_task_count: count(&|units| units.iter().any(|t| t.outcome == Outcome::Deferred)),
+        overdue_task_count: count(&|units| units.iter().any(|t| t.overdue)),
         next_block: plan.blocks.first().map(|b| NextBlock {
             uid: b.uid.clone(),
             start: rfc3339(b.start),
@@ -1725,6 +1732,39 @@ mod tests {
         TimeZone::UTC
             .to_timestamp(date(2027, 1, 4).at(h, m, 0, 0))
             .unwrap()
+    }
+
+    #[test]
+    fn the_counters_count_a_to_do_with_a_checklist_once() {
+        // Arrange: next to the four to-dos of `World::new`, one whose items
+        // are all overdue, one whose items are longer than any day, and one
+        // of whose items only some fit into the horizon.
+        let mut world = World::new();
+        for (uid, extra, items) in [
+            ("overdue", "DUE:20270101T120000Z\r\nDURATION:PT2H", 2),
+            ("no-time", "DUE:20270108T120000Z\r\nDURATION:PT80H", 4),
+            ("deferred", "PRIORITY:9\r\nDURATION:PT160H", 40),
+        ] {
+            let list = "- [ ] Item\\n".repeat(items);
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\n\
+                 UID:{uid}\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270101T000000Z\r\n\
+                 SUMMARY:{uid}\r\nDESCRIPTION:{list}\r\n{extra}\r\n\
+                 END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            world.stub.put("/first/", &format!("{uid}.ics"), &ics);
+        }
+
+        // Act
+        let (_, plan) = world.run(monday(7, 0));
+
+        // Assert: some items of the last one are planned, which does not
+        // make it a planned to-do.
+        assert_ne!(world.blocks("deferred").len(), 0);
+        assert_eq!(plan.scheduled_task_count, 5);
+        assert_eq!(plan.overdue_task_count, 1);
+        assert_eq!((plan.conflict_count, plan.conflicts.len()), (1, 1));
+        assert_eq!(plan.deferred_task_count, 1);
     }
 
     #[test]

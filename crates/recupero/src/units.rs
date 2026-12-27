@@ -5,7 +5,7 @@
 //! their own; their parent only gets the time its own estimate leaves after
 //! theirs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -178,12 +178,9 @@ pub fn units(
         let estimate = match children.get(task.uid.as_str()) {
             // A parent gets what its own estimate leaves after its
             // subtasks; without an estimate of its own, nothing.
-            Some(subtasks) => {
+            Some(_) => {
                 let Some(own) = own else { continue };
-                let theirs = subtasks.iter().fold(SignedDuration::ZERO, |sum, t| {
-                    sum + estimate_of(planning, t)
-                });
-                own - theirs
+                own - subtasks_estimate(planning, task, &children)
             }
             None => own.unwrap_or_else(|| default_estimate(planning, rule)),
         };
@@ -599,6 +596,36 @@ fn estimate_of(planning: &Planning, task: &Task) -> SignedDuration {
     whole_estimate(planning, task).0
 }
 
+/// What the subtasks of `parent` take off its estimate. One with an
+/// estimate of its own takes that; one without takes what its own subtasks
+/// take, as it is not planned itself, or its default if it has none.
+fn subtasks_estimate(
+    planning: &Planning,
+    parent: &Task,
+    children: &BTreeMap<&str, Vec<&Task>>,
+) -> SignedDuration {
+    let mut sum = SignedDuration::ZERO;
+    // Each to-do's subtasks are looked at once, which also ends a loop of
+    // parents.
+    let mut seen = BTreeSet::from([parent.uid.as_str()]);
+    let mut open = vec![parent.uid.as_str()];
+    while let Some(uid) = open.pop() {
+        for task in children.get(uid).into_iter().flatten() {
+            if task.uid == parent.uid {
+                continue;
+            }
+            if task.own_estimate().is_none() && children.contains_key(task.uid.as_str()) {
+                if seen.insert(&task.uid) {
+                    open.push(&task.uid);
+                }
+            } else {
+                sum += estimate_of(planning, task);
+            }
+        }
+    }
+    sum
+}
+
 pub fn default_context(planning: &Planning) -> usize {
     planning
         .contexts
@@ -915,6 +942,52 @@ mod tests {
             source: EstimateSource::Duration,
         });
         assert_eq!(got(&[parent, a]), [("a".into(), 45)]);
+    }
+
+    #[test]
+    fn a_subtask_without_an_estimate_takes_what_its_own_subtasks_take() {
+        let child = |uid: &str, parent: &str, estimate| {
+            let mut t = task(uid, estimate);
+            t.parent = Some(parent.into());
+            t
+        };
+        let minutes_of = |tasks: &[Task], uid: &str| {
+            plan(tasks)
+                .into_iter()
+                .find(|(k, _, _)| k.task == uid)
+                .map(|(_, _, m)| m)
+        };
+        let a = task("a", Some(120));
+
+        // a > b > c: b is not planned itself, so only c's hour comes off.
+        let tasks = [a.clone(), child("b", "a", None), child("c", "b", Some(60))];
+        assert_eq!(minutes_of(&tasks, "a"), Some(60));
+        assert_eq!(minutes_of(&tasks, "b"), None);
+
+        // One level more, and next to c one with the default (30 min) and a
+        // cancelled one.
+        let mut cancelled = child("x", "b", Some(60));
+        cancelled.status = TaskStatus::Cancelled;
+        let tasks = [
+            a.clone(),
+            child("b", "a", None),
+            child("c", "b", None),
+            child("d", "c", Some(45)),
+            child("e", "b", None),
+            cancelled,
+        ];
+        assert_eq!(minutes_of(&tasks, "a"), Some(45));
+
+        // A category's duration does not stand for the subtasks either.
+        let mut errand = child("b", "a", None);
+        errand.categories = vec!["Errand".into()];
+        let tasks = [a.clone(), errand, child("c", "b", Some(60))];
+        assert_eq!(minutes_of(&tasks, "a"), Some(60));
+
+        // In a loop, a to-do takes nothing from itself.
+        let tasks = [child("a", "b", Some(120)), child("b", "a", None)];
+        assert_eq!(minutes_of(&tasks, "a"), Some(120));
+        assert_eq!(plan(&[child("a", "b", None), child("b", "a", None)]), []);
     }
 
     #[test]
