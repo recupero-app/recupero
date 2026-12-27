@@ -1,0 +1,21 @@
+{
+	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+	// The JavaScript of the UI, its tests and build scripts. CSS, JSON and
+	// Markdown are left as they are written; Markdown has its own linter.
+	"files": { "includes": ["**/*.{js,mjs}", "**/*.{json,jsonc}", "!node_modules"] },
+	"formatter": { "useEditorconfig": true, "lineWidth": 120 },
+	"javascript": { "formatter": { "quoteStyle": "single" } },
+	"linter": {
+		"rules": {
+			// `list.forEach((x) => set.add(x))` is meant: the returned value is
+			// ignored by forEach, and braces would add nothing. The rule stays on for
+			// map, filter and the others, where a missing return is a fault.
+			"suspicious": { "useIterableCallbackReturn": { "level": "error", "options": { "checkForEach": false } } }
+		}
+	},
+	"css": { "formatter": { "enabled": false }, "linter": { "enabled": false } },
+	// JSON is checked for errors only: the language file has one line per key.
+	"json": { "formatter": { "enabled": false } },
+	// No reordering of imports.
+	"assist": { "enabled": false }
+}

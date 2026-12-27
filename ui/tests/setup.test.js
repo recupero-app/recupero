@@ -9,7 +9,10 @@ const { loadUi, fileOf, settle } = require('./helpers/ui.js');
 const { Element } = require('./helpers/dom.js');
 
 const account = { schema_version: 4, timezone: 'UTC', accounts: [{ id: 'home' }] };
-const complete = Object.assign({ task_sources: [{ id: 'todo' }], calendars: [{ id: 'main', role: 'target' }] }, account);
+const complete = Object.assign(
+	{ task_sources: [{ id: 'todo' }], calendars: [{ id: 'main', role: 'target' }] },
+	account,
+);
 
 const visit = (instance) => loadUi({ files: ['views.js'], routes: { 'GET /api/config': fileOf(instance) } });
 
@@ -26,13 +29,14 @@ test('with only an account saved, the first visit shows Status with the steps', 
 	const root = await status(ui);
 
 	assert.strictEqual(ui.location.href, '');
-	assert.deepStrictEqual(root.querySelectorAll('li').map((li) => li.textContent), [
-		'setup_account – setup_done',
-		'setup_task_list',
-		'setup_target',
-		'setup_contexts – setup_optional',
-	]);
-	assert.deepStrictEqual(root.querySelectorAll('a').map((a) => a.getAttribute('href')), ['?page=accounts', '?page=sources', '?page=sources', '?page=contexts']);
+	assert.deepStrictEqual(
+		root.querySelectorAll('li').map((li) => li.textContent),
+		['setup_account – setup_done', 'setup_task_list', 'setup_target', 'setup_contexts – setup_optional'],
+	);
+	assert.deepStrictEqual(
+		root.querySelectorAll('a').map((a) => a.getAttribute('href')),
+		['?page=accounts', '?page=sources', '?page=sources', '?page=contexts'],
+	);
 });
 
 test('once the setup is complete, a visit starts in the task area', async () => {
@@ -61,14 +65,31 @@ test('Status names the blocks that are kept', async () => {
 		{ reason: 'unread_task_list', count: 1 },
 		{ reason: 'unreadable', id: 'main', count: 3 },
 	];
-	const ui = await loadUi({ files: ['views.js'], routes: {
-		'GET /api/config': fileOf(account),
-		'GET /api/status': [200, { config: { state: 'active' } }],
-		'GET /api/plan': [200, { timezone: 'UTC', horizon_end: new Date(Date.now() + 864e5).toISOString(), blocks: [], busy: [], tasks: [], conflicts: [], kept }],
-	} });
+	const ui = await loadUi({
+		files: ['views.js'],
+		routes: {
+			'GET /api/config': fileOf(account),
+			'GET /api/status': [200, { config: { state: 'active' } }],
+			'GET /api/plan': [
+				200,
+				{
+					timezone: 'UTC',
+					horizon_end: new Date(Date.now() + 864e5).toISOString(),
+					blocks: [],
+					busy: [],
+					tasks: [],
+					conflicts: [],
+					kept,
+				},
+			],
+		},
+	});
 
 	const root = await status(ui);
 
-	const said = root.querySelectorAll('p').map((p) => p.textContent).filter((text) => text.includes('kept'));
+	const said = root
+		.querySelectorAll('p')
+		.map((p) => p.textContent)
+		.filter((text) => text.includes('kept'));
 	assert.strictEqual(said.length, 3, said.join('\n'));
 });

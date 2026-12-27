@@ -29,7 +29,9 @@ class Element {
 		this.style = {};
 		this.ownText = '';
 		this.classList = {
-			add: (...names) => { this.className = this.className.split(' ').concat(names).filter(Boolean).join(' '); },
+			add: (...names) => {
+				this.className = this.className.split(' ').concat(names).filter(Boolean).join(' ');
+			},
 			contains: (name) => this.className.split(' ').includes(name),
 		};
 	}
@@ -84,7 +86,9 @@ class Element {
 	}
 
 	replaceChildren(...nodes) {
-		this.children.forEach((c) => { c.parentNode = null; });
+		this.children.forEach((c) => {
+			c.parentNode = null;
+		});
 		this.children = [];
 		this.ownText = '';
 		this.append(...nodes);
@@ -111,12 +115,15 @@ class Element {
 	}
 
 	matches(selector) {
-		return parse(selector).some((s) => (!s.tag || s.tag.toUpperCase() === this.tagName)
-			&& s.classes.every((c) => this.classList.contains(c))
-			&& s.attrs.every(([name, value]) => {
-				const actual = name in this.attributes ? this.attributes[name] : this[name];
-				return actual !== undefined && (value === undefined || String(actual) === value);
-			}));
+		return parse(selector).some(
+			(s) =>
+				(!s.tag || s.tag.toUpperCase() === this.tagName) &&
+				s.classes.every((c) => this.classList.contains(c)) &&
+				s.attrs.every(([name, value]) => {
+					const actual = name in this.attributes ? this.attributes[name] : this[name];
+					return actual !== undefined && (value === undefined || String(actual) === value);
+				}),
+		);
 	}
 
 	closest(selector) {
@@ -127,7 +134,9 @@ class Element {
 	}
 
 	querySelectorAll(selector) {
-		return this.children.flatMap((c) => (c instanceof Text ? [] : (c.matches(selector) ? [c] : []).concat(c.querySelectorAll(selector))));
+		return this.children.flatMap((c) =>
+			c instanceof Text ? [] : (c.matches(selector) ? [c] : []).concat(c.querySelectorAll(selector)),
+		);
 	}
 
 	querySelector(selector) {
@@ -135,7 +144,8 @@ class Element {
 	}
 
 	addEventListener(type, listener) {
-		(this.listeners[type] = this.listeners[type] || []).push(listener);
+		this.listeners[type] = this.listeners[type] || [];
+		this.listeners[type].push(listener);
 	}
 
 	removeEventListener(type, listener) {
@@ -173,7 +183,7 @@ function createDocument() {
 	document.documentElement = { dataset: {} };
 	document.currentScript = null;
 	document.createElement = (tag) => new Element(tag);
-	document.createElementNS = (ns, tag) => new Element(tag);
+	document.createElementNS = (_ns, tag) => new Element(tag);
 	document.createTextNode = (text) => new Text(text);
 	document.getElementById = (id) => document.querySelector('[id="' + id + '"]');
 	document.dispatchEvent = (event) => document.fire(event.type, event);

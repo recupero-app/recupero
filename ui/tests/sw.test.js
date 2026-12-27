@@ -13,7 +13,12 @@ const ui = path.join(__dirname, '..');
 const site = path.join(ui, 'site');
 const scope = 'https://recupero.example/pwa/';
 const listeners = {};
-global.self = { addEventListener: (name, fn) => { listeners[name] = fn; }, registration: { scope: scope } };
+global.self = {
+	addEventListener: (name, fn) => {
+		listeners[name] = fn;
+	},
+	registration: { scope: scope },
+};
 require('vm').runInThisContext(fs.readFileSync(path.join(site, 'pwa', 'sw.js'), 'utf8'), { filename: 'sw.js' });
 const shell = self.RecuperoShell;
 
@@ -36,12 +41,17 @@ test('every file of the shell is in the site, or comes from the renderer', () =>
 });
 
 test('the page itself is kept under one key, with or without a query', () => {
-	[scope, scope + '?page=x', scope + 'index.html'].forEach((url) => assert.strictEqual(shell.cacheKey(get(url), scope), scope, url));
+	[scope, scope + '?page=x', scope + 'index.html'].forEach((url) =>
+		assert.strictEqual(shell.cacheKey(get(url), scope), scope, url),
+	);
 });
 
 test('shell files are kept, other files and other sites are not', () => {
 	assert.strictEqual(shell.cacheKey(get(scope + 'tasks.js'), scope), scope + 'tasks.js');
-	assert.strictEqual(shell.cacheKey(get('https://recupero.example/assets/app.css?v=2'), scope), 'https://recupero.example/assets/app.css');
+	assert.strictEqual(
+		shell.cacheKey(get('https://recupero.example/assets/app.css?v=2'), scope),
+		'https://recupero.example/assets/app.css',
+	);
 	assert.strictEqual(shell.cacheKey(get('https://recupero.example/assets/configui.js'), scope), null);
 	assert.strictEqual(shell.cacheKey(get('https://elsewhere.example/pwa/tasks.js'), scope), null);
 });

@@ -15,7 +15,10 @@ const saved = () => ({
 	timezone: 'UTC',
 	planning: {
 		horizon_days: 14,
-		rhythms: [{ id: 'short', work_minutes: 25, break_minutes: 5 }, { id: 'long', work_minutes: 90, break_minutes: 20 }],
+		rhythms: [
+			{ id: 'short', work_minutes: 25, break_minutes: 5 },
+			{ id: 'long', work_minutes: 90, break_minutes: 20 },
+		],
 	},
 });
 
@@ -54,7 +57,11 @@ test('the form adds an entry to the list', async () => {
 
 	ui.submit(LIST);
 
-	assert.deepStrictEqual(ui.RC.config.instance.planning.rhythms[2], { id: 'deep', work_minutes: 50, break_minutes: 10 });
+	assert.deepStrictEqual(ui.RC.config.instance.planning.rhythms[2], {
+		id: 'deep',
+		work_minutes: 50,
+		break_minutes: 10,
+	});
 	assert.strictEqual(ui.rows(LIST).length, 3);
 });
 

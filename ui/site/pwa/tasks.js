@@ -4,7 +4,7 @@
    on to the worker; the worker reads and writes the to-do with the
    account's credentials, which never reach the browser. A to-do is written
    only when its Save button is pressed, never on its own. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -61,7 +61,18 @@
 
 	/* The controls in the order of the form, each with how its field reads. */
 	const DURATIONS = ['estimate_minutes', 'min_part_minutes', 'max_part_minutes', 'travel_minutes'];
-	const KEYS = ['exclude', 'estimate_minutes', 'context', 'split', 'min_part_minutes', 'max_part_minutes', 'rhythm', 'travel_minutes', 'day', 'window'];
+	const KEYS = [
+		'exclude',
+		'estimate_minutes',
+		'context',
+		'split',
+		'min_part_minutes',
+		'max_part_minutes',
+		'rhythm',
+		'travel_minutes',
+		'day',
+		'window',
+	];
 
 	/* Lowest and highest minutes of a duration control and the message for
 	   a value outside; the others are parts: 1 minute to MAX_MINUTES. */
@@ -70,7 +81,7 @@
 		travel_minutes: [0, MAX_MINUTES, 'tasks_bad_travel'],
 	};
 
-	const boolField =(value) => (value === true ? 'true' : value === false ? 'false' : '');
+	const boolField = (value) => (value === true ? 'true' : value === false ? 'false' : '');
 
 	/* Splitting is a yes or no, or "always". */
 	const splitField = (value) => (value === 'always' ? 'always' : boolField(value));
@@ -119,7 +130,11 @@
 			else if (minutes < min || minutes > max) errors[key] = refused;
 			else controls[key] = minutes;
 		});
-		if (controls.min_part_minutes !== undefined && controls.max_part_minutes !== undefined && controls.min_part_minutes > controls.max_part_minutes) {
+		if (
+			controls.min_part_minutes !== undefined &&
+			controls.max_part_minutes !== undefined &&
+			controls.min_part_minutes > controls.max_part_minutes
+		) {
 			errors.min_part_minutes = 'tasks_min_above_max';
 		}
 		const day = String(fields.day || '').trim();
@@ -156,7 +171,8 @@
 		const out = [];
 		if (c.exclude === true) out.push(t('tasks_sum_excluded'));
 		if (c.exclude === false) out.push(t('tasks_sum_included'));
-		if (c.estimate_minutes !== undefined) out.push(t('tasks_sum_estimate', { time: formatMinutes(c.estimate_minutes) }));
+		if (c.estimate_minutes !== undefined)
+			out.push(t('tasks_sum_estimate', { time: formatMinutes(c.estimate_minutes) }));
 		if (c.context) out.push(t('tasks_sum_context', { id: c.context }));
 		if (c.split === true) out.push(t('tasks_sum_split'));
 		if (c.split === false) out.push(t('tasks_sum_no_split'));
@@ -184,7 +200,7 @@
 	function estimateNow(effective) {
 		const eff = effective || {};
 		if (!Number.isInteger(eff.estimate_minutes)) return t('tasks_none');
-		const from = Object.prototype.hasOwnProperty.call(ESTIMATE_SOURCES, eff.estimate_source) ? ESTIMATE_SOURCES[eff.estimate_source] : null;
+		const from = Object.hasOwn(ESTIMATE_SOURCES, eff.estimate_source) ? ESTIMATE_SOURCES[eff.estimate_source] : null;
 		return formatMinutes(eff.estimate_minutes) + (from ? ' (' + t(from) + ')' : '');
 	}
 
@@ -200,7 +216,11 @@
 	/* The start (ms) of a to-do's running or next block at `now`; Infinity
 	   when none is coming. */
 	function nextStart(task, now) {
-		return Math.min(...(task.blocks || []).filter((block) => blockState(block, now) !== 'past').map((block) => Date.parse(block.start)));
+		return Math.min(
+			...(task.blocks || [])
+				.filter((block) => blockState(block, now) !== 'past')
+				.map((block) => Date.parse(block.start)),
+		);
 	}
 
 	/* Orders a tree by the next planned block, each level by itself: a node
@@ -217,10 +237,16 @@
 	/* The text the filter looks at (title, task list, categories), folded
 	   once per load, and the filter folded the same way. */
 	function searchText(task) {
-		return [task.title, task.source].concat(task.categories || []).map((s) => String(s || '').toLowerCase()).join('\n');
+		return [task.title, task.source]
+			.concat(task.categories || [])
+			.map((s) => String(s || '').toLowerCase())
+			.join('\n');
 	}
 
-	const needle = (filter) => String(filter || '').trim().toLowerCase();
+	const needle = (filter) =>
+		String(filter || '')
+			.trim()
+			.toLowerCase();
 
 	/* Whether a to-do matches the filter text. */
 	function matches(task, filter) {
@@ -269,20 +295,29 @@
 
 	/* The ids offered for contexts and rhythms, from the saved configuration. */
 	function choices(instance) {
-		const planning = (instance && instance.planning) || {};
-		const ids = (list) => (Array.isArray(list) ? list.map((x) => x && x.id).filter(Boolean) : []);
+		const planning = instance?.planning || {};
+		const ids = (list) => (Array.isArray(list) ? list.map((x) => x?.id).filter(Boolean) : []);
 		return { contexts: ids(planning.contexts), rhythms: ids(planning.rhythms) };
 	}
 
 	/* What a refused save means, as a message key, from the status. */
 	function refusal(status) {
 		switch (status) {
-			case 0: return 'tasks_offline';
-			case 400: case 422: return 'tasks_invalid';
-			case 404: return 'tasks_gone';
-			case 409: case 412: case 428: return 'tasks_conflict';
-			case 429: return 'tasks_too_many';
-			default: return 'tasks_failed';
+			case 0:
+				return 'tasks_offline';
+			case 400:
+			case 422:
+				return 'tasks_invalid';
+			case 404:
+				return 'tasks_gone';
+			case 409:
+			case 412:
+			case 428:
+				return 'tasks_conflict';
+			case 429:
+				return 'tasks_too_many';
+			default:
+				return 'tasks_failed';
 		}
 	}
 
@@ -307,7 +342,15 @@
 	   UID; both null until there is a list. Each node also holds its to-do's
 	   element (`item`) and what the filter hides (`box`: the element, or the
 	   group with its subtasks). */
-	const state = { tasks: [], roots: null, nodes: null, filter: '', root: null, choices: { contexts: [], rhythms: [] }, drafts: new Map() };
+	const state = {
+		tasks: [],
+		roots: null,
+		nodes: null,
+		filter: '',
+		root: null,
+		choices: { contexts: [], rhythms: [] },
+		drafts: new Map(),
+	};
 
 	/* Asks before the page is left, registered only while edits are unsaved:
 	   a beforeunload listener can keep a page out of the back/forward cache. */
@@ -322,7 +365,11 @@
 	};
 
 	function select(id, name, value, options) {
-		const node = el('select', { id: id, name: name }, options.map(([v, text]) => el('option', { value: v, text: text })));
+		const node = el(
+			'select',
+			{ id: id, name: name },
+			options.map(([v, text]) => el('option', { value: v, text: text })),
+		);
 		node.value = value;
 		return node;
 	}
@@ -334,7 +381,12 @@
 			el('label', { for: id, text: labelText }),
 			control,
 			hint ? el('small', { id: hintId, class: 'rc-muted', text: hint }) : null,
-			el('small', { id: id + '-error', class: 'rc-field-error', 'data-error-for': control.getAttribute('name') || '', hidden: true }),
+			el('small', {
+				id: id + '-error',
+				class: 'rc-field-error',
+				'data-error-for': control.getAttribute('name') || '',
+				hidden: true,
+			}),
 		]);
 	}
 
@@ -347,52 +399,119 @@
 		const eff = task.effective || {};
 		const id = (name) => 'rc-t' + n + '-' + name;
 		const yesNo = (value) => t(value ? 'yes' : 'tasks_no');
-		const durationInput = (name) => el('input', {
-			id: id(name), name: name, type: 'text', value: fields[name], inputmode: 'text', autocomplete: 'off', spellcheck: 'false',
-		});
+		const durationInput = (name) =>
+			el('input', {
+				id: id(name),
+				name: name,
+				type: 'text',
+				value: fields[name],
+				inputmode: 'text',
+				autocomplete: 'off',
+				spellcheck: 'false',
+			});
 		/* The format stays readable while something is typed. */
-		const durationField = (name, label, hint) => field(id(name), label, durationInput(name), t('tasks_duration_placeholder') + ' · ' + hint);
-		const effMinutes = (value) => (value === undefined || value === null ? t('tasks_none') : formatMinutes(value) + ' (' + icalDuration(value) + ')');
+		const durationField = (name, label, hint) =>
+			field(id(name), label, durationInput(name), t('tasks_duration_placeholder') + ' · ' + hint);
+		const effMinutes = (value) =>
+			value === undefined || value === null ? t('tasks_none') : formatMinutes(value) + ' (' + icalDuration(value) + ')';
 		const contexts = withCurrent(state.choices.contexts, fields.context);
 		const rhythms = withCurrent(state.choices.rhythms, fields.rhythm);
-		const travel = eff.travel_before_minutes || eff.travel_after_minutes
-			? t('tasks_travel_now', { before: formatMinutes(eff.travel_before_minutes || 0), after: formatMinutes(eff.travel_after_minutes || 0) })
-			: t('tasks_none');
+		const travel =
+			eff.travel_before_minutes || eff.travel_after_minutes
+				? t('tasks_travel_now', {
+						before: formatMinutes(eff.travel_before_minutes || 0),
+						after: formatMinutes(eff.travel_after_minutes || 0),
+					})
+				: t('tasks_none');
 
 		const box = el('fieldset', { class: 'rc-task-fields', disabled: !task.etag }, [
 			el('legend', { text: t('tasks_controls') }),
-			field(id('exclude'), t('tasks_exclude'), select(id('exclude'), 'exclude', fields.exclude, [
-				['', t('tasks_not_set_now', { now: t(eff.excluded ? 'tasks_excluded' : 'tasks_planned') })],
-				['true', t('tasks_exclude_true')],
-				['false', t('tasks_exclude_false')],
-			])),
+			field(
+				id('exclude'),
+				t('tasks_exclude'),
+				select(id('exclude'), 'exclude', fields.exclude, [
+					['', t('tasks_not_set_now', { now: t(eff.excluded ? 'tasks_excluded' : 'tasks_planned') })],
+					['true', t('tasks_exclude_true')],
+					['false', t('tasks_exclude_false')],
+				]),
+			),
 			durationField('estimate_minutes', t('tasks_estimate_control'), t('tasks_not_set_is', { now: estimateNow(eff) })),
-			field(id('context'), t('tasks_context'), select(id('context'), 'context', fields.context, [
-				['', t('tasks_not_set_now', { now: eff.context || t('tasks_none') })],
-			].concat(contexts.map((c) => [c, state.choices.contexts.includes(c) ? c : t('tasks_unknown_id', { id: c })])))),
-			field(id('split'), t('tasks_split'), select(id('split'), 'split', fields.split, [
-				['', t('tasks_not_set_now', { now: eff.split === 'always' ? t('tasks_split_always_now') : yesNo(eff.split) })],
-				['true', t('tasks_split_true')],
-				['always', t('tasks_split_always')],
-				['false', t('tasks_split_false')],
-			]), t('tasks_split_hint')),
-			durationField('min_part_minutes', t('tasks_min_part'), t('tasks_not_set_is', { now: effMinutes(eff.min_part_minutes) })),
+			field(
+				id('context'),
+				t('tasks_context'),
+				select(
+					id('context'),
+					'context',
+					fields.context,
+					[['', t('tasks_not_set_now', { now: eff.context || t('tasks_none') })]].concat(
+						contexts.map((c) => [c, state.choices.contexts.includes(c) ? c : t('tasks_unknown_id', { id: c })]),
+					),
+				),
+			),
+			field(
+				id('split'),
+				t('tasks_split'),
+				select(id('split'), 'split', fields.split, [
+					[
+						'',
+						t('tasks_not_set_now', { now: eff.split === 'always' ? t('tasks_split_always_now') : yesNo(eff.split) }),
+					],
+					['true', t('tasks_split_true')],
+					['always', t('tasks_split_always')],
+					['false', t('tasks_split_false')],
+				]),
+				t('tasks_split_hint'),
+			),
+			durationField(
+				'min_part_minutes',
+				t('tasks_min_part'),
+				t('tasks_not_set_is', { now: effMinutes(eff.min_part_minutes) }),
+			),
 			durationField('max_part_minutes', t('tasks_max_part'), t('tasks_max_part_hint')),
-			field(id('rhythm'), t('tasks_rhythm'), select(id('rhythm'), 'rhythm', fields.rhythm, [
-				['', t('tasks_not_set_now', { now: eff.rhythm || t('tasks_none') })],
-				['NONE', t('tasks_rhythm_none')],
-			].concat(rhythms.map((r) => [r, state.choices.rhythms.includes(r) ? r : t('tasks_unknown_id', { id: r })])))),
+			field(
+				id('rhythm'),
+				t('tasks_rhythm'),
+				select(
+					id('rhythm'),
+					'rhythm',
+					fields.rhythm,
+					[
+						['', t('tasks_not_set_now', { now: eff.rhythm || t('tasks_none') })],
+						['NONE', t('tasks_rhythm_none')],
+					].concat(rhythms.map((r) => [r, state.choices.rhythms.includes(r) ? r : t('tasks_unknown_id', { id: r })])),
+				),
+			),
 			durationField('travel_minutes', t('tasks_travel'), t('tasks_not_set_is', { now: travel })),
-			field(id('day'), t('tasks_day'), el('input', { id: id('day'), name: 'day', type: 'date', value: fields.day }), t('tasks_day_hint')),
+			field(
+				id('day'),
+				t('tasks_day'),
+				el('input', { id: id('day'), name: 'day', type: 'date', value: fields.day }),
+				t('tasks_day_hint'),
+			),
 			el('div', { class: 'rc-task-field rc-task-window', role: 'group', 'aria-labelledby': id('window') }, [
 				el('span', { class: 'rc-task-label', id: id('window'), text: t('tasks_window') }),
 				el('div', { class: 'rc-task-times' }, [
-					el('input', { name: 'window_start', type: 'time', value: fields.window_start, 'aria-label': t('tasks_window_from') }),
+					el('input', {
+						name: 'window_start',
+						type: 'time',
+						value: fields.window_start,
+						'aria-label': t('tasks_window_from'),
+					}),
 					el('span', { 'aria-hidden': 'true', text: '–' }),
-					el('input', { name: 'window_end', type: 'time', value: fields.window_end, 'aria-label': t('tasks_window_to') }),
+					el('input', {
+						name: 'window_end',
+						type: 'time',
+						value: fields.window_end,
+						'aria-label': t('tasks_window_to'),
+					}),
 				]),
 				el('small', { class: 'rc-muted', text: t('tasks_window_hint') }),
-				el('small', { id: id('window') + '-error', class: 'rc-field-error', 'data-error-for': 'window_start', hidden: true }),
+				el('small', {
+					id: id('window') + '-error',
+					class: 'rc-field-error',
+					'data-error-for': 'window_start',
+					hidden: true,
+				}),
 			]),
 		]);
 		return box;
@@ -409,7 +528,9 @@
 	function showErrors(node, errors) {
 		node.querySelectorAll('[data-error-for]').forEach((small) => {
 			const key = errors[small.getAttribute('data-error-for')];
-			small.textContent = key ? t(key, { max: formatMinutes(key === 'tasks_bad_estimate' ? MAX_ESTIMATE_MINUTES : MAX_MINUTES) }) : '';
+			small.textContent = key
+				? t(key, { max: formatMinutes(key === 'tasks_bad_estimate' ? MAX_ESTIMATE_MINUTES : MAX_MINUTES) })
+				: '';
 			small.hidden = !key;
 		});
 		node.querySelectorAll('input[name], select[name]').forEach((input) => {
@@ -427,7 +548,12 @@
 
 	/* What tells a control of a to-do apart from the others, to find it
 	   again once the to-do is rendered anew. */
-	const controlKey = (control) => control.tagName + ' ' + (control.getAttribute('name') || control.getAttribute('aria-label') || (control.tagName === 'SUMMARY' ? '' : control.textContent));
+	const controlKey = (control) =>
+		control.tagName +
+		' ' +
+		(control.getAttribute('name') ||
+			control.getAttribute('aria-label') ||
+			(control.tagName === 'SUMMARY' ? '' : control.textContent));
 
 	/* The key of the control in `item` that has the focus, or null. */
 	function focusKey(item) {
@@ -461,7 +587,9 @@
 		const focused = focusKey(node.item);
 		button.disabled = true;
 		RC.message(out, t('saving'));
-		const { status, data } = await RC.api('PUT', '/api/tasks/' + encodeURIComponent(task.uid) + '/controls', body, { 'If-Match': task.etag });
+		const { status, data } = await RC.api('PUT', '/api/tasks/' + encodeURIComponent(task.uid) + '/controls', body, {
+			'If-Match': task.etag,
+		});
 		button.disabled = false;
 		if (status === 200 && data && data.uid === task.uid) {
 			state.drafts.delete(task.uid);
@@ -471,11 +599,13 @@
 		}
 		if (focused) restoreFocus(node.item, focused);
 		const key = refusal(status);
-		const detail = data && data.error ? data.error + (data.path ? ' (' + data.path + ')' : '') : String(status);
-		out.replaceChildren(el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
-			t(key, { message: detail }),
-			key === 'tasks_conflict' || key === 'tasks_gone' ? RC.button(t('tasks_reload'), () => load()) : null,
-		]));
+		const detail = data?.error ? data.error + (data.path ? ' (' + data.path + ')' : '') : String(status);
+		out.replaceChildren(
+			el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
+				t(key, { message: detail }),
+				key === 'tasks_conflict' || key === 'tasks_gone' ? RC.button(t('tasks_reload'), () => load()) : null,
+			]),
+		);
 	}
 
 	/* Adds what a button acts on to its name, as every to-do and block has
@@ -494,33 +624,53 @@
 			task.start ? [t('tasks_start'), RC.dates.el(task.start, dateText(task.start))] : null,
 			task.priority ? [t('tasks_priority'), String(task.priority)] : null,
 			task.estimate_minutes ? [t('tasks_estimate_app'), formatMinutes(task.estimate_minutes)] : null,
-			task.categories && task.categories.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
+			task.categories?.length ? [t('tasks_categories'), task.categories.join(', ')] : null,
 			task.parent ? [t('tasks_parent'), parent ? parent.task.title : task.parent] : null,
 			[t('tasks_source'), task.source],
 		].filter(Boolean);
 		/* The space keeps the empty region rendered (`:empty` hides it), so it
 		   is there before its first message. */
 		const out = el('div', { class: 'rc-task-out' });
-		const saveButton = named(el('button', { type: 'button', text: t('tasks_save'), disabled: !task.etag }), task.title || task.uid);
+		const saveButton = named(
+			el('button', { type: 'button', text: t('tasks_save'), disabled: !task.etag }),
+			task.title || task.uid,
+		);
 		const item = el('details', { class: 'rc-task', 'data-uid': task.uid, open: open || state.drafts.has(task.uid) }, [
 			el('summary', {}, [
 				el('span', { class: 'rc-task-title', text: task.title || task.uid }),
-				el('span', { class: 'rc-task-meta' }, [
-					task.due ? RC.dates.el(task.due, t('tasks_due_short', { date: dateText(task.due) })) : null,
-				].concat(set.map((text) => el('span', { class: 'rc-task-badge rc-task-set', text: text })))),
+				el(
+					'span',
+					{ class: 'rc-task-meta' },
+					[task.due ? RC.dates.el(task.due, t('tasks_due_short', { date: dateText(task.due) })) : null].concat(
+						set.map((text) => el('span', { class: 'rc-task-badge rc-task-set', text: text })),
+					),
+				),
 			]),
-			el('dl', { class: 'rc-dl rc-task-facts' }, facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])])),
-			(task.warnings || []).length ? el('ul', { class: 'rc-msg rc-warn rc-task-warnings' }, task.warnings.map((w) => el('li', { text: w }))) : null,
+			el(
+				'dl',
+				{ class: 'rc-dl rc-task-facts' },
+				facts.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, [v])]),
+			),
+			(task.warnings || []).length
+				? el(
+						'ul',
+						{ class: 'rc-msg rc-warn rc-task-warnings' },
+						task.warnings.map((w) => el('li', { text: w })),
+					)
+				: null,
 			task.etag ? null : el('p', { class: 'rc-msg rc-warn', text: t('tasks_no_etag') }),
 			blocksSection(node, out),
 			form(task, n),
 			el('div', { class: 'rc-actions' }, [
 				saveButton,
-				named(RC.button(t('tasks_reset'), () => {
-					state.drafts.delete(task.uid);
-					guard();
-					replace(node, node.task, true);
-				}), task.title || task.uid),
+				named(
+					RC.button(t('tasks_reset'), () => {
+						state.drafts.delete(task.uid);
+						guard();
+						replace(node, node.task, true);
+					}),
+					task.title || task.uid,
+				),
 			]),
 			out,
 		]);
@@ -560,11 +710,22 @@
 	}
 
 	function refused(out, status, data) {
-		const key = status === 409 ? 'tasks_block_conflict' : status === 404 ? 'tasks_block_gone' : status === 429 ? 'tasks_block_too_many' : status === 0 ? 'tasks_offline' : 'tasks_block_failed';
-		out.replaceChildren(el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
-			t(key, { message: (data && data.error) || String(status) }),
-			status === 409 || status === 404 ? RC.button(t('tasks_reload'), () => load()) : null,
-		]));
+		const key =
+			status === 409
+				? 'tasks_block_conflict'
+				: status === 404
+					? 'tasks_block_gone'
+					: status === 429
+						? 'tasks_block_too_many'
+						: status === 0
+							? 'tasks_offline'
+							: 'tasks_block_failed';
+		out.replaceChildren(
+			el('p', { class: 'rc-msg rc-error', role: 'alert' }, [
+				t(key, { message: data?.error || String(status) }),
+				status === 409 || status === 404 ? RC.button(t('tasks_reload'), () => load()) : null,
+			]),
+		);
 	}
 
 	/* Reschedules one block: the worker deletes it from the calendar, so
@@ -604,32 +765,53 @@
 		const rows = blocks.map((block) => {
 			const where = blockState(block, now);
 			return el('li', { class: 'rc-task-block', 'data-block': block.uid }, [
-				el('time', { class: 'rc-task-block-time', datetime: block.start, text: RC.dates.range(block.start, block.end) }),
+				el('time', {
+					class: 'rc-task-block-time',
+					datetime: block.start,
+					text: RC.dates.range(block.start, block.end),
+				}),
 				el('span', { class: 'rc-task-badge', text: t(BLOCK_STATES[where]) }),
 				block.travel ? el('span', { class: 'rc-task-badge', text: t('tasks_block_travel') }) : null,
 				block.fixed ? el('span', { class: 'rc-task-badge', text: t('tasks_block_fixed') }) : null,
-				named(RC.button(t('tasks_reschedule'), () => reschedule(node, block, out)), RC.time(block.start)),
+				named(
+					RC.button(t('tasks_reschedule'), () => reschedule(node, block, out)),
+					RC.time(block.start),
+				),
 			]);
 		});
 		const begun = begunBlocks(task, now);
 		return el('section', { class: 'rc-task-blocks', 'aria-labelledby': id }, [
 			el('span', { class: 'rc-task-label', id: id, text: t('tasks_blocks') }),
 			el('ul', {}, rows),
-			begun.length ? el('div', { class: 'rc-actions' }, [
-				named(RC.button(t('tasks_reset_progress'), () => resetProgress(node, out)), task.title || task.uid),
-				el('small', { class: 'rc-muted', text: t('tasks_reset_progress_hint') }),
-			]) : null,
+			begun.length
+				? el('div', { class: 'rc-actions' }, [
+						named(
+							RC.button(t('tasks_reset_progress'), () => resetProgress(node, out)),
+							task.title || task.uid,
+						),
+						el('small', { class: 'rc-muted', text: t('tasks_reset_progress_hint') }),
+					])
+				: null,
 		]);
 	}
 
 	/* A to-do, and below it its subtasks. */
 	function renderNode(node) {
 		node.item = renderTask(node, false);
-		node.box = node.children.length ? el('div', { class: 'rc-task-group' }, [
-			node.item,
-			el('div', { class: 'rc-task-children', role: 'group', 'aria-label': t('tasks_subtasks_of', { title: node.task.title || node.task.uid }) },
-				node.children.map(renderNode)),
-		]) : node.item;
+		node.box = node.children.length
+			? el('div', { class: 'rc-task-group' }, [
+					node.item,
+					el(
+						'div',
+						{
+							class: 'rc-task-children',
+							role: 'group',
+							'aria-label': t('tasks_subtasks_of', { title: node.task.title || node.task.uid }),
+						},
+						node.children.map(renderNode),
+					),
+				])
+			: node.item;
 		return node.box;
 	}
 
@@ -651,14 +833,19 @@
 			node.children.forEach(apply);
 		};
 		state.roots.forEach(apply);
-		state.root.querySelector('.rc-task-count').textContent = t('tasks_count', { shown: shown, all: state.tasks.length });
+		state.root.querySelector('.rc-task-count').textContent = t('tasks_count', {
+			shown: shown,
+			all: state.tasks.length,
+		});
 		const list = state.root.querySelector('.rc-task-list');
 		const none = list.querySelector(':scope > p');
 		if (shown) {
 			if (none) none.remove();
 		} else if (!none) {
 			const hint = state.tasks.length ? null : setupHint();
-			list.appendChild(hint || el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }));
+			list.appendChild(
+				hint || el('p', { class: 'rc-muted', text: t(state.tasks.length ? 'tasks_none_match' : 'tasks_empty') }),
+			);
 		}
 	}
 
@@ -692,9 +879,12 @@
 		RC.message(message, t('tasks_loading'));
 		const { status, data } = await RC.api('GET', '/api/tasks');
 		if (status !== 200 || !data || !Array.isArray(data.tasks)) {
-			const text = status === 0 ? t('tasks_offline')
-				: status === 503 ? t('tasks_not_read')
-					: t('worker_unreachable', { message: (data && data.error) || status });
+			const text =
+				status === 0
+					? t('tasks_offline')
+					: status === 503
+						? t('tasks_not_read')
+						: t('worker_unreachable', { message: data?.error || status });
 			const hint = status === 503 ? setupHint() : null;
 			if (hint) message.replaceChildren(hint);
 			else RC.message(message, text, status === 503 ? 'warn' : 'error');
@@ -711,14 +901,22 @@
 		state.filter = '';
 		const file = RC.config.file || {};
 		state.choices = choices(file.instance);
-		const filter = el('input', { type: 'search', id: 'rc-task-filter', placeholder: t('tasks_filter_placeholder'), autocomplete: 'off' });
+		const filter = el('input', {
+			type: 'search',
+			id: 'rc-task-filter',
+			placeholder: t('tasks_filter_placeholder'),
+			autocomplete: 'off',
+		});
 		filter.addEventListener('input', () => {
 			state.filter = filter.value;
 			applyFilter();
 		});
 		root.replaceChildren(
 			el('div', { class: 'rc-task-tools' }, [
-				el('div', { class: 'rc-task-search' }, [el('label', { for: 'rc-task-filter', text: t('tasks_filter') }), filter]),
+				el('div', { class: 'rc-task-search' }, [
+					el('label', { for: 'rc-task-filter', text: t('tasks_filter') }),
+					filter,
+				]),
 				RC.button(t('tasks_reload'), () => load()),
 			]),
 			el('div', { class: 'rc-task-message' }),
@@ -733,10 +931,23 @@
 	}
 
 	RC.tasks = {
-		formatMinutes: formatMinutes, icalDuration: icalDuration, parseDuration: parseDuration,
-		fieldsOf: fieldsOf, readFields: readFields, changes: changes, summary: summary,
-		compareTasks: compareTasks, order: order, matches: matches, tree: tree, mark: mark, choices: choices, refusal: refusal,
-		blockState: blockState, begunBlocks: begunBlocks, estimateNow: estimateNow,
+		formatMinutes: formatMinutes,
+		icalDuration: icalDuration,
+		parseDuration: parseDuration,
+		fieldsOf: fieldsOf,
+		readFields: readFields,
+		changes: changes,
+		summary: summary,
+		compareTasks: compareTasks,
+		order: order,
+		matches: matches,
+		tree: tree,
+		mark: mark,
+		choices: choices,
+		refusal: refusal,
+		blockState: blockState,
+		begunBlocks: begunBlocks,
+		estimateNow: estimateNow,
 		view: view,
 	};
 

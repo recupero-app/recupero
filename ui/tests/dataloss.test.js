@@ -10,7 +10,17 @@ const { openForms } = require('./helpers/forms.js');
 const { Element } = require('./helpers/dom.js');
 
 const saved = () => ({ schema_version: 4, timezone: 'Europe/Berlin' });
-const brokenFile = [200, { exists: true, hash: 'hash-broken', text: '{ "timezone": ', instance: null, error: { message: 'EOF while parsing' }, schema_version: 4 }];
+const brokenFile = [
+	200,
+	{
+		exists: true,
+		hash: 'hash-broken',
+		text: '{ "timezone": ',
+		instance: null,
+		error: { message: 'EOF while parsing' },
+		schema_version: 4,
+	},
+];
 
 /* The JSON page for `file`, with the draft `storage` holds. */
 async function openJson(file, storage, routes) {
@@ -27,7 +37,10 @@ async function openJson(file, storage, routes) {
 		area: root.querySelector('textarea'),
 		root: root,
 		async save() {
-			root.querySelectorAll('button').find((b) => b.textContent === 'save').click();
+			root
+				.querySelectorAll('button')
+				.find((b) => b.textContent === 'save')
+				.click();
 			await settle();
 			await settle();
 		},
@@ -44,7 +57,9 @@ async function draftFrom(storage, hash) {
 test('the JSON page saves with the hash its draft was started from', async () => {
 	const storage = memoryStorage();
 	await draftFrom(storage, 'hash-1');
-	const ui = await openJson(fileOf(saved(), 'hash-2'), storage, { 'PUT /api/config': [409, { current: { hash: 'hash-2', text: '{}' } }] });
+	const ui = await openJson(fileOf(saved(), 'hash-2'), storage, {
+		'PUT /api/config': [409, { current: { hash: 'hash-2', text: '{}' } }],
+	});
 
 	await ui.save();
 
@@ -97,7 +112,14 @@ test('with an unreadable file nothing becomes a draft', async () => {
 });
 
 test('an empty installation is not an unreadable file', async () => {
-	const ui = await loadUi({ routes: { 'GET /api/config': [200, { exists: false, hash: null, text: null, instance: null, error: null, schema_version: 4 }] } });
+	const ui = await loadUi({
+		routes: {
+			'GET /api/config': [
+				200,
+				{ exists: false, hash: null, text: null, instance: null, error: null, schema_version: 4 },
+			],
+		},
+	});
 	await ui.RC.loadConfig();
 
 	assert.strictEqual(ui.RC.config.broken, null);

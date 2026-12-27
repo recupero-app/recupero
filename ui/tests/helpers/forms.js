@@ -59,7 +59,11 @@ async function openForms(page, instance, options) {
 		rows: (i) => forms[i].holder.querySelectorAll('tr'),
 		/* Clicks the button `text` in row `row` of the list of form `i`. */
 		act(i, row, text) {
-			forms[i].holder.querySelectorAll('tr')[row].querySelectorAll('button').find((b) => b.textContent === text).click();
+			forms[i].holder
+				.querySelectorAll('tr')
+				[row].querySelectorAll('button')
+				.find((b) => b.textContent === text)
+				.click();
 		},
 	});
 }

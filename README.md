@@ -815,6 +815,16 @@ against the sandbox (with `writing.dry_run`) and runs
 against them: login, connection test, preview, saving, conflicts and
 backups. It needs the variables above and `RECUPERO_WEB_SITE_DIR`.
 
+Before a commit, the scripts pass Biome (lint and format, `ui/biome.jsonc`) and
+the type check of `tsc` (`ui/tsconfig.json`, not `strict`), as the `lint`
+workflow runs them:
+
+```sh
+(cd ui && npm ci --ignore-scripts && npx biome ci --error-on-warnings . && npx tsc --noEmit)
+```
+
+`npx biome check --write .` in `ui/` formats the files and applies the safe fixes.
+
 The scripts have unit tests that need Node only (`npm test` in `ui/`). The
 layout test drives the configuration and the task area in Chromium, Firefox
 and WebKit against a running recupero-web without a login; it makes up the

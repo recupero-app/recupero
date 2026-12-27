@@ -3,7 +3,7 @@
    The hints are part of this site; the only thing outside it is the link to
    the documentation at the end, and nothing is loaded from there unless it
    is followed. */
-(function () {
+(() => {
 	'use strict';
 
 	const RC = window.RC;
@@ -18,7 +18,11 @@
 		accounts: { hints: 'help_accounts', apply: true, docs: '?page=ui#connection-test' },
 		sources: { hints: 'help_sources', apply: true, docs: '?page=configuration#calendars' },
 		contexts: { hints: 'help_contexts', apply: true, docs: '?page=configuration#contexts' },
-		planning: { hints: 'help_planning', apply: true, docs: '?page=configuration#how-the-planning-settings-work-together' },
+		planning: {
+			hints: 'help_planning',
+			apply: true,
+			docs: '?page=configuration#how-the-planning-settings-work-together',
+		},
 		travel: { hints: 'help_travel', apply: true, docs: '?page=configuration#travel-time' },
 		categories: { hints: 'help_categories', apply: true, docs: '?page=configuration#category-rules' },
 		sync: { hints: 'help_sync', apply: true, docs: '?page=configuration#sync' },
@@ -47,7 +51,10 @@
 
 	/* A hint is plain text; **…** marks the name of a field or button. */
 	function hintNodes(text) {
-		return String(text).split(/\*\*(.+?)\*\*/).map((part, i) => (i % 2 ? RC.el('b', { text: part }) : part)).filter((part) => part !== '');
+		return String(text)
+			.split(/\*\*(.+?)\*\*/)
+			.map((part, i) => (i % 2 ? RC.el('b', { text: part }) : part))
+			.filter((part) => part !== '');
 	}
 
 	function render(main, page, area) {
@@ -55,15 +62,28 @@
 		const heading = main.querySelector('h1');
 		if (!help || !heading || main.querySelector('.rc-help-toggle')) return;
 		const id = 'rc-help';
-		const box = RC.el('div', { id: id, class: 'rc-help', role: 'region', 'aria-label': t('help_title'), hidden: true }, [
-			RC.el('ul', {}, help.hints.map((hint) => RC.el('li', {}, hintNodes(hint)))),
-			RC.el('p', { class: 'rc-help-docs' }, [
-				RC.el('a', { href: help.docs, target: '_blank', rel: 'noopener noreferrer', text: t('help_docs') }),
-			]),
-		]);
+		const box = RC.el(
+			'div',
+			{ id: id, class: 'rc-help', role: 'region', 'aria-label': t('help_title'), hidden: true },
+			[
+				RC.el(
+					'ul',
+					{},
+					help.hints.map((hint) => RC.el('li', {}, hintNodes(hint))),
+				),
+				RC.el('p', { class: 'rc-help-docs' }, [
+					RC.el('a', { href: help.docs, target: '_blank', rel: 'noopener noreferrer', text: t('help_docs') }),
+				]),
+			],
+		);
 		const toggle = RC.el('button', {
-			type: 'button', class: 'rc-help-toggle', text: '?', title: t('help_toggle'),
-			'aria-label': t('help_toggle'), 'aria-expanded': 'false', 'aria-controls': id,
+			type: 'button',
+			class: 'rc-help-toggle',
+			text: '?',
+			title: t('help_toggle'),
+			'aria-label': t('help_toggle'),
+			'aria-expanded': 'false',
+			'aria-controls': id,
 		});
 		const show = (open) => {
 			box.hidden = !open;

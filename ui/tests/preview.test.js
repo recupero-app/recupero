@@ -11,8 +11,16 @@ const assert = require('assert');
 const { test } = require('node:test');
 
 global.window = global;
-global.RC = { t: (k) => k, el() { return {}; }, onPage() {} };
-require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'views.js'), 'utf8'), { filename: 'views.js' });
+global.RC = {
+	t: (k) => k,
+	el() {
+		return {};
+	},
+	onPage() {},
+};
+require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'views.js'), 'utf8'), {
+	filename: 'views.js',
+});
 const { weeksOf } = RC.views;
 
 const MONDAY = 1;
@@ -37,12 +45,15 @@ test('no day before the first is shown', () => {
 	assert.strictEqual(weeks[0][0], '2026-12-16');
 });
 
-test('later pages start on Sunday where the user\'s week does', () => {
+test("later pages start on Sunday where the user's week does", () => {
 	// Act: 2026-12-09 is a Wednesday.
 	const weeks = weeksOf('2026-12-09', '2026-12-17', SUNDAY);
 
 	// Assert
-	assert.deepStrictEqual(weeks.map((w) => w[0]), ['2026-12-09', '2026-12-13']);
+	assert.deepStrictEqual(
+		weeks.map((w) => w[0]),
+		['2026-12-09', '2026-12-13'],
+	);
 });
 
 test('a day that starts the week starts a whole first page', () => {
@@ -50,7 +61,9 @@ test('a day that starts the week starts a whole first page', () => {
 	const weeks = weeksOf('2026-12-14', '2026-12-20', MONDAY);
 
 	// Assert
-	assert.deepStrictEqual(weeks, [['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']]);
+	assert.deepStrictEqual(weeks, [
+		['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'],
+	]);
 });
 
 test('the last two days of a week take the next week onto the first page', () => {
@@ -58,7 +71,13 @@ test('the last two days of a week take the next week onto the first page', () =>
 	const weeks = weeksOf('2026-12-19', '2027-01-01', MONDAY);
 
 	// Assert
-	assert.deepStrictEqual(weeks.map((w) => [w[0], w[w.length - 1]]), [['2026-12-19', '2026-12-27'], ['2026-12-28', '2027-01-03']]);
+	assert.deepStrictEqual(
+		weeks.map((w) => [w[0], w[w.length - 1]]),
+		[
+			['2026-12-19', '2026-12-27'],
+			['2026-12-28', '2027-01-03'],
+		],
+	);
 });
 
 test('the last day of a week stays alone when nothing follows it', () => {
@@ -80,19 +99,30 @@ test('thirty days cross the month and the year in five pages', () => {
 
 test('a failed delete of the temporary calendar shows the error and leaves the button usable', async () => {
 	// Arrange
-	const answers = [{ status: 502, data: { error: 'DELETE: HTTP 500' } }, { status: 204, data: null }];
+	const answers = [
+		{ status: 502, data: { error: 'DELETE: HTTP 500' } },
+		{ status: 204, data: null },
+	];
 	const calls = [];
 	let click;
 	const note = {};
 	Object.assign(RC, {
 		t: (key, values) => (values ? key + ': ' + values.message : key),
 		el: () => note,
-		button: (text, onclick) => { click = onclick; return { disabled: false }; },
-		api: async (method, url) => { calls.push(method + ' ' + url); return answers.shift(); },
+		button: (_text, onclick) => {
+			click = onclick;
+			return { disabled: false };
+		},
+		api: async (method, url) => {
+			calls.push(method + ' ' + url);
+			return answers.shift();
+		},
 		reason: (result) => result.data.error,
 	});
 	// views.js keeps `t` and `el` from when it was loaded: load it again.
-	require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'views.js'), 'utf8'), { filename: 'views.js' });
+	require('vm').runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'assets', 'views.js'), 'utf8'), {
+		filename: 'views.js',
+	});
 	const [button] = RC.views.discardCalendar('a1');
 
 	// Act and assert: the failure.
