@@ -53,7 +53,11 @@ pub struct Scheduler {
     /// [`Calendars::fingerprint`] after the last read.
     fingerprint: Option<u64>,
     last_write_at: Option<String>,
-    /// Tells a write phase that the worker is to stop.
+    /// Whether the last plan could not be written completely, so that it is
+    /// made again as soon as the target calendar can be read.
+    unsent: bool,
+    /// Shows that planning and writing go on, and tells them that the worker
+    /// is to stop.
     heartbeat: Heartbeat,
     /// Whether the scheduler writes: blocks to the target calendar, the
     /// ledger and `plan.json`. A preview reads only.
@@ -102,11 +106,13 @@ impl Scheduler {
             unreadable: BTreeSet::new(),
             fingerprint: None,
             last_write_at: None,
+            unsent: false,
             heartbeat: Heartbeat::new(std::time::Duration::MAX),
         }
     }
 
-    /// Lets `heartbeat` tell a write phase that the worker is to stop.
+    /// Planning and writing show in `heartbeat` that they go on, and stop if
+    /// it says so.
     pub fn attend(&mut self, heartbeat: &Heartbeat) {
         self.heartbeat = heartbeat.clone();
     }
@@ -145,6 +151,7 @@ impl Scheduler {
         if let (Some(target), Some(ledger)) = (instance.target(), &self.ledger)
             && let Some(events) = self.calendars.current_events(target.id.as_str())
         {
+            changed |= std::mem::take(&mut self.unsent);
             let mut copy = ledger.clone();
             let units: BTreeSet<UnitKey> =
                 ledger.blocks.iter().map(blocks::LedgerBlock::key).collect();
@@ -194,6 +201,7 @@ impl Scheduler {
         unread: &BTreeSet<&str>,
         now: Timestamp,
     ) -> (PlanStatus, Plan) {
+        self.heartbeat.beat();
         let settings = settings(instance);
         let tz = settings.time_zone.clone();
         self.load_ledger(instance);
@@ -273,6 +281,7 @@ impl Scheduler {
             minutes(instance.planning.freeze_minutes),
         );
 
+        self.heartbeat.beat();
         add_errand_trips(&plan, &units, ledger, &mut trips, &mut trip_content, now);
         let mut content = content(&units);
         content.extend(trip_content);
@@ -550,9 +559,11 @@ impl Scheduler {
                 applied.deleted
             );
         }
+        self.unsent |= applied.unreachable || applied.postponed > 0;
         if applied.postponed > 0 {
+            let reason = applied.error.as_deref().unwrap_or("the worker stops");
             log!(
-                "target calendar: {} write(s) postponed, the worker stops",
+                "warning: target calendar: {} write(s) postponed: {reason}",
                 applied.postponed
             );
         }
@@ -577,7 +588,10 @@ impl Scheduler {
             block_count: count(&|_| true),
             fixed_count: count(&|b| b.fixed),
             last_write_at: self.last_write_at.clone(),
-            error: applied.error,
+            error: applied.error.map(|error| match applied.postponed {
+                0 => error,
+                n => format!("{error}; {n} more write(s) postponed"),
+            }),
         }
     }
 
@@ -1783,6 +1797,117 @@ mod tests {
             assert!(sync.error.unwrap().contains("fails on 1 to-do(s)"));
             assert_eq!(!world.syncer.unread().is_empty(), restart);
         }
+    }
+
+    #[test]
+    fn slow_writes_leave_the_worker_healthy() {
+        // Arrange: four writes that take longer together than the worker
+        // may go without a sign of life.
+        let mut world = World::new();
+        let limit = std::time::Duration::from_millis(400);
+        let heartbeat = Heartbeat::new(limit);
+        world.scheduler.attend(&heartbeat);
+        let (tx, alive) = std::sync::mpsc::channel();
+        let seen = heartbeat.clone();
+        world.stub.fail(move |request| {
+            if request.method == "PUT" {
+                std::thread::sleep(limit / 2);
+                tx.send(seen.is_alive()).unwrap();
+            }
+            None
+        });
+
+        // Act
+        let started = std::time::Instant::now();
+        world.run(monday(7, 0));
+
+        // Assert
+        assert!(started.elapsed() > limit);
+        let alive: Vec<bool> = alive.try_iter().collect();
+        assert!(alive.len() >= 4 && alive.iter().all(|a| *a), "{alive:?}");
+    }
+
+    #[test]
+    fn writing_ends_when_the_server_cannot_be_reached_and_goes_on_later() {
+        // Arrange: a fifth to-do; the connection breaks from the second
+        // write on.
+        let mut world = World::new();
+        world.add_task("/first/", "first-3", 5);
+        let attempts = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let count = std::sync::Arc::clone(&attempts);
+        world.stub.fail(move |request| {
+            if request.method != "PUT" {
+                return None;
+            }
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            (*count > 1).then(Reply::hang_up)
+        });
+
+        // Act
+        let (_, plan) = world.try_run(monday(7, 0));
+
+        // Assert: one failed attempt, and the one block written is known.
+        assert_eq!(*attempts.lock().unwrap(), 2);
+        let writes = plan.writes.unwrap();
+        assert_eq!((writes.created, writes.block_count), (1, 1));
+        let error = writes.error.unwrap();
+        assert!(error.contains("connection failed"));
+        assert!(error.ends_with("; 3 more write(s) postponed"));
+        assert_eq!(world.blocks("").len(), 1);
+
+        // The next check asks for a new plan once, which writes the rest.
+        world.stub.recover();
+        let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+        let now = monday(7, 0);
+        assert!(world.scheduler.poll(&world.instance, now, &heartbeat));
+        assert!(!world.scheduler.poll(&world.instance, now, &heartbeat));
+        let (_, plan) = world.run(now);
+        assert_eq!(plan.writes.unwrap().created, 4);
+        assert_eq!(world.stub.objects("/cal/").len(), 5);
+    }
+
+    #[test]
+    fn a_single_write_that_does_not_arrive_is_made_up_for_at_the_next_check() {
+        // Arrange: all is written; one more to-do needs one more block.
+        let mut world = World::new();
+        let now = monday(7, 0);
+        world.run(now);
+        world.add_task("/second/", "second-9", 9);
+        world
+            .stub
+            .fail(|request| (request.method == "PUT").then(Reply::hang_up));
+
+        // Act
+        let (_, plan) = world.try_run(now);
+
+        // Assert
+        let writes = plan.writes.unwrap();
+        assert_eq!((writes.created, writes.updated), (0, 0));
+        let error = writes.error.unwrap();
+        assert!(error.contains("connection failed") && !error.contains("postponed"));
+        world.stub.recover();
+        let heartbeat = Heartbeat::new(std::time::Duration::from_secs(60));
+        assert!(world.scheduler.poll(&world.instance, now, &heartbeat));
+        assert!(!world.scheduler.poll(&world.instance, now, &heartbeat));
+        let (_, plan) = world.run(now);
+        assert_eq!(plan.writes.unwrap().created, 1);
+    }
+
+    #[test]
+    fn a_write_the_server_refuses_does_not_hold_up_the_others() {
+        let mut world = World::new();
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        world.stub.fail(move |request| {
+            let first = request.method == "PUT"
+                && !refused.swap(true, std::sync::atomic::Ordering::Relaxed);
+            first.then(|| Reply::status(500))
+        });
+        let (_, plan) = world.try_run(monday(7, 0));
+        let writes = plan.writes.unwrap();
+        assert_eq!(writes.created, 3);
+        let error = writes.error.unwrap();
+        assert!(error.contains("HTTP 500") && !error.contains("postponed"));
     }
 
     #[test]

@@ -1099,9 +1099,11 @@ pub struct Applied {
     pub conflicts: Vec<String>,
     /// The first other error.
     pub error: Option<String>,
-    /// Writes not sent, as the worker is to stop; the next plan makes up for
-    /// them.
+    /// Writes not sent, as the server cannot be reached or the worker is to
+    /// stop; the next plan makes up for them.
     pub postponed: usize,
+    /// Whether a write did not arrive, as the server could not be reached.
+    pub unreachable: bool,
 }
 
 impl Applied {
@@ -1135,8 +1137,9 @@ pub fn count(ops: &[Op]) -> Applied {
 /// `content` holds each open unit's title and description.
 ///
 /// After every write `save` gets the ledger as it then is, so that it tells
-/// what is on the server even if the worker is killed. If the worker is to
-/// stop, the other writes are left out.
+/// what is on the server even if the worker is killed. If the server cannot
+/// be reached (not: if it refuses one block), or the worker is to stop, the
+/// other writes are left out.
 pub fn apply(
     client: &Client<'_>,
     ledger: &mut Ledger,
@@ -1153,6 +1156,7 @@ pub fn apply(
             out.postponed = ops.len() - sent;
             break;
         }
+        heartbeat.beat();
         let (task, result) = match op {
             Op::Create { key, start, end } => (
                 key.task.clone(),
@@ -1203,7 +1207,12 @@ pub fn apply(
             }
             Err(error) if error.is_precondition_failed() => out.conflicts.push(task),
             Err(error) => {
+                out.unreachable = error.is_transport();
                 out.error.get_or_insert_with(|| error.to_string());
+                if out.unreachable {
+                    out.postponed = ops.len() - sent - 1;
+                    break;
+                }
             }
         }
     }

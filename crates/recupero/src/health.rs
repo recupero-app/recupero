@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -14,6 +14,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// tells the loop, wherever it is, that the worker is to stop.
 #[derive(Clone)]
 pub struct Heartbeat {
+    /// When the worker started. Ages are measured from here with the
+    /// monotonic clock, so that setting the system time changes nothing.
+    started: Instant,
+    /// The last beat, in milliseconds after `started`.
     last: Arc<AtomicU64>,
     max_age: Duration,
     stopping: Arc<AtomicBool>,
@@ -22,14 +26,15 @@ pub struct Heartbeat {
 impl Heartbeat {
     pub fn new(max_age: Duration) -> Self {
         Self {
-            last: Arc::new(AtomicU64::new(now())),
+            started: Instant::now(),
+            last: Arc::new(AtomicU64::new(0)),
             max_age,
             stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn beat(&self) {
-        self.last.store(now(), Ordering::Relaxed);
+        self.last.store(self.now(), Ordering::Relaxed);
     }
 
     /// Asks the loop to stop at the next point where nothing is half done.
@@ -41,15 +46,14 @@ impl Heartbeat {
         self.stopping.load(Ordering::Relaxed)
     }
 
-    fn is_alive(&self) -> bool {
-        now().saturating_sub(self.last.load(Ordering::Relaxed)) <= self.max_age.as_secs()
+    pub fn is_alive(&self) -> bool {
+        let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
+        self.started.elapsed().saturating_sub(last) <= self.max_age
     }
-}
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    fn now(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// Binds the endpoint and serves it on a background thread. Returns the
@@ -142,10 +146,12 @@ mod tests {
 
     #[test]
     fn reports_unhealthy_when_the_loop_stalls() {
-        let heartbeat = Heartbeat::new(Duration::from_secs(60));
-        heartbeat.last.store(now() - 61, Ordering::Relaxed);
-        let addr = serve("127.0.0.1:0".parse().unwrap(), heartbeat).unwrap();
+        let heartbeat = Heartbeat::new(Duration::from_millis(50));
+        let addr = serve("127.0.0.1:0".parse().unwrap(), heartbeat.clone()).unwrap();
+        thread::sleep(Duration::from_millis(60));
         assert!(check(addr).is_err());
         assert!(request(addr, "GET /healthz HTTP/1.1").starts_with("HTTP/1.1 503 "));
+        heartbeat.beat();
+        assert!(heartbeat.is_alive());
     }
 }
