@@ -9,6 +9,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use recupero_web::Options;
 use recupero_web::auth::SecureCookie;
+use recupero_web::store::Retention;
 use recupero_web::throttle::Cidr;
 
 #[derive(Parser)]
@@ -113,6 +114,10 @@ struct ServeArgs {
           action = clap::ArgAction::Set,
           value_parser = clap::builder::BoolishValueParser::new())]
     widget_titles: bool,
+    /// Backups of instance.json to keep: `0` all, a number such as `30`
+    /// the newest that many, `30d` those of the last 30 days
+    #[arg(long, env = "RECUPERO_WEB_BACKUPS", default_value = "0")]
+    backups: Retention,
 }
 
 fn serve(args: ServeArgs) -> Result<(), String> {
@@ -129,6 +134,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         trusted_proxies: args.trusted_proxies,
         widget_token_file: args.widget_token_file,
         widget_titles: args.widget_titles,
+        backups: args.backups,
     };
     eprintln!(
         "recupero-web {} starting (config: {}, worker: {})",
