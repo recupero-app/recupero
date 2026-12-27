@@ -24,7 +24,7 @@ updates:
         patterns:
           - "*"
 
-  # Cargo tools the workflows install (.github/tools/Cargo.toml). The exact
+  # Cargo tools the workflows install (.github/tools/Cargo.toml). The
   # versions are exact (=x.y.z); the default strategy, `auto`, raises them,
   # so the installs follow each update.
   - package-ecosystem: cargo

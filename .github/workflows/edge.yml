@@ -104,6 +104,12 @@ jobs:
           jq -e '.components[] | select(.name == "markdown-pages")' dist/image-web.cdx.json > /dev/null \
             || { echo "::error::markdown-pages.js missing from the web image SBOM."; exit 1; }
 
+      # Reproducible images: the commit time stands in for the time of the build.
+      - name: Determine commit time
+        run: |
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "CREATED=$(TZ=UTC0 git log -1 --date=iso-strict-local --format=%cd)" >> "$GITHUB_ENV"
+
       - name: Generate tags, labels and annotations
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
@@ -115,6 +121,10 @@ jobs:
           tags: |
             type=edge,branch=main
             type=sha,prefix=sha-,format=short
+          labels: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+          annotations: |
+            org.opencontainers.image.created=${{ env.CREATED }}
 
       - name: Build and push image
         id: build
@@ -122,7 +132,7 @@ jobs:
         with:
           context: .
           platforms: ${{ env.PLATFORMS }}
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
           build-args: RECUPERO_VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -160,6 +170,15 @@ jobs:
           tags: |
             type=edge,branch=main
             type=sha,prefix=sha-,format=short
+          # The repository's title and description describe the worker.
+          labels: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+            org.opencontainers.image.title=Recupero Web
+            org.opencontainers.image.description=Web interface of Recupero, the self-hosted calendar assistant
+          annotations: |
+            org.opencontainers.image.created=${{ env.CREATED }}
+            org.opencontainers.image.title=Recupero Web
+            org.opencontainers.image.description=Web interface of Recupero, the self-hosted calendar assistant
 
       - name: Build and push web image
         id: build-web
@@ -168,7 +187,7 @@ jobs:
           context: .
           target: web
           platforms: ${{ env.PLATFORMS }}
-          push: true
+          outputs: type=image,push=true,rewrite-timestamp=true
           build-args: RECUPERO_VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}

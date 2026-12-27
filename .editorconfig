@@ -1,0 +1,32 @@
+# https://editorconfig.org
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[{*.rs,Dockerfile}]
+indent_size = 4
+
+# The front end indents with tabs, its build and SBOM scripts with spaces.
+[ui/{site,tests}/**]
+indent_style = tab
+indent_size = unset
+
+[ui/tests/sbom.test.mjs]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+# Binary files and iCalendar data keep their bytes.
+[*.{png,woff2,ics}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
