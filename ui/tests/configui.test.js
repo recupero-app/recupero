@@ -26,8 +26,8 @@ global.RC = {
 	},
 	clone: (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))),
 };
-require('vm').runInThisContext(fs.readFileSync(path.join(ui, 'site', 'assets', 'configui.js'), 'utf8'), {
-	filename: 'configui.js',
+require('./helpers/ui.js').CONFIGUI.forEach((name) => {
+	require('vm').runInThisContext(fs.readFileSync(path.join(ui, 'site', 'assets', name), 'utf8'), { filename: name });
 });
 const C = RC.configui;
 

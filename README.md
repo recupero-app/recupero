@@ -395,7 +395,7 @@ two.
   change, no external assets: [markdown-pages.js](https://github.com/schreibtischhelden/markdown-pages.js)
   and its libraries are installed from `ui/package-lock.json` (updated by
   Dependabot) into the image. The pages are Markdown with `:::form` blocks
-  in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
+  in `ui/site/`; `ui/site/assets/configui-specs.js` maps the form fields to keys
   of `instance.json`. Texts of the scripts are in
   `ui/site/assets/i18n/en.json`, ready for translations.
 - **Caching and compression:** every file of the site has an `ETag` and
