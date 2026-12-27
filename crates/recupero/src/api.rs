@@ -2203,3 +2203,6 @@ mod tests {
         client.delete(&href, &etag).unwrap();
     }
 }
+
+#[cfg(test)]
+mod preview_tests;

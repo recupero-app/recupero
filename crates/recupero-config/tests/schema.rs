@@ -34,6 +34,23 @@ fn status_schema_file_is_current() {
     check("status.schema.json", &status_schema());
 }
 
+/// The schema versions that have been released. Add a version when it is
+/// released, together with its copy in `schema/released/`.
+const RELEASED: [(&str, u32); 2] = [("instance", 3), ("status", 2)];
+
+#[test]
+fn every_released_version_has_its_frozen_schema() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/released");
+
+    let missing: Vec<String> = RELEASED
+        .iter()
+        .map(|(kind, version)| format!("{kind}-v{version}.schema.json"))
+        .filter(|file| !dir.join(file).is_file())
+        .collect();
+
+    assert!(missing.is_empty(), "not in schema/released: {missing:?}");
+}
+
 /// A released schema version is frozen: `schema/released/` keeps a copy of
 /// each, and while the code still claims that version, its schema must not
 /// change. Both files reject unknown keys, so even an added optional key
@@ -46,6 +63,10 @@ fn check_frozen(kind: &str, version: u32, generated: &str) {
         .join("../../schema/released")
         .join(format!("{kind}-v{version}.schema.json"));
     let Ok(released) = fs::read_to_string(&path) else {
+        assert!(
+            !RELEASED.contains(&(kind, version)),
+            "schema/released/{kind}-v{version}.schema.json is missing, though that version is released"
+        );
         return;
     };
     assert!(
