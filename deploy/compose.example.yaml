@@ -121,6 +121,9 @@ services:
       # file, e.g. `./widget-token:/run/secrets/recupero_widget_token:ro`:
       # RECUPERO_WEB_WIDGET_TOKEN_FILE: /run/secrets/recupero_widget_token
       # RECUPERO_WEB_WIDGET_TITLES: "off"
+      # How many backups of instance.json to keep: "0" all (the default),
+      # "30" the newest 30, "30d" those of the last 30 days:
+      # RECUPERO_WEB_BACKUPS: "0"
     ports:
       - "127.0.0.1:8082:8082"
     volumes:
