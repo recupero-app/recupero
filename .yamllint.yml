@@ -1,5 +1,9 @@
 extends: default
 
+# Packages of the UI, installed next to its scripts.
+ignore:
+  - /ui/node_modules/
+
 rules:
   document-start: disable
   line-length: disable

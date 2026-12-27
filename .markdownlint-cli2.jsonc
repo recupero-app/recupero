@@ -1,4 +1,6 @@
 {
+  // Packages of the UI, installed next to its scripts.
+  "ignores": ["ui/node_modules/**"],
   "config": {
     // Long lines are fine in prose and tables.
     "MD013": false,
