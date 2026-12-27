@@ -487,13 +487,19 @@ pub(crate) fn schedule(
 
     let mut placed: Vec<Vec<(Timestamp, Timestamp, Option<usize>)>> = vec![Vec::new(); tasks.len()];
 
+    // The check of the task just placed is the baseline of the next round:
+    // the same state and the same tasks still to place.
+    let mut checked: Option<Vec<usize>> = None;
     while !pending.is_empty() {
         let deadlines: Vec<usize> = pending
             .iter()
             .copied()
             .filter(|&i| has_open_deadline(&tasks[i], now))
             .collect();
-        let baseline = on_time_edf(state, tasks, &deadlines, now);
+        let baseline = checked
+            .take()
+            .or_else(|| on_time_edf(state, tasks, &deadlines, now, &[]))
+            .unwrap_or_default();
 
         let mut chosen = None;
         for (pos, &i) in pending.iter().enumerate() {
@@ -508,8 +514,10 @@ pub(crate) fn schedule(
                 continue;
             }
             let rest: Vec<usize> = deadlines.iter().copied().filter(|&d| d != i).collect();
-            let kept = on_time_edf(&trial, tasks, &rest, now);
-            if baseline.iter().all(|b| *b == i || kept.contains(b)) {
+            let must: Vec<usize> = baseline.iter().copied().filter(|&b| b != i).collect();
+            let kept = on_time_edf(&trial, tasks, &rest, now, &must);
+            if kept.is_some() {
+                checked = kept;
                 chosen = Some((pos, blocks));
                 break;
             }
@@ -728,8 +736,14 @@ fn meets_due(task: &Task, blocks: &[(Timestamp, Timestamp)]) -> bool {
 /// Which of `candidates` meet their due date if they are planned in due
 /// date order from `state` on. A task that misses its due date takes no
 /// time in this simulation: it is late anyway and must not push others
-/// past theirs.
-fn on_time_edf(state: &State, tasks: &[Task], candidates: &[usize], now: Timestamp) -> Vec<usize> {
+/// past theirs. `None` as soon as one of `must` misses its due date.
+fn on_time_edf(
+    state: &State,
+    tasks: &[Task],
+    candidates: &[usize],
+    now: Timestamp,
+    must: &[usize],
+) -> Option<Vec<usize>> {
     let mut order = candidates.to_vec();
     order.sort_by(|&a, &b| {
         let (ta, tb) = (&tasks[a], &tasks[b]);
@@ -742,9 +756,11 @@ fn on_time_edf(state: &State, tasks: &[Task], candidates: &[usize], now: Timesta
         if meets_due(&tasks[i], &blocks) {
             on_time.push(i);
             sim.commit(&tasks[i], &blocks);
+        } else if must.contains(&i) {
+            return None;
         }
     }
-    on_time
+    Some(on_time)
 }
 
 /// The weekday index (Monday = 0) of a date.
