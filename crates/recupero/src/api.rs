@@ -11,35 +11,45 @@
 //! `instance.json` gives it, so whoever reaches the API cannot send a
 //! secret to a server of their choosing.
 
+mod caldav_test;
+mod preview;
+mod todos;
+
+use caldav_test::caldav_test;
+use preview::{TempCalendar, run_preview};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use todos::{change_controls, controls_path, delete_block, reset_path, reset_task, task_blocks};
 
 use jiff::Timestamp;
-use recupero_caldav::{
-    Agent, BLOCK_CATEGORY, BlockEvent, Client, Condition, Error, agent, block_ics, parse_task,
-    patch_vtodo,
-};
+use recupero_caldav::{Agent, BLOCK_CATEGORY, Client, Error, agent};
 use recupero_config::api::{
-    API_PREFIX, ApiError, BlocksDeleted, CALDAV_TESTS_PER_MINUTE, CONTROL_CHANGES_PER_MINUTE,
-    CaldavError, CaldavResult, CaldavTest, Categories, CollectionInfo, ControlsChange, NewAccount,
-    PREVIEW_CALENDAR_MINUTES, PlanView, PreviewCalendar, PreviewRequest, TaskBlock,
+    API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CaldavTest, Categories, PlanView, PreviewRequest,
 };
 use recupero_config::api_key::authorizes;
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
 
-use crate::blocks::{Ledger, LedgerBlock};
-use crate::health::Heartbeat;
+use crate::blocks::Ledger;
 use crate::http::{self, Request, Response};
 use crate::redact::log;
 use crate::schedule::Scheduler;
 use crate::sync::Syncer;
-use crate::tasks::{Snapshot, as_patch, property_changes};
+use crate::tasks::Snapshot;
+
+// What the tests of this module use of its parts.
+#[cfg(test)]
+use {
+    crate::blocks::LedgerBlock,
+    preview::{PREVIEW_PREFIX, new_id, preview_id},
+    recupero_caldav::parse_task,
+    recupero_config::api::{BlocksDeleted, CONTROL_CHANGES_PER_MINUTE, CaldavError, CaldavResult},
+    std::sync::atomic::{AtomicU64, Ordering},
+};
 
 /// What the API serves and keeps: the worker's latest status, plan and
 /// categories, and the temporary calendars of previews.
@@ -69,13 +79,6 @@ pub struct Shared {
     /// Tells the worker that a to-do was changed, so that it reads and
     /// plans at once.
     waker: Mutex<Option<Box<dyn Fn() + Send>>>,
-}
-
-struct TempCalendar {
-    id: String,
-    account: Account,
-    path: String,
-    expires: Instant,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -176,89 +179,6 @@ impl Shared {
                 .chain(scheduler.event_categories()),
         );
     }
-
-    /// Deletes the temporary calendars whose time is up, or all of them.
-    pub fn expire_previews(&self, all: bool) {
-        // A calendar that could not be deleted stays and is tried again
-        // after this.
-        const RETRY_AFTER: Duration = Duration::from_mins(10);
-        let now = Instant::now();
-        let expired: Vec<TempCalendar> = {
-            let mut previews = lock(&self.previews);
-            let (gone, kept) = previews
-                .drain(..)
-                .partition(|p: &TempCalendar| all || p.expires <= now);
-            *previews = kept;
-            gone
-        };
-        for mut preview in expired {
-            if self.delete_calendar(&preview).is_err() {
-                preview.expires = now + RETRY_AFTER;
-                lock(&self.previews).push(preview);
-            }
-        }
-    }
-
-    fn delete_calendar(&self, preview: &TempCalendar) -> Result<(), String> {
-        // The client's own error names the secret file: it stays out of the
-        // log, which only says that the account cannot be used.
-        let Ok(client) = client(&self.agent, &self.secrets_dir, &preview.account) else {
-            log!(
-                "warning: cannot delete preview calendar {}: its account cannot be used",
-                preview.id
-            );
-            return Err("its account cannot be used".to_owned());
-        };
-        match client.delete_collection(&preview.path) {
-            Ok(()) => {
-                log!("preview calendar {} deleted", preview.id);
-                Ok(())
-            }
-            Err(e) => {
-                let cause = log_error(&e);
-                log!(
-                    "warning: cannot delete preview calendar {}: {cause}",
-                    preview.id
-                );
-                Err(cause)
-            }
-        }
-    }
-
-    /// Deletes the preview calendars on the accounts of `instance` that
-    /// this worker does not know: those an earlier run left behind when it
-    /// was killed or crashed. Runs while no preview does.
-    pub fn sweep_previews(&self, instance: &Instance) {
-        let _running = lock(&self.preview);
-        let known: Vec<String> = lock(&self.previews).iter().map(|p| p.id.clone()).collect();
-        let mut deleted = 0;
-        for account in &instance.accounts {
-            // The worker reports accounts it cannot reach elsewhere.
-            let Ok(client) = client(&self.agent, &self.secrets_dir, account) else {
-                continue;
-            };
-            let Ok(calendars) = client.calendars() else {
-                continue;
-            };
-            for calendar in calendars {
-                match preview_id(&calendar.href) {
-                    Some(id) if !known.iter().any(|k| k == id) => {
-                        match client.delete_collection(&calendar.href) {
-                            Ok(()) => deleted += 1,
-                            Err(e) => log!(
-                                "warning: cannot delete a preview calendar left behind: {}",
-                                log_error(&e)
-                            ),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if deleted > 0 {
-            log!("{deleted} preview calendar(s) left behind deleted");
-        }
-    }
 }
 
 /// The distinct categories of `lists`, each the `CATEGORIES` of one to-do
@@ -277,16 +197,6 @@ pub fn categories<'a>(lists: impl IntoIterator<Item = &'a [String]>) -> Categori
     Categories {
         categories: found.into_values().map(str::to_owned).collect(),
     }
-}
-
-/// The name of every preview calendar starts with this.
-const PREVIEW_PREFIX: &str = "recupero-preview-";
-
-/// The id of a preview calendar, from its path.
-fn preview_id(path: &str) -> Option<&str> {
-    let name = path.trim_end_matches('/').rsplit('/').next()?;
-    name.strip_prefix(PREVIEW_PREFIX)
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// An error for the log: without the paths on the server.
@@ -488,13 +398,6 @@ fn allow(times: &Mutex<VecDeque<Instant>>, limit: usize, now: Instant) -> bool {
     true
 }
 
-/// The still encoded `UID` in a path `/tasks/<uid>/controls`.
-fn controls_path(path: &str) -> Option<&str> {
-    path.strip_prefix("/tasks/")?
-        .strip_suffix("/controls")
-        .filter(|uid| !uid.is_empty() && !uid.contains('/'))
-}
-
 /// Decodes the `%XX` escapes of a path segment.
 pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
@@ -511,555 +414,6 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
-}
-
-/// Changes the controls of the open to-do `uid`, if it still has the
-/// `ETag` the request names: reads it fresh, changes only the
-/// `X-RECUPERO-*` controls asked for and `LAST-MODIFIED`, and writes it
-/// back only if nobody changed it meanwhile.
-fn change_controls(shared: &Shared, uid: &str, request: &Request) -> Response {
-    let Some(if_match) = request.header("if-match") else {
-        return error(428, "If-Match with the to-do's ETag is required");
-    };
-    let change = match serde_json::from_slice::<ControlsChange>(&request.body) {
-        Ok(change) => change,
-        Err(e) => return error(400, format!("invalid request: {e}")),
-    };
-    if !allow(&shared.changes, CONTROL_CHANGES_PER_MINUTE, Instant::now()) {
-        return error(429, "too many changes; try again in a minute");
-    }
-    let Some(snapshot) = lock(&shared.tasks).clone() else {
-        return error(503, "the worker has not read the task lists yet");
-    };
-    let Some((source, task)) = snapshot.open(uid) else {
-        return error(404, "no such open to-do");
-    };
-    let changes = match property_changes(&snapshot.instance, &task.controls, &change) {
-        Ok(changes) => changes,
-        Err(e) => return Response::json(400, &e),
-    };
-    let Some(account) = snapshot
-        .instance
-        .task_sources
-        .iter()
-        .find(|s| s.id.as_str() == source)
-        .and_then(|s| {
-            snapshot
-                .instance
-                .accounts
-                .iter()
-                .find(|a| a.id() == &s.account)
-        })
-    else {
-        return error(404, "no such open to-do");
-    };
-    let Ok(client) = client(&shared.agent, &shared.secrets_dir, account) else {
-        return error(502, "the to-do's account cannot be used");
-    };
-    let object = match client.get(&task.href) {
-        Ok(Some(object)) => object,
-        Ok(None) => return error(404, "the to-do is gone"),
-        Err(e) => return error(502, format!("cannot read the to-do: {}", log_error(&e))),
-    };
-    let Some(etag) = object.etag.clone() else {
-        return error(
-            502,
-            "the server sends no ETag, so the to-do cannot be changed safely",
-        );
-    };
-    if etag != if_match {
-        return error(409, "the to-do was changed meanwhile; read it again");
-    }
-    if changes.is_empty() {
-        return entry_response(shared, &snapshot, uid);
-    }
-    let patched = match patch_vtodo(&object.data, &as_patch(&changes), Timestamp::now()) {
-        Ok(patched) => patched,
-        Err(e) => return error(502, format!("cannot change the to-do: {e}")),
-    };
-    let new_etag = match client.put(&task.href, &patched, Condition::Matches(&etag)) {
-        Ok(Some(etag)) => Some(etag),
-        Ok(None) => client.etag(&task.href).ok().flatten(),
-        Err(e) if e.is_precondition_failed() => {
-            return error(409, "the to-do was changed meanwhile; read it again");
-        }
-        Err(e) => return error(502, format!("cannot write the to-do: {}", log_error(&e))),
-    };
-    log!(
-        "controls of a to-do changed: {} propert(ies)",
-        changes.len()
-    );
-    let updated = match parse_task(&task.href, new_etag.as_deref(), &patched) {
-        Ok(Some(mut updated)) => {
-            updated.list_color.clone_from(&task.list_color);
-            updated
-        }
-        _ => return error(502, "cannot read the changed to-do"),
-    };
-    let snapshot = {
-        let mut tasks = lock(&shared.tasks);
-        if let Some(current) = tasks.as_mut() {
-            current.replace(updated);
-        }
-        tasks.clone().unwrap_or(snapshot)
-    };
-    if let Some(wake) = lock(&shared.waker).as_ref() {
-        wake();
-    }
-    entry_response(shared, &snapshot, uid)
-}
-
-/// The still encoded `UID` in a path `/tasks/<uid>/reset`.
-fn reset_path(path: &str) -> Option<&str> {
-    path.strip_prefix("/tasks/")?
-        .strip_suffix("/reset")
-        .filter(|uid| !uid.is_empty() && !uid.contains('/'))
-}
-
-/// The blocks of the to-do `uid` in `ledger`, in time order.
-fn task_blocks(ledger: &Ledger, uid: &str) -> Vec<TaskBlock> {
-    let mut blocks: Vec<&LedgerBlock> = ledger.blocks.iter().filter(|b| b.task == uid).collect();
-    blocks.sort_by_key(|b| (b.start, b.end));
-    blocks
-        .into_iter()
-        .map(|b| TaskBlock {
-            uid: b.uid.clone(),
-            item: b.item.clone(),
-            travel: b.travel.clone(),
-            start: b.start.to_string(),
-            end: b.end.to_string(),
-            fixed: b.fixed,
-        })
-        .collect()
-}
-
-/// Reschedules one block: deletes it from the target calendar, so that
-/// its time is planned anew, as if the user had deleted it there.
-fn delete_block(shared: &Shared, uid: &str) -> Response {
-    let block = lock(&shared.ledger)
-        .as_ref()
-        .and_then(|l| l.blocks.iter().find(|b| b.uid == uid).cloned());
-    let Some(block) = block else {
-        return error(404, "no such block");
-    };
-    match delete_blocks(shared, &[block]) {
-        Ok(_) => Response::empty(204),
-        Err(response) => response,
-    }
-}
-
-/// Resets the open to-do `uid`: deletes its blocks that have begun at
-/// `now`, so that none of their time counts as done and it is planned
-/// anew in full.
-fn reset_task(shared: &Shared, uid: &str, now: Timestamp) -> Response {
-    let open = lock(&shared.tasks)
-        .as_ref()
-        .is_some_and(|s| s.open(uid).is_some());
-    if !open {
-        return error(404, "no such open to-do");
-    }
-    let begun: Vec<LedgerBlock> = lock(&shared.ledger)
-        .as_ref()
-        .map_or_default(|l| l.begun(uid, now).cloned().collect());
-    match delete_blocks(shared, &begun) {
-        Ok(deleted) => Response::json(200, &BlocksDeleted { deleted }),
-        Err(response) => response,
-    }
-}
-
-/// Deletes `blocks` from the target calendar, each only if it still has
-/// the `ETag` the ledger knows, and tells the worker. Stops at the first
-/// that fails; those deleted until then stay deleted.
-fn delete_blocks(shared: &Shared, blocks: &[LedgerBlock]) -> Result<u32, Response> {
-    let Some(instance) = lock(&shared.tasks).as_ref().map(|s| s.instance.clone()) else {
-        return Err(error(503, "the worker has not read the task lists yet"));
-    };
-    if instance.writing.dry_run {
-        return Err(error(
-            409,
-            "writing is off (dry run): Recupero deletes no blocks",
-        ));
-    }
-    if !allow(&shared.changes, CONTROL_CHANGES_PER_MINUTE, Instant::now()) {
-        return Err(error(429, "too many changes; try again in a minute"));
-    }
-    let Some(account) = instance
-        .target()
-        .and_then(|t| instance.accounts.iter().find(|a| a.id() == &t.account))
-    else {
-        return Err(error(409, "no target calendar is configured"));
-    };
-    let Ok(client) = client(&shared.agent, &shared.secrets_dir, account) else {
-        return Err(error(502, "the target calendar's account cannot be used"));
-    };
-    let mut deleted = 0;
-    let mut outcome = Ok(());
-    for block in blocks {
-        let Some(etag) = &block.etag else {
-            outcome = Err(error(
-                409,
-                "the block has no ETag, so it cannot be deleted safely; delete it in the calendar",
-            ));
-            break;
-        };
-        match client.delete(&block.href, etag) {
-            Ok(()) => {
-                lock(&shared.gone).insert(block.href.clone());
-                deleted += 1;
-            }
-            Err(e) if e.is_precondition_failed() => {
-                outcome = Err(error(409, "the block was changed meanwhile; read it again"));
-                break;
-            }
-            Err(e) => {
-                outcome = Err(error(
-                    502,
-                    format!("cannot delete the block: {}", log_error(&e)),
-                ));
-                break;
-            }
-        }
-    }
-    if deleted > 0 {
-        log!("{deleted} block(s) deleted on request, to be planned anew");
-        if let Some(wake) = lock(&shared.waker).as_ref() {
-            wake();
-        }
-    }
-    outcome.map(|()| deleted)
-}
-
-fn entry_response(shared: &Shared, snapshot: &Snapshot, uid: &str) -> Response {
-    match snapshot.entry(uid) {
-        Some(mut entry) => {
-            if let Some(ledger) = lock(&shared.ledger).as_ref() {
-                entry.blocks = task_blocks(ledger, uid);
-            }
-            Response::json(200, &entry)
-        }
-        None => error(404, "no such open to-do"),
-    }
-}
-
-/// Tests a saved account with its own URL, user name and secret file, or
-/// a new one with the password sent for this test, and answers with a
-/// summary only.
-fn caldav_test(shared: &Shared, test: &CaldavTest) -> Response {
-    let result = match (&test.account, &test.new_account) {
-        (Some(id), None) => {
-            let Some(account) = shared
-                .saved_accounts()
-                .and_then(|accounts| accounts.into_iter().find(|a| a.id() == id))
-            else {
-                return error(
-                    422,
-                    format!(
-                        "the saved configuration has no account \"{id}\"; save it first or test it as a new account"
-                    ),
-                );
-            };
-            let Account::Caldav {
-                url,
-                username,
-                password,
-                ..
-            } = &account;
-            let result = match password.resolve(&shared.secrets_dir) {
-                Ok(secret) => match Client::new(&shared.agent, url, username, &secret) {
-                    Ok(client) => summary(&client),
-                    Err(e) => failed(category(&e), false),
-                },
-                Err(_) => failed(CaldavError::SecretUnavailable, false),
-            };
-            log!("connection test of a saved account: {}", outcome(&result));
-            result
-        }
-        (None, Some(new)) => {
-            if let Err(e) = check_new_account(new) {
-                return Response::json(422, &e);
-            }
-            // The password is used for this client only and dropped with it.
-            let result = match Client::new(&shared.agent, &new.url, &new.username, &new.password) {
-                Ok(client) => summary(&client),
-                Err(e) => failed(category(&e), false),
-            };
-            log!("connection test of a new account: {}", outcome(&result));
-            result
-        }
-        _ => {
-            return error(
-                400,
-                "send either the id of a saved account or a new account",
-            );
-        }
-    };
-    Response::json(200, &result)
-}
-
-/// Checks a new account's URL and user name as the configuration would.
-fn check_new_account(new: &NewAccount) -> Result<(), ApiError> {
-    let problem = |path: &str, message: &str| ApiError {
-        error: message.to_owned(),
-        path: Some(path.to_owned()),
-    };
-    if !(new.url.starts_with("https://") || new.url.starts_with("http://")) {
-        return Err(problem(
-            "/new_account/url",
-            "must start with https:// or http://",
-        ));
-    }
-    if new.username.is_empty() {
-        return Err(problem("/new_account/username", "must not be empty"));
-    }
-    if new.password.is_empty() {
-        return Err(problem("/new_account/password", "must not be empty"));
-    }
-    Ok(())
-}
-
-/// Connects and lists the calendars: what the server sent is reduced to
-/// whether it answered, whether it took the credentials, and the
-/// calendars' paths, names and kinds.
-fn summary(client: &Client<'_>) -> CaldavResult {
-    if let Err(e) = client.home() {
-        return failed(category(&e), reachable(&e));
-    }
-    match client.calendars() {
-        Ok(collections) => CaldavResult {
-            reachable: true,
-            auth_ok: true,
-            error: None,
-            collections: collections
-                .into_iter()
-                .map(|c| CollectionInfo {
-                    path: c.href,
-                    name: c.display_name,
-                    tasks: c.supports_vtodo,
-                    events: c.supports_vevent,
-                })
-                .collect(),
-        },
-        Err(e) => CaldavResult {
-            auth_ok: true,
-            ..failed(category(&e), true)
-        },
-    }
-}
-
-fn failed(error: CaldavError, reachable: bool) -> CaldavResult {
-    CaldavResult {
-        reachable,
-        auth_ok: false,
-        error: Some(error),
-        collections: Vec::new(),
-    }
-}
-
-/// Whether the server answered over HTTP before `error`.
-fn reachable(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Status { .. } | Error::Redirect(_) | Error::Protocol(_)
-    )
-}
-
-/// What kind of failure `error` is, for the UI.
-fn category(error: &Error) -> CaldavError {
-    match error {
-        Error::Url(_) => CaldavError::InvalidUrl,
-        Error::Transport(_) => CaldavError::Unreachable,
-        Error::Tls(_) => CaldavError::Tls,
-        Error::Redirect(_) => CaldavError::RedirectRefused,
-        Error::Status {
-            status: 401 | 403, ..
-        } => CaldavError::AuthFailed,
-        Error::Status {
-            status: 404 | 405 | 501,
-            ..
-        }
-        | Error::Protocol(_) => CaldavError::NotCaldav,
-        Error::Status { .. } => CaldavError::ServerError,
-    }
-}
-
-/// A connection test's outcome for the log: a fixed word, nothing the
-/// server sent and nothing of the credentials.
-fn outcome(result: &CaldavResult) -> &'static str {
-    match result.error {
-        None => "ok",
-        Some(CaldavError::SecretUnavailable) => "secret_unavailable",
-        Some(CaldavError::InvalidUrl) => "invalid_url",
-        Some(CaldavError::Unreachable) => "unreachable",
-        Some(CaldavError::Tls) => "tls",
-        Some(CaldavError::AuthFailed) => "auth_failed",
-        Some(CaldavError::RedirectRefused) => "redirect_refused",
-        Some(CaldavError::NotCaldav) => "not_caldav",
-        Some(CaldavError::ServerError) => "server_error",
-    }
-}
-
-/// Whether every account of `instance` is one of `saved`, unchanged, so a
-/// preview uses each secret only where the saved configuration does.
-fn bound_to_saved(instance: &Instance, saved: Option<&[Account]>) -> Result<(), ApiError> {
-    for (i, account) in instance.accounts.iter().enumerate() {
-        if !saved.is_some_and(|saved| saved.contains(account)) {
-            return Err(ApiError {
-                error: format!(
-                    "account \"{}\" is not saved like this; save it before the preview",
-                    account.id()
-                ),
-                path: Some(format!("/accounts/{i}")),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn describe(error: &Error) -> String {
-    match error {
-        Error::Status { status: 401, .. } => {
-            "the server refused the user name or password (HTTP 401)".to_owned()
-        }
-        e => e.to_string(),
-    }
-}
-
-fn run_preview(shared: &Shared, request: &PreviewRequest) -> Response {
-    // A preview that panicked leaves the lock poisoned, not taken.
-    let _running = match shared.preview.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return error(409, "another preview is running"),
-    };
-    let instance = match parse(request.instance.to_string().as_bytes()) {
-        Ok(instance) => instance,
-        Err(e) => {
-            return Response::json(
-                422,
-                &ApiError {
-                    error: e.message,
-                    path: e.path,
-                },
-            );
-        }
-    };
-    if let Err(e) = bound_to_saved(&instance, shared.saved_accounts().as_deref()) {
-        return Response::json(422, &e);
-    }
-    let heartbeat = Heartbeat::new(Duration::from_hours(1));
-    let mut syncer = Syncer::new(&shared.secrets_dir);
-    let sync = syncer.run(&instance, &heartbeat);
-    let mut scheduler = Scheduler::preview(&shared.secrets_dir, &shared.data_dir);
-    let now = Timestamp::now();
-    scheduler.poll(&instance, now, &heartbeat);
-    scheduler.plan(&instance, &syncer.tasks(), &syncer.unread(), now);
-    let Some(mut view) = scheduler.view().cloned() else {
-        return error(500, "the preview produced no plan");
-    };
-    if let Some(e) = sync.error {
-        view.errors.insert(0, e);
-    }
-    if request.calendar {
-        view.preview_calendar = Some(preview_calendar(shared, &instance, &view, now));
-    }
-    Response::json(200, &view)
-}
-
-fn new_id() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!(
-        "{:x}{:x}",
-        nanos & 0xffff_ffff_ffff,
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// Writes the planned blocks of `view` into a new calendar on the target
-/// calendar's account, if the server can create one.
-fn preview_calendar(
-    shared: &Shared,
-    instance: &Instance,
-    view: &PlanView,
-    now: Timestamp,
-) -> PreviewCalendar {
-    let id = new_id();
-    let fail = |message: String| PreviewCalendar {
-        id: id.clone(),
-        path: None,
-        expires_at: None,
-        error: Some(message),
-    };
-    let Some(target) = instance.target() else {
-        return fail("the configuration has no target calendar".to_owned());
-    };
-    let Some(account) = instance.accounts.iter().find(|a| a.id() == &target.account) else {
-        return fail("the target calendar's account is missing".to_owned());
-    };
-    let client = match client(&shared.agent, &shared.secrets_dir, account) {
-        Ok(client) => client,
-        Err(e) => return fail(e),
-    };
-    let home = match client.home() {
-        Ok(home) => home,
-        Err(e) => return fail(describe(&e)),
-    };
-    let path = format!("{}/{PREVIEW_PREFIX}{id}/", home.trim_end_matches('/'));
-    if let Err(e) = client.make_calendar(&path, "Recupero preview") {
-        return fail(match e {
-            Error::Status { status, .. } => {
-                format!("the server cannot create a calendar (MKCALENDAR: HTTP {status})")
-            }
-            e => e.to_string(),
-        });
-    }
-    let expires = Instant::now() + Duration::from_mins(u64::from(PREVIEW_CALENDAR_MINUTES));
-    lock(&shared.previews).push(TempCalendar {
-        id: id.clone(),
-        account: account.clone(),
-        path: path.clone(),
-        expires,
-    });
-    log!("preview calendar {id} created");
-
-    let mut error = None;
-    for (n, block) in view.blocks.iter().enumerate() {
-        let (Ok(start), Ok(end)) = (block.start.parse(), block.end.parse()) else {
-            continue;
-        };
-        let uid = format!("{PREVIEW_PREFIX}{id}-{n}");
-        let ics = block_ics(&BlockEvent {
-            uid: &uid,
-            task_uid: &block.task,
-            item: block.item.as_deref(),
-            travel: block.travel.as_deref(),
-            summary: &block.title,
-            description: None,
-            color: None,
-            start,
-            end,
-            sequence: 0,
-            stamp: now,
-            hash: "",
-        });
-        if let Err(e) = client.put(&format!("{path}{uid}.ics"), &ics, Condition::Absent) {
-            error = Some(describe(&e));
-            break;
-        }
-    }
-    let expires_at = now
-        .checked_add(jiff::SignedDuration::from_mins(i64::from(
-            PREVIEW_CALENDAR_MINUTES,
-        )))
-        .unwrap_or(now);
-    PreviewCalendar {
-        id,
-        path: Some(path),
-        expires_at: Some(expires_at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-        error,
-    }
 }
 
 #[cfg(test)]
