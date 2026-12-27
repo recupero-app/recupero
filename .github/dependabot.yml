@@ -17,7 +17,7 @@ updates:
     schedule:
       interval: weekly
     commit-message:
-      prefix: build
+      prefix: chore
       include: scope
     groups:
       cargo:
@@ -69,7 +69,7 @@ updates:
     schedule:
       interval: weekly
     commit-message:
-      prefix: build
+      prefix: chore
       include: scope
     groups:
       docker:
@@ -83,7 +83,7 @@ updates:
     schedule:
       interval: weekly
     commit-message:
-      prefix: build
+      prefix: chore
       include: scope
     groups:
       deploy:
@@ -97,7 +97,7 @@ updates:
     schedule:
       interval: weekly
     commit-message:
-      prefix: build
+      prefix: chore
       include: scope
     groups:
       ui:
