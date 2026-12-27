@@ -1442,6 +1442,12 @@ mod tests {
     }
 
     #[test]
+    fn a_block_href_needs_no_encoding_whatever_the_to_dos_uid() {
+        let uid = block_uid("a/b c%20#?\u{e4}@example.test", 7);
+        assert!(uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
+
+    #[test]
     fn uids_hide_the_task() {
         let uid = block_uid("task@example.test", 3);
         assert!(uid.starts_with(UID_PREFIX));

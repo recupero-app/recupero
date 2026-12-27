@@ -277,6 +277,10 @@ fn read_request(stream: &TcpStream, deadlines: Deadlines) -> Result<Request, u16
         if name == "authorization" && headers.iter().any(|(n, _)| *n == name) {
             return Err(400);
         }
+        // Also for two lengths: which one counts decides where the body ends.
+        if name == "content-length" && headers.iter().any(|(n, _)| *n == name) {
+            return Err(400);
+        }
         if name == "content-length" {
             length = value.trim().parse().map_err(|_| 400u16)?;
             if length > MAX_BODY {
@@ -364,6 +368,17 @@ mod tests {
             response.ends_with("[\"POST\",\"/v1/x\",\"body\"]\n"),
             "{response}"
         );
+    }
+
+    #[test]
+    fn refuses_a_second_content_length() {
+        let addr = echo();
+        for second in ["4", "2"] {
+            let request = format!(
+                "POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: {second}\r\n\r\nbody"
+            );
+            assert!(send(addr, request.as_bytes()).starts_with("HTTP/1.1 400 "));
+        }
     }
 
     #[test]
