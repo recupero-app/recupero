@@ -11,8 +11,17 @@
 	<title>Recupero</title>
 	<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 	<link rel="stylesheet" href="assets/app.css">
-	<script src="markdown-pages.js"></script>
-	<script src="assets/setup.js"></script>
+	<link rel="preload" href="assets/vendor/showdown/showdown.min.js" as="script">
+	<link rel="preload" href="assets/vendor/dompurify/purify.min.js" as="script">
+	<link rel="preload" href="assets/vendor/showdown-forms/showdown-forms.js" as="script">
+	<script defer src="assets/entry.js"></script>
+	<script defer src="assets/api.js"></script>
+	<script defer src="assets/configui.js"></script>
+	<script defer src="assets/views.js"></script>
+	<script defer src="assets/help.js"></script>
+	<script defer src="assets/version.js"></script>
+	<script defer src="markdown-pages.js"></script>
+	<script defer src="assets/setup.js"></script>
 </head>
 <body>
 	<a class="skip-link" href="#main" data-rc-t="skip_to_content">Skip to content</a>
@@ -25,11 +34,5 @@
 		</div>
 	</div>
 	<noscript><p>The configuration UI needs JavaScript.</p></noscript>
-	<script src="assets/entry.js"></script>
-	<script src="assets/api.js"></script>
-	<script src="assets/configui.js"></script>
-	<script src="assets/views.js"></script>
-	<script src="assets/help.js"></script>
-	<script src="assets/version.js"></script>
 </body>
 </html>

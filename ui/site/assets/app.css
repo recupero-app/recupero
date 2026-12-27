@@ -320,6 +320,13 @@ dialog.mdp-enlarge-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 }
 
 /* Unsaved changes stand out: the worker does not see them yet. */
+/* The menu arrives after the page. On a phone it is above the content, so its
+   height there is kept free from the start. */
+@media (max-width: 30rem) {
+	#sidebar { min-height: 21rem; }
+	[data-rc-area="tasks"] #sidebar { min-height: 12rem; }
+}
+
 /* One line where there is room. With the difference of a conflict in it,
    it is too tall to stay on top. */
 #rc-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); padding: var(--space-1) var(--space-3); margin-bottom: var(--space-4); background: var(--surface);

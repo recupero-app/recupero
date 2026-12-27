@@ -16,8 +16,17 @@
 	<link rel="apple-touch-icon" href="../assets/icons/apple-touch-icon.png">
 	<link rel="manifest" href="manifest.webmanifest">
 	<link rel="stylesheet" href="../assets/app.css">
-	<script src="../markdown-pages.js"></script>
-	<script src="../assets/setup.js"></script>
+	<link rel="preload" href="../assets/vendor/showdown/showdown.min.js" as="script">
+	<link rel="preload" href="../assets/vendor/dompurify/purify.min.js" as="script">
+	<link rel="preload" href="../assets/vendor/showdown-forms/showdown-forms.js" as="script">
+	<script defer src="../assets/entry.js"></script>
+	<script defer src="../assets/api.js"></script>
+	<script defer src="../assets/help.js"></script>
+	<script defer src="../assets/version.js"></script>
+	<script defer src="tasks.js"></script>
+	<script defer src="pwa.js"></script>
+	<script defer src="../markdown-pages.js"></script>
+	<script defer src="../assets/setup.js"></script>
 </head>
 <body>
 	<a class="skip-link" href="#main" data-rc-t="skip_to_content">Skip to content</a>
@@ -29,11 +38,5 @@
 		</div>
 	</div>
 	<noscript><p>Recupero needs JavaScript.</p></noscript>
-	<script src="../assets/entry.js"></script>
-	<script src="../assets/api.js"></script>
-	<script src="../assets/help.js"></script>
-	<script src="../assets/version.js"></script>
-	<script src="tasks.js"></script>
-	<script src="pwa.js"></script>
 </body>
 </html>
