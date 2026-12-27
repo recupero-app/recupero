@@ -15,6 +15,16 @@ function run(name) {
 	scripts.get(name).runInThisContext();
 }
 
+// configui.js and the files it is split into, in the order the page loads them.
+const CONFIGUI = [
+	'configui-values.js',
+	'configui-specs.js',
+	'configui-changes.js',
+	'configui-choices.js',
+	'configui-hours.js',
+	'configui.js',
+];
+
 function memoryStorage() {
 	const store = new Map();
 	return {
@@ -76,7 +86,7 @@ async function loadUi(options) {
 		return { status: status, json: async () => JSON.parse(JSON.stringify(data)) };
 	};
 
-	['entry.js', 'api.js'].concat(opts.files).forEach(run);
+	['entry.js', 'api.js'].concat(opts.files.flatMap((f) => (f === 'configui.js' ? CONFIGUI : f))).forEach(run);
 	const RC = window.RC;
 	await RC.ready;
 	return {
@@ -103,4 +113,4 @@ const fileOf = (instance, hash) => [
 	},
 ];
 
-module.exports = { loadUi, fileOf, memoryStorage, settle };
+module.exports = { CONFIGUI, loadUi, fileOf, memoryStorage, settle };
