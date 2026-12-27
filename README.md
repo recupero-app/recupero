@@ -239,6 +239,9 @@ events into your calendar. It replans when something changes. What works:
     single to-do, the server fails on: one that was read before keeps its
     last known state, and while something has never been read, the blocks
     that may belong to it stay. Each is asked for again at every check.
+    The Status page says how many blocks are kept this way, or cannot be
+    read, and which task list or calendar they belong to; Recupero deletes
+    none of them by itself.
   - A block you **move or edit** (time, title, a note, location, status,
     color) stays as you left it, for good. Only deleting it lets Recupero plan
     that time anew. A block that has the marker but no hash counts as

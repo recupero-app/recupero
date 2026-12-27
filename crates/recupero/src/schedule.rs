@@ -13,7 +13,7 @@ use jiff::civil::time;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Event, EventStatus, Task, agent};
-use recupero_config::api::{BlockView, BusyView, PlanView, TaskView};
+use recupero_config::api::{BlockView, BusyView, KeptBlocks, KeptReason, PlanView, TaskView};
 use recupero_config::{
     Account, BusyMode, Calendar, Conflict, ConflictReason, DayHours, Instance, NextBlock,
     PlanStatus, Planning, WriteStatus, write_atomic,
@@ -264,6 +264,7 @@ impl Scheduler {
         // are blocks like themselves.
         let taken = busy.clone();
         busy.extend(held_busy(ledger, &held, now));
+        let kept = kept_blocks(ledger, &held, &unreadable, target, now);
         let (existing, indexes) = ledger.existing(now, uid);
         // A block that cannot be read stays where it is, like a fixed one.
         let (existing, indexes): (Vec<_>, Vec<_>) = existing
@@ -363,6 +364,7 @@ impl Scheduler {
             conflicts: status.conflicts.clone(),
             writes: status.writes.clone(),
             errors: status.error.iter().cloned().collect(),
+            kept,
             ..view
         });
         (status, plan)
@@ -790,6 +792,46 @@ fn sources<'a>(
     }
 }
 
+/// The blocks that stay in the calendar although nothing can be done about
+/// them: those `held` for their task list that have not ended, which the
+/// plan leaves where they are, and those that cannot be read.
+fn kept_blocks(
+    ledger: &Ledger,
+    held: &BTreeSet<UnitKey>,
+    unreadable: &BTreeSet<String>,
+    target: Option<&Calendar>,
+    now: Timestamp,
+) -> Vec<KeptBlocks> {
+    let mut counts: BTreeMap<(KeptReason, Option<String>), u32> = BTreeMap::new();
+    for b in &ledger.blocks {
+        let (reason, id) = if unreadable.contains(&b.href) {
+            let calendar = target.map(|t| t.id.to_string());
+            (KeptReason::Unreadable, calendar)
+        } else if b.end > now && held.contains(&b.key()) {
+            // A travel block without a source has that of its block.
+            let source = b.source.clone().or_else(|| {
+                let own = UnitKey {
+                    travel: None,
+                    ..b.key()
+                };
+                ledger
+                    .blocks
+                    .iter()
+                    .find(|o| o.key() == own)
+                    .and_then(|o| o.source.clone())
+            });
+            (KeptReason::UnreadTaskList, source)
+        } else {
+            continue;
+        };
+        *counts.entry((reason, id)).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|((reason, id), count)| KeptBlocks { reason, id, count })
+        .collect()
+}
+
 /// The blocks of the units in `held` as busy time: they stay where they
 /// are, and the planner knows nothing else about them.
 fn held_busy<'a>(
@@ -1096,6 +1138,7 @@ fn plan_view(
         .collect();
     blocks.sort_by(|a, b| a.start.cmp(&b.start));
     PlanView {
+        kept: Vec::new(),
         planned_at: now(),
         horizon_end: rfc3339(plan.end),
         timezone: instance.timezone.clone(),
@@ -1699,6 +1742,10 @@ mod tests {
         }
 
         /// The worker starts again: it knows what is on disk only.
+        fn kept(&self) -> Vec<KeptBlocks> {
+            self.scheduler.view().unwrap().kept.clone()
+        }
+
         fn restart(&mut self) {
             self.syncer = Syncer::new(self.dir.path());
             self.scheduler = Scheduler::new(self.dir.path(), self.dir.path());
@@ -1819,6 +1866,30 @@ mod tests {
         assert!(error.contains("HTTP 404"), "{error}");
         assert!(error.contains("blocks of its to-dos are kept"), "{error}");
         assert!(sync.error.unwrap().starts_with("task source \"first\""));
+        // Of the two blocks, the one that has not ended is named.
+        assert_eq!(world.kept(), [kept(KeptReason::UnreadTaskList, "first", 1)]);
+    }
+
+    fn kept(reason: KeptReason, id: &str, count: u32) -> KeptBlocks {
+        KeptBlocks {
+            reason,
+            id: Some(id.to_owned()),
+            count,
+        }
+    }
+
+    #[test]
+    fn a_block_of_a_deleted_to_do_in_a_list_never_read_is_named() {
+        let mut world = World::new();
+        world.run(monday(7, 0));
+        assert_eq!(world.kept(), []);
+
+        world.stub.remove("/first/", "first-2.ics");
+        world.stub.rename("/first/", "/moved/");
+        world.restart();
+        world.run(monday(7, 0));
+
+        assert_eq!(world.kept(), [kept(KeptReason::UnreadTaskList, "first", 2)]);
     }
 
     /// A weekly to-do of an hour with the dates of one run. Completing it,
@@ -2321,6 +2392,7 @@ mod tests {
             world.stub.remove("/first/", "first-2.ics");
             world.run(now);
             assert_eq!(world.blocks("first").len(), 2);
+            assert_eq!(world.kept(), [kept(KeptReason::Unreadable, "main", 2)]);
 
             // Readable again: gone like those of any to-do that is done.
             world.stub.recover();
@@ -2333,6 +2405,7 @@ mod tests {
             let (_, plan) = world.run(now);
             assert_eq!(world.blocks("first").len(), 0, "restart={restart}");
             assert_eq!(plan.error, None);
+            assert_eq!(world.kept(), []);
         }
     }
 
