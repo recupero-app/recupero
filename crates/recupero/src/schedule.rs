@@ -41,9 +41,10 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Task, agent};
 use recupero_config::api::PlanView;
-use recupero_config::{Account, Calendar, Conflict, ConflictReason, Instance, PlanStatus};
+use recupero_config::{Calendar, Conflict, ConflictReason, Instance, PlanStatus};
 use recupero_planner::{self as planner, Plan};
 
+use crate::account;
 use crate::blocks::{self, LEDGER_FILE_NAME, Ledger};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
@@ -399,22 +400,14 @@ fn client<'a>(
     instance: &Instance,
     calendar: &Calendar,
 ) -> Result<Client<'a>, String> {
-    let Some(Account::Caldav {
-        url,
-        username,
-        password,
-        ..
-    }) = instance
+    let Some(account) = instance
         .accounts
         .iter()
         .find(|a| a.id() == &calendar.account)
     else {
         return Err(format!("no account \"{}\"", calendar.account));
     };
-    let password = password
-        .resolve(secrets_dir)
-        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
-    Client::new(agent, url, username, &password).map_err(|e| e.to_string())
+    account::client(agent, secrets_dir, account)
 }
 
 #[cfg(test)]
