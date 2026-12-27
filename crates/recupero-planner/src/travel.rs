@@ -83,7 +83,7 @@ pub const NEAR_METRES: f64 = 100.0;
 ///
 /// A place is text or coordinates, never a link: links (`https://…`,
 /// `www.…`, `mailto:`, `tel:`, `sip:`) are taken out first, so that
-/// `Room 4, https://meet.example.org/abc` is the place `room 4` and a
+/// `Room 4, https://meet.example/abc` is the place `room 4` and a
 /// location of nothing but links (an online meeting) is none. What is left
 /// is either [coordinates](coordinates), written as `lat,lon` with six
 /// decimals, or text: lower case, white space collapsed, without separators

@@ -448,7 +448,7 @@ mod tests {
         let net: Cidr = "10.0.0.0/8".parse().unwrap();
         assert!(net.contains(ip("10.1.2.3")));
         assert!(net.contains(ip("::ffff:10.1.2.3")));
-        assert!(!net.contains(ip("11.0.0.1")));
+        assert!(!net.contains(ip("192.0.2.1")));
         let one: Cidr = "fd00::1".parse().unwrap();
         assert!(one.contains(ip("fd00::1")) && !one.contains(ip("fd00::2")));
         let all: Cidr = "0.0.0.0/0".parse().unwrap();

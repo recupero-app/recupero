@@ -323,7 +323,7 @@ fn login_guards_the_api_and_pages_carry_security_headers() {
         ui.send(
             "POST",
             "/api/login",
-            &[("Origin", "https://evil.example")],
+            &[("Origin", "https://evil.test")],
             Some(foreign)
         )
         .0,
@@ -576,7 +576,7 @@ fn only_allowed_hosts_are_answered_against_dns_rebinding() {
         let ui = start(login);
         let port = ui.addr.port();
         let own = format!("127.0.0.1:{port}");
-        let rebound = format!("evil.example:{port}");
+        let rebound = format!("evil.test:{port}");
         // The health check answers to any host.
         assert_eq!(ui.raw("GET", "/healthz", Some(&rebound), &[], "").0, 200);
         // Everything else only to loopback with the UI's port.
@@ -609,7 +609,7 @@ fn only_allowed_hosts_are_answered_against_dns_rebinding() {
     // Without login, the rebinding page could otherwise read the CSRF
     // token and change the configuration.
     let ui = start(false);
-    let rebound = format!("evil.example:{}", ui.addr.port());
+    let rebound = format!("evil.test:{}", ui.addr.port());
     let origin = format!("http://{rebound}");
     let (status, _) = ui.raw(
         "PUT",
@@ -625,8 +625,8 @@ fn only_allowed_hosts_are_answered_against_dns_rebinding() {
 #[test]
 fn a_reverse_proxy_needs_its_public_name_on_the_list() {
     // The proxy passes the public name on as `Host` …
-    let ui = start_with(false, &["ui.example.org"]).unwrap();
-    assert_eq!(ui.raw("GET", "/", Some("ui.example.org"), &[], "").0, 200);
+    let ui = start_with(false, &["ui.example.test"]).unwrap();
+    assert_eq!(ui.raw("GET", "/", Some("ui.example.test"), &[], "").0, 200);
     assert_eq!(
         ui.raw(
             "GET",
@@ -642,7 +642,7 @@ fn a_reverse_proxy_needs_its_public_name_on_the_list() {
 
     // … or rewrites it to the upstream address; then both are listed, and
     // changes from the public origin still pass the origin check.
-    let ui = start_with(false, &["ui.example.org", "127.0.0.1"]).unwrap();
+    let ui = start_with(false, &["ui.example.test", "127.0.0.1"]).unwrap();
     let upstream = format!("127.0.0.1:{}", ui.addr.port());
     let (status, session) = ui.raw("GET", "/api/session", Some(&upstream), &[], "");
     assert_eq!(status, 200);
@@ -650,9 +650,9 @@ fn a_reverse_proxy_needs_its_public_name_on_the_list() {
     let csrf = session["csrf"].as_str().unwrap();
     let body = r#"{"instance": {"schema_version": 3, "timezone": "UTC"}}"#;
     for (origin, expected) in [
-        ("https://evil.example", 403),
+        ("https://evil.test", 403),
         ("null", 403),
-        ("https://ui.example.org", 200),
+        ("https://ui.example.test", 200),
     ] {
         let (status, answer) = ui.raw(
             "PUT",
@@ -668,7 +668,7 @@ fn a_reverse_proxy_needs_its_public_name_on_the_list() {
 
 #[test]
 fn an_invalid_allowed_host_stops_the_start() {
-    let error = start_with(false, &["https://ui.example.org"])
+    let error = start_with(false, &["https://ui.example.test"])
         .err()
         .unwrap();
     assert!(error.contains("--allowed-hosts"), "{error}");
@@ -700,7 +700,7 @@ fn a_locked_out_client_does_not_lock_out_the_owner() {
     // Behind a trusted proxy, X-Forwarded-For tells the clients apart.
     let ui = start_full(
         true,
-        &["ui.example.org", "127.0.0.1"],
+        &["ui.example.test", "127.0.0.1"],
         vec!["127.0.0.1/32".parse().unwrap()],
         SecureCookie::Auto,
         None,
@@ -1013,7 +1013,7 @@ fn a_change_of_controls_is_checked_before_it_reaches_the_worker() {
             .0,
         403
     );
-    let foreign = [("Origin", "http://evil.example"), all[0], all[1], all[3]];
+    let foreign = [("Origin", "http://evil.test"), all[0], all[1], all[3]];
     assert_eq!(ui.send("PUT", path, &foreign, Some(ok.clone())).0, 403);
     let (status, _, body) = ui.send("PUT", path, &without("If-Match"), Some(ok.clone()));
     assert_eq!(
@@ -1084,7 +1084,7 @@ fn a_reset_or_reschedule_is_checked_before_it_reaches_the_worker() {
         ("X-CSRF-Token", csrf.as_str()),
         ("Origin", ui.base.as_str()),
     ];
-    let foreign = [all[0], all[1], ("Origin", "http://evil.example")];
+    let foreign = [all[0], all[1], ("Origin", "http://evil.test")];
     let long = "u".repeat(2000);
 
     for (method, path) in [
