@@ -21,6 +21,7 @@ const CONFIGUI = [
 	'configui-specs.js',
 	'configui-changes.js',
 	'configui-choices.js',
+	'configui-hours.js',
 	'configui.js',
 ];
 
