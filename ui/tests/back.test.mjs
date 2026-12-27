@@ -25,6 +25,31 @@ async function type(page, name, value) {
 	await field.press('Tab');
 }
 
+// The forms are in the page before the configuration is loaded; what a person
+// types in that time must not be overwritten.
+for (const name of names) {
+	test(`${name}: nothing typed while the configuration loads is lost`, async (t) => {
+		const [browserType, options] = engines[name];
+		const browser = await browserType.launch(options);
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		let release;
+		const held = new Promise((resolve) => { release = resolve; });
+		await page.route('**/api/config', async (route) => { await held; await route.continue(); });
+
+		await page.goto(`${url}?page=planning`);
+		const field = page.locator('form [name="horizon_days"]');
+		await field.waitFor();
+		assert.ok(await field.isDisabled(), 'the field waits for the configuration');
+		const typed = type(page, 'horizon_days', '21');
+		release();
+		await typed;
+
+		const draft = await page.evaluate(() => JSON.parse(sessionStorage.getItem('recupero-draft')).instance.planning);
+		assert.equal(draft.horizon_days, 21);
+	});
+}
+
 for (const name of names) {
 	test(`${name}: going back loses no change`, async (t) => {
 		const [browserType, options] = engines[name];

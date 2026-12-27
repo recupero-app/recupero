@@ -1658,6 +1658,18 @@
 
 	/* ---------- page binding ---------- */
 
+	// The forms are in the page before the configuration is. What is typed
+	// there meanwhile would be overwritten when they are bound, so they wait.
+	const waiting = new Set();
+	document.addEventListener('mdp:rendered', (event) => {
+		if (!event.detail || event.detail.region !== 'main' || !SPECS[RC.page]) return;
+		document.getElementById('main').querySelectorAll('form[data-mdp-form]').forEach((form) => form.querySelectorAll('input, select, textarea, button').forEach((el) => {
+			if (el.disabled) return;
+			el.disabled = true;
+			waiting.add(el);
+		}));
+	});
+
 	RC.onPage(async (main) => {
 		const spec = SPECS[RC.page];
 		if (!spec) return;
@@ -1673,6 +1685,8 @@
 			forms.forEach((form) => form.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; }));
 			return;
 		}
+		waiting.forEach((el) => { el.disabled = false; });
+		waiting.clear();
 		spec.forEach((section, i) => {
 			const form = forms[i];
 			if (!form) return;
