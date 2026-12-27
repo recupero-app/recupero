@@ -5,7 +5,7 @@
     {
       "id": "home",
       "type": "caldav",
-      "url": "https://dav.example.org/",
+      "url": "https://dav.example.test/",
       "username": "alex",
       "password": { "secret_file": "caldav_home_password" }
     }
@@ -69,7 +69,7 @@
       "outbound": true,
       "return": true,
       "places": [
-        { "location": "Main Street 1", "minutes": 35 },
+        { "location": "Musterstraße 1", "minutes": 35 },
         { "location": "Home office", "minutes": 0 }
       ]
     }

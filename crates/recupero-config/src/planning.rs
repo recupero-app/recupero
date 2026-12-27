@@ -186,7 +186,7 @@ fn default_true() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct TravelPlace {
     /// Text that is part of the place, matched case-insensitively with
-    /// white space collapsed, for example `Main Street 1` or `Office`; or
+    /// white space collapsed, for example `Musterstraße 1` or `Office`; or
     /// coordinates in decimal degrees (`48.1372, 11.5755`), which match
     /// places at coordinates within 100 m. Text never matches coordinates.
     pub location: String,
