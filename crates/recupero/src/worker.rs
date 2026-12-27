@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -39,6 +40,9 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 const EDIT_DEBOUNCE: Duration = Duration::from_millis(200);
 /// Upper bound for waiting on a quiet directory.
 const DEBOUNCE_LIMIT: Duration = Duration::from_secs(5);
+/// How long stopping may wait for what is under way, such as a request the
+/// server does not answer: less than the ten seconds `docker stop` allows.
+const STOP_LIMIT: Duration = Duration::from_secs(8);
 
 pub struct Options {
     pub config_dir: PathBuf,
@@ -89,6 +93,12 @@ pub fn run(options: &Options) -> Result<(), String> {
             // Seen between two writes; the message ends the waiting.
             heartbeat.stop();
             let _ = tx.send(Message::Shutdown);
+            // Still running after that means a request hangs. The ledger is
+            // saved after each write, so ending here loses no more than
+            // being killed would.
+            thread::sleep(STOP_LIMIT);
+            log!("recupero worker stopping: what was under way did not end in time");
+            std::process::exit(0);
         })
         .map_err(|e| format!("cannot install signal handler: {e}"))?;
     }
