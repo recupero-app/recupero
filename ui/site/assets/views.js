@@ -619,6 +619,8 @@
 					if (current) detail.replaceChildren(el('h3', { text: backup.name + ' → instance.json' }), RC.diffView(b.text, current.text || ''));
 				})),
 				RC.button(t('restore'), RC.busy(async () => {
+					const lost = RC.config.dirty ? ' ' + t('confirm_restore_draft', { count: RC.changes().length }) : '';
+					if (!window.confirm(t('confirm_restore', { name: backup.name }) + lost)) return;
 					const current = await get('/api/config');
 					if (!current) return;
 					const restored = await RC.api('POST', '/api/backups/' + encodeURIComponent(backup.name) + '/restore', { base_hash: current.hash || null });
