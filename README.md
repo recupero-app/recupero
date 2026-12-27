@@ -213,7 +213,7 @@ events into your calendar. It replans when something changes. What works:
     writes nothing to the target calendar; the log and `status.json` say
     so. Repair it and rename it to `blocks.json`, or delete it to start
     anew: Recupero then finds its blocks in the calendar again, but no
-    longer knows the time spent more than a few days ago.
+    longer knows the time spent on blocks that have ended.
   - A block that is in the calendar but cannot be read (broken data, or the
     server fails on it) is not taken for deleted: it stays as it is until it
     can be read, and `status.json` names it.

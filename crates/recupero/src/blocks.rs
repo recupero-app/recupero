@@ -257,7 +257,7 @@ impl Ledger {
             format!(" and rename it to {LEDGER_FILE_NAME}")
         };
         Err(format!(
-            "the record of the blocks, {name} in the data directory, cannot be used: {reason}. Nothing is written to the target calendar until you repair it{repair}, or delete it to start a new one, which loses the time spent before the last days"
+            "the record of the blocks, {name} in the data directory, cannot be used: {reason}. Nothing is written to the target calendar until you repair it{repair}, or delete it to start a new one, which loses the time spent on blocks that have ended"
         ))
     }
 
