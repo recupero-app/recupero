@@ -33,6 +33,11 @@ pub struct Planning {
     #[serde(default = "default_freeze_minutes")]
     #[schemars(range(min = 0, max = 240))]
     pub freeze_minutes: u32,
+    /// Whether a task that is still open when the day of its last block is
+    /// over gets the time of that day again. Off: it counts as done with the
+    /// time planned for it, until you delete or reset its past blocks.
+    #[serde(default = "default_true")]
+    pub rebook_unfinished: bool,
     /// Whether and how a task may be split into several blocks.
     #[serde(default)]
     pub split: SplitSettings,
@@ -63,6 +68,7 @@ impl Default for Planning {
             min_block_minutes: default_min_block_minutes(),
             buffer_minutes: default_buffer_minutes(),
             freeze_minutes: default_freeze_minutes(),
+            rebook_unfinished: true,
             split: SplitSettings::default(),
             contexts: Vec::new(),
             categories: Vec::new(),

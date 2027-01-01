@@ -506,6 +506,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn time_spent_is_told_by_the_local_day_a_block_ends_on() {
+        // 22:00 and 23:00 UTC are 23:00 and midnight in Berlin.
+        let to_midnight = block("a", 1, ts(22, 0), ts(23, 0));
+        let l = ledger(vec![block("a", 2, ts(9, 0), ts(9, 30)), to_midnight]);
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let earlier = |now, tz: &TimeZone| l.spent_on_earlier_days(now, &Runs::new(), tz);
+
+        assert!(earlier(ts(22, 59), &berlin).is_empty());
+        assert_eq!(
+            earlier(ts(23, 0), &berlin)[&UnitKey::task("a")],
+            [SignedDuration::from_mins(90)]
+        );
+        assert!(earlier(ts(23, 0), &TimeZone::UTC).is_empty());
+    }
+
     fn reach(from: Timestamp) -> Reach {
         Reach {
             from: Some(from),

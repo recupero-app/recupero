@@ -8,6 +8,7 @@ Default duration minutes = ___:number
 Minimum block minutes = ___:number
 Buffer minutes = ___:number
 Freeze minutes = ___:number
+Rebook unfinished to-dos = [x] yes
 Split to-dos = [x] yes
 Minimum part minutes = ___:number
 :::

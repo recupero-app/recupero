@@ -312,6 +312,7 @@
 		"A to-do takes its own estimate (set in the task area, else from the to-do app), else the duration of its category rule, else the **default duration**.",
 		"**Buffer** is free time kept before and after every busy event and every block. A gap is used only if, after the buffer, it is at least the **minimum block**.",
 		"**Freeze**: within this many minutes from now no new block starts, and blocks starting then stay where they are, unless a busy event now covers them.",
+		"**Rebook unfinished to-dos**: if a to-do is still open at the end of the day of its last block, the time of that day is booked again. Switched off, a past block counts as work done, even if you did not get to it.",
 		"A block you move or edit in your calendar stays there for good. A block you delete keeps its to-do out of that time; the to-do is planned elsewhere at once.",
 		"A **rhythm** cuts a to-do into units of work with breaks, whatever **Split to-dos** says. It applies only if a context or category rule names it; the rule wins."
 	],

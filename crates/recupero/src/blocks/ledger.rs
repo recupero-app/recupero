@@ -5,6 +5,8 @@ use super::{diff_travel, reconcile_within, settle_travel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use recupero_config::write_atomic;
 use recupero_planner::{Avoid, Existing};
@@ -344,6 +346,36 @@ impl Ledger {
             .filter(|b| b.end <= now && !b.of_an_earlier_run(runs))
         {
             *out.entry(b.key()).or_default() += b.end.duration_since(b.start);
+        }
+        out
+    }
+
+    /// The part of [`Ledger::spent`] on each day before the one of `now`,
+    /// oldest first. A block counts for the day it ends on, one that ends at
+    /// midnight for the day before.
+    #[must_use]
+    pub fn spent_on_earlier_days(
+        &self,
+        now: Timestamp,
+        runs: &Runs<'_>,
+        tz: &TimeZone,
+    ) -> BTreeMap<UnitKey, Vec<SignedDuration>> {
+        let today = tz.to_datetime(now).date();
+        let mut days: BTreeMap<(UnitKey, Date), SignedDuration> = BTreeMap::new();
+        for b in self
+            .blocks
+            .iter()
+            .filter(|b| b.end <= now && !b.of_an_earlier_run(runs))
+        {
+            let last = b.end.checked_sub(SignedDuration::from_nanos(1));
+            let day = tz.to_datetime(last.unwrap_or(b.end)).date();
+            if day < today {
+                *days.entry((b.key(), day)).or_default() += b.end.duration_since(b.start);
+            }
+        }
+        let mut out: BTreeMap<UnitKey, Vec<SignedDuration>> = BTreeMap::new();
+        for ((key, _), time) in days {
+            out.entry(key).or_default().push(time);
         }
         out
     }
