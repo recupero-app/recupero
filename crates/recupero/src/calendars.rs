@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Agent, Client, Content, Event, Fallback, agent, parse_events_in};
 use recupero_config::{Account, Calendar, CalendarRole, CalendarStatus, Instance};
 
+use crate::account;
 use crate::blocks::UID_PREFIX;
 use crate::health::Heartbeat;
 use crate::redact::log;
@@ -304,16 +305,7 @@ fn read(
     from: Timestamp,
     to: Timestamp,
 ) -> Result<Option<Vec<Fallback>>, String> {
-    let Account::Caldav {
-        url,
-        username,
-        password,
-        ..
-    } = &known.account;
-    let password = password
-        .resolve(secrets_dir)
-        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
-    let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
+    let client = account::client(agent, secrets_dir, &known.account)?;
     // A server known to fail on expansion is not asked to, for a while.
     let started = Timestamp::now();
     let skip_expansion = known
