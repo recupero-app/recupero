@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use jiff::Timestamp;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use recupero_caldav::{Event, parse_events};
 use recupero_config::{Instance, PlanStatus, parse};
 use serde_json::json;
@@ -71,14 +71,18 @@ impl World {
 
     /// One turn of the worker: read, then plan and write.
     fn run(&mut self) -> PlanStatus {
+        self.run_at(monday(6))
+    }
+
+    fn run_at(&mut self, now: Timestamp) -> PlanStatus {
         let heartbeat = Heartbeat::new(Duration::from_secs(60));
         self.syncer.run(&self.instance, &heartbeat);
-        self.scheduler.poll(&self.instance, monday(6), &heartbeat);
+        self.scheduler.poll(&self.instance, now, &heartbeat);
         let (plan, _) = self.scheduler.plan(
             &self.instance,
             &self.syncer.tasks(),
             &self.syncer.unread(),
-            monday(6),
+            now,
         );
         assert_eq!(plan.writes.as_ref().unwrap().error, None);
         plan
@@ -150,4 +154,44 @@ fn the_block_of_a_completed_to_do_is_deleted() {
 
     assert_eq!(world.blocks().len(), 0);
     assert_eq!(plan.writes.unwrap().deleted, 1);
+}
+
+#[test]
+fn a_to_do_still_open_when_its_day_is_over_is_booked_again() {
+    let mut world = World::new();
+    world.run();
+    let first = World::span(&world.blocks()[0]);
+
+    // The block has ended, the day has not.
+    world.run_at(monday(23));
+    assert_eq!(world.blocks().len(), 1);
+
+    // Just after midnight, and again later: one new block, which stays.
+    let midnight = monday(0) + SignedDuration::from_hours(24);
+    for minutes in [0, 15] {
+        world.run_at(midnight + SignedDuration::from_mins(minutes));
+        let mut spans: Vec<_> = world.blocks().iter().map(World::span).collect();
+        spans.sort();
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert_eq!(spans[0], first, "the past block stays");
+        assert!(spans[1].0 >= midnight, "{spans:?}");
+        assert_eq!(spans[1].1.duration_since(spans[1].0).as_mins(), 60);
+    }
+
+    // Done: nothing is left to book.
+    world.stub.put("/todos/", "report.ics", &todo("COMPLETED"));
+    world.run_at(midnight + SignedDuration::from_mins(30));
+    let spans: Vec<_> = world.blocks().iter().map(World::span).collect();
+    assert_eq!(spans, [first]);
+}
+
+#[test]
+fn without_the_setting_an_open_to_do_is_not_booked_again() {
+    let mut world = World::new();
+    world.instance.planning.rebook_unfinished = false;
+    world.run();
+
+    world.run_at(monday(0) + SignedDuration::from_hours(30));
+
+    assert_eq!(world.blocks().len(), 1);
 }

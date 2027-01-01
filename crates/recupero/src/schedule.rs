@@ -49,7 +49,7 @@ use crate::blocks::{self, LEDGER_FILE_NAME, Ledger};
 use crate::calendars::Calendars;
 use crate::health::Heartbeat;
 use crate::travel;
-use crate::units::{UnitKey, minutes, units};
+use crate::units::{Spent, UnitKey, minutes, units};
 
 /// File name of the plan inside the data directory.
 pub const PLAN_FILE_NAME: &str = "plan.json";
@@ -270,7 +270,16 @@ impl Scheduler {
             .iter()
             .filter_map(|(_, t)| Some((t.uid.as_str(), t.run.as_deref()?)))
             .collect();
-        let spent = ledger.spent(now, &runs);
+        let mut spent: BTreeMap<UnitKey, Spent> = ledger
+            .spent(now, &runs)
+            .into_iter()
+            .map(|(key, total)| (key, total.into()))
+            .collect();
+        if instance.planning.rebook_unfinished {
+            for (key, days) in ledger.spent_on_earlier_days(now, &runs, &tz) {
+                spent.entry(key).or_default().earlier_days = days;
+            }
+        }
         let units = units(instance, &tz, tasks, &spent, &ledger.extra(&runs));
         let keys: BTreeMap<String, UnitKey> = units
             .iter()
@@ -431,7 +440,11 @@ mod tests {
         tasks: &[(&str, &Task)],
         spent: &BTreeMap<UnitKey, SignedDuration>,
     ) -> Vec<planner::Task> {
-        units(instance, tz, tasks, spent, &BTreeMap::new())
+        let spent = spent
+            .iter()
+            .map(|(k, d)| (k.clone(), (*d).into()))
+            .collect();
+        units(instance, tz, tasks, &spent, &BTreeMap::new())
             .into_iter()
             .map(|u| u.task)
             .collect()

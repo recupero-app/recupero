@@ -26,6 +26,7 @@
     "min_block_minutes": 15,
     "buffer_minutes": 10,
     "freeze_minutes": 30,
+    "rebook_unfinished": true,
     "split": { "enabled": true, "min_part_minutes": 30 },
     "contexts": [
       {

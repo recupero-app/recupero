@@ -281,6 +281,7 @@
 					int('minimum_block_minutes', 'min_block_minutes', 5, 480, { fallback: 15 }),
 					int('buffer_minutes', 'buffer_minutes', 0, 240, { fallback: 10 }),
 					int('freeze_minutes', 'freeze_minutes', 0, 240, { fallback: 30 }),
+					{ name: 'rebook_unfinished_to-dos', key: 'rebook_unfinished', type: 'bool', fallback: true },
 					{ name: 'split_to-dos', key: 'split.enabled', type: 'bool', fallback: true },
 					int('minimum_part_minutes', 'split.min_part_minutes', 5, 1440, { fallback: 30 }),
 				],

@@ -141,6 +141,42 @@ pub fn is_done(tasks: &BTreeMap<&str, &Task>, key: &UnitKey) -> bool {
         .any(|(k, i)| k == item && i.done)
 }
 
+/// The time of a unit's blocks that have ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub total: SignedDuration,
+    /// With `planning.rebook_unfinished`: the part of `total` on each day
+    /// before today, oldest first. Empty without it.
+    pub earlier_days: Vec<SignedDuration>,
+}
+
+impl From<SignedDuration> for Spent {
+    fn from(total: SignedDuration) -> Self {
+        Self {
+            total,
+            earlier_days: Vec::new(),
+        }
+    }
+}
+
+impl Spent {
+    /// How much of `total` counts toward `estimate`. If the whole estimate
+    /// was used up at the end of a day and the to-do is still open, the time
+    /// of that day is needed again.
+    fn counted(&self, estimate: SignedDuration) -> SignedDuration {
+        let mut left = estimate;
+        let mut today = self.total;
+        for &day in &self.earlier_days {
+            today -= day;
+            left -= day;
+            if !left.is_positive() {
+                left = day.min(estimate);
+            }
+        }
+        estimate - (left - today)
+    }
+}
+
 /// The units of the open to-dos, every default applied. `spent` holds the
 /// time of each unit's blocks that have ended, `extra` the time its blocks
 /// were lengthened by hand, which adds to its estimate.
@@ -149,7 +185,7 @@ pub fn units(
     instance: &Instance,
     tz: &TimeZone,
     tasks: &[(&str, &Task)],
-    spent: &BTreeMap<UnitKey, SignedDuration>,
+    spent: &BTreeMap<UnitKey, Spent>,
     extra: &BTreeMap<UnitKey, SignedDuration>,
 ) -> Vec<Unit> {
     let planning = &instance.planning;
@@ -164,6 +200,11 @@ pub fn units(
         }
     }
     let by_uid: BTreeMap<&str, &Task> = tasks.iter().map(|&(_, t)| (t.uid.as_str(), t)).collect();
+    let counted = |key: &UnitKey, estimate: SignedDuration| {
+        spent
+            .get(key)
+            .map_or(SignedDuration::ZERO, |s| s.counted(estimate))
+    };
     let get = |map: &BTreeMap<UnitKey, SignedDuration>, key: &UnitKey| {
         map.get(key).copied().unwrap_or_default()
     };
@@ -203,13 +244,10 @@ pub fn units(
             .filter(|share| *share >= min_block);
         let Some(share) = share else {
             let key = UnitKey::task(&task.uid);
+            let estimate = estimate + get(extra, &key);
             out.push(Unit {
                 task: planner::Task {
-                    duration: remaining(
-                        estimate + get(extra, &key),
-                        task.percent_complete,
-                        get(spent, &key),
-                    ),
+                    duration: remaining(estimate, task.percent_complete, counted(&key, estimate)),
                     ..base
                 },
                 title,
@@ -227,10 +265,11 @@ pub fn units(
                 continue;
             }
             let key = UnitKey::item(&task.uid, item_key);
+            let share = share + get(extra, &key);
             out.push(Unit {
                 task: planner::Task {
                     uid: format!("{}\n{position:04}", task.uid),
-                    duration: remaining(share + get(extra, &key), None, get(spent, &key)),
+                    duration: remaining(share, None, counted(&key, share)),
                     // One block per item, which may be shorter than
                     // `split.min_part_minutes`: the items are the parts,
                     // even if the to-do is always split.
@@ -777,7 +816,11 @@ mod tests {
     ) -> Vec<(UnitKey, String, i64)> {
         let instance = parse(CONFIG.as_bytes()).unwrap();
         let refs: Vec<(&str, &Task)> = tasks.iter().map(|t| ("todos", t)).collect();
-        units(&instance, &TimeZone::UTC, &refs, spent, extra)
+        let spent = spent
+            .iter()
+            .map(|(k, d)| (k.clone(), (*d).into()))
+            .collect();
+        units(&instance, &TimeZone::UTC, &refs, &spent, extra)
             .into_iter()
             .map(|u| (u.key, u.title, u.task.duration.as_mins()))
             .collect()
@@ -787,6 +830,51 @@ mod tests {
         let mut t = task("x", None);
         t.description = Some(list.into());
         item_keys(&t.checklist())
+    }
+
+    #[test]
+    fn the_last_day_is_needed_again_once_the_estimate_is_used_up() {
+        // Estimate, blocks on earlier days, blocks that ended today; what is
+        // left to plan, all in minutes.
+        for (estimate, earlier, today, left) in [
+            (60, vec![], 60, 0),
+            (60, vec![60], 0, 60),
+            // Booked again and ended today, then that day is over too.
+            (60, vec![60], 60, 0),
+            (60, vec![60, 60], 0, 60),
+            // Blocks still ahead: nothing changes until the last one.
+            (240, vec![60, 60], 60, 60),
+            (240, vec![60, 60, 60, 60], 0, 60),
+            (90, vec![60, 30], 0, 30),
+            // Booked again in two parts on two days.
+            (60, vec![60], 30, 30),
+            (60, vec![60, 30], 0, 30),
+            // The estimate was lowered afterwards.
+            (30, vec![60], 0, 30),
+        ] {
+            let total = earlier.iter().sum::<i64>() + today;
+            let spent = Spent {
+                total: mins(total),
+                earlier_days: earlier.iter().map(|m| mins(*m)).collect(),
+            };
+            let estimate = mins(estimate);
+            assert_eq!(
+                remaining(estimate, None, spent.counted(estimate)),
+                mins(left),
+                "{estimate:?} {earlier:?} {today}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_percentage_done_is_not_booked_again() {
+        let spent = Spent {
+            total: mins(60),
+            earlier_days: vec![mins(60)],
+        };
+        let hour = mins(60);
+        assert_eq!(remaining(hour, Some(50), spent.counted(hour)), mins(30));
+        assert_eq!(remaining(hour, Some(100), spent.counted(hour)), mins(0));
     }
 
     #[test]

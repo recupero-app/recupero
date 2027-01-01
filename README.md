@@ -269,6 +269,13 @@ events into your calendar. It replans when something changes. What works:
     then. To see this, the worker reads the calendars from the earliest
     past block it keeps, at most 7 days back; older past blocks go by resetting
     the to-do through recupero-web (see below).
+  - With `planning.rebook_unfinished` (default on) this happens by itself: if
+    a to-do, subtask or checklist item is still open when the day of its last
+    block is over (midnight in `timezone`), the time of that day is planned
+    again, and so on every day until it is done. The past block stays as a
+    record. A to-do with time still to be planned is left alone until its last
+    block has passed; what `PERCENT-COMPLETE` says is done is not planned
+    again.
   - A block whose marker you remove becomes an ordinary event.
   - **Done** is set in the task app only: when a to-do, subtask or
     checklist item is done (or a to-do deleted), its future blocks are

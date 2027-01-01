@@ -206,6 +206,7 @@ fn sync_interval_has_a_default_and_is_diffed() {
     );
     assert!(!old.writing.dry_run);
     assert_eq!(old.planning.freeze_minutes, 30);
+    assert!(old.planning.rebook_unfinished);
     assert_eq!(old.target(), None);
     let new =
         parse(br#"{"schema_version": 1, "timezone": "UTC", "sync": {"interval_seconds": 60}}"#)

@@ -35,6 +35,7 @@
         "freeze_minutes": 30,
         "horizon_days": 14,
         "min_block_minutes": 15,
+        "rebook_unfinished": true,
         "rhythms": [],
         "split": {
           "enabled": true,
@@ -541,6 +542,11 @@
           "default": 15,
           "maximum": 480,
           "minimum": 5
+        },
+        "rebook_unfinished": {
+          "description": "Whether a task that is still open when the day of its last block is\nover gets the time of that day again. Off: it counts as done with the\ntime planned for it, until you delete or reset its past blocks.",
+          "type": "boolean",
+          "default": true
         },
         "rhythms": {
           "description": "Working rhythms (such as the Pomodoro technique) that contexts and\ncategory rules refer to by id. Without a reference a task has no\nrhythm.",
