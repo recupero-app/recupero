@@ -27,19 +27,22 @@ use std::time::{Duration, Instant};
 use todos::{change_controls, controls_path, delete_block, reset_path, reset_task, task_blocks};
 
 use jiff::Timestamp;
-use recupero_caldav::{Agent, BLOCK_CATEGORY, Client, Error, agent};
+use recupero_caldav::{Agent, BLOCK_CATEGORY, Error, agent};
 use recupero_config::api::{
     API_PREFIX, ApiError, CALDAV_TESTS_PER_MINUTE, CaldavTest, Categories, PlanView, PreviewRequest,
 };
 use recupero_config::api_key::authorizes;
 use recupero_config::{Account, INSTANCE_FILE_NAME, Instance, Status, SyncStatus, parse};
 
+use crate::account::client;
 use crate::blocks::Ledger;
 use crate::http::{self, Request, Response};
 use crate::redact::log;
 use crate::schedule::Scheduler;
 use crate::sync::Syncer;
 use crate::tasks::Snapshot;
+#[cfg(doc)]
+use recupero_config::api::CONTROL_CHANGES_PER_MINUTE;
 
 // What the tests of this module use of its parts.
 #[cfg(test)]
@@ -357,24 +360,6 @@ fn route(shared: &Shared, request: &Request) -> Response {
         }
         _ => error(404, "not found"),
     }
-}
-
-/// A client for `account`, with its password from the secrets directory.
-fn client<'a>(
-    agent: &'a Agent,
-    secrets_dir: &std::path::Path,
-    account: &Account,
-) -> Result<Client<'a>, String> {
-    let Account::Caldav {
-        url,
-        username,
-        password,
-        ..
-    } = account;
-    let secret = password
-        .resolve(secrets_dir)
-        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
-    Client::new(agent, url, username, &secret).map_err(|e| e.to_string())
 }
 
 /// The window of [`CALDAV_TESTS_PER_MINUTE`] and

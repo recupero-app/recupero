@@ -22,6 +22,7 @@ use recupero_caldav::{
 };
 use recupero_config::{Account, Instance, SyncStatus, TaskSource, TaskSourceStatus};
 
+use crate::account;
 use crate::health::Heartbeat;
 use crate::redact::{self, log, object_label};
 use crate::worker::now;
@@ -356,16 +357,7 @@ fn read(
     home: &mut Option<Home>,
     known: &BTreeMap<String, List>,
 ) -> Result<BTreeMap<String, List>, String> {
-    let Account::Caldav {
-        url,
-        username,
-        password,
-        ..
-    } = account;
-    let password = password
-        .resolve(secrets_dir)
-        .map_err(|e| format!("cannot read secret file \"{}\": {e}", password.secret_file))?;
-    let client = Client::new(agent, url, username, &password).map_err(|e| e.to_string())?;
+    let client = account::client(agent, secrets_dir, account)?;
 
     let collections = if let Some(path) = &config.collection {
         let collection = client.collection(path).map_err(|e| collection_error(&e))?;
