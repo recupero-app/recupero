@@ -55,11 +55,15 @@ for (const name of names) {
 	});
 }
 
-for (const name of names) {
-	test(`${name}: going back loses no change`, async (t) => {
-		const [browserType, options] = engines[name];
-		const browser = await browserType.launch(options);
-		t.after(() => browser.close());
+// Chromium 161 leaves a page out of the back/forward cache now and then, for
+// reasons of its own ("masked"). Such a round checks nothing, so Chromium gets
+// a new browser until a page was restored.
+const CHROMIUM_ROUNDS = 12;
+
+/** Changes two pages, goes back and changes the first one again. */
+async function goBackAndChange([browserType, options]) {
+	const browser = await browserType.launch(options);
+	try {
 		const page = await browser.newPage();
 
 		// Set before the page's own scripts, so it is noted before they react.
@@ -83,14 +87,28 @@ for (const name of names) {
 		await page.locator('form [name="buffer_minutes"]').waitFor();
 		await page.waitForLoadState('networkidle');
 		const restored = await page.evaluate(() => sessionStorage.getItem('rc-restored') === '1');
-		t.diagnostic(`restored from the back/forward cache: ${restored}`);
-		// Without a restored page there is nothing to check here.
-		if (name === 'chromium') assert.ok(restored, 'the page came from the back/forward cache');
 		await type(page, 'buffer_minutes', '5');
 
 		const draft = await page.evaluate(() => JSON.parse(sessionStorage.getItem('recupero-draft')).instance.planning);
-		assert.equal(draft.horizon_days, 21);
-		assert.equal(draft.buffer_minutes, 5);
-		assert.equal(draft.travel.default_minutes, 20, 'the change of the page in between');
+		return { restored, draft };
+	} finally {
+		await browser.close();
+	}
+}
+
+for (const name of names) {
+	test(`${name}: going back loses no change`, async (t) => {
+		const rounds = name === 'chromium' ? CHROMIUM_ROUNDS : 1;
+		let restored = false;
+		for (let round = 1; round <= rounds && !restored; round++) {
+			const result = await goBackAndChange(engines[name]);
+			restored = result.restored;
+			t.diagnostic(`round ${round}, restored from the back/forward cache: ${restored}`);
+			assert.equal(result.draft.horizon_days, 21);
+			assert.equal(result.draft.buffer_minutes, 5);
+			assert.equal(result.draft.travel.default_minutes, 20, 'the change of the page in between');
+		}
+		// Without a restored page there is nothing to check here.
+		if (name === 'chromium') assert.ok(restored, 'the page came from the back/forward cache');
 	});
 }
