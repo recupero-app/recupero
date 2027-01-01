@@ -395,7 +395,7 @@ two.
   change, no external assets: [markdown-pages.js](https://github.com/schreibtischhelden/markdown-pages.js)
   and its libraries are installed from `ui/package-lock.json` (updated by
   Dependabot) into the image. The pages are Markdown with `:::form` blocks
-  in `ui/site/`; `ui/site/assets/configui.js` maps the form fields to keys
+  in `ui/site/`; `ui/site/assets/configui-specs.js` maps the form fields to keys
   of `instance.json`. Texts of the scripts are in
   `ui/site/assets/i18n/en.json`, ready for translations.
 - **Caching and compression:** every file of the site has an `ETag` and
@@ -814,6 +814,16 @@ against the sandbox (with `writing.dry_run`) and runs
 `cargo test -p recupero-web --features sandbox-tests --test sandbox`
 against them: login, connection test, preview, saving, conflicts and
 backups. It needs the variables above and `RECUPERO_WEB_SITE_DIR`.
+
+Before a commit, the scripts pass Biome (lint and format, `ui/biome.jsonc`) and
+the type check of `tsc` (`ui/tsconfig.json`, not `strict`), as the `lint`
+workflow runs them:
+
+```sh
+(cd ui && npm ci --ignore-scripts && npx biome ci --error-on-warnings . && npx tsc --noEmit)
+```
+
+`npx biome check --write .` in `ui/` formats the files and applies the safe fixes.
 
 The scripts have unit tests that need Node only (`npm test` in `ui/`). The
 layout test drives the configuration and the task area in Chromium, Firefox

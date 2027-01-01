@@ -4,7 +4,9 @@ const assert = require('node:assert');
 const { loadUi, fileOf, settle } = require('./helpers/ui.js');
 const { Element } = require('./helpers/dom.js');
 
-const offline = () => { throw new TypeError('Failed to fetch'); };
+const offline = () => {
+	throw new TypeError('Failed to fetch');
+};
 
 async function show(name, options) {
 	const ui = await loadUi(Object.assign({ page: name, files: ['configui.js', 'views.js'] }, options));
@@ -33,7 +35,9 @@ test('an offline save says that it was not saved, not that it is invalid', async
 
 test('a 500 while loading shows an error with a way to try again', async () => {
 	let fail = true;
-	const ui = await show('history', { routes: { 'GET /api/config': fileOf({}), 'GET /api/backups': () => (fail ? [500, { error: 'boom' }] : [200, []]) } });
+	const ui = await show('history', {
+		routes: { 'GET /api/config': fileOf({}), 'GET /api/backups': () => (fail ? [500, { error: 'boom' }] : [200, []]) },
+	});
 	assert.match(ui.view.textContent, /^not_loaded/);
 	fail = false;
 	button(ui.view, 'try_again').click();
@@ -50,7 +54,13 @@ test('a failed load of the configuration is shown, not a login page', async () =
 
 test('a rejected path leads to its page, entry and field', async () => {
 	const instance = { planning: { rhythms: [{ id: 'focus', work_minutes: 1 }] } };
-	const ui = await loadUi({ files: ['configui.js'], routes: { 'GET /api/config': fileOf(instance), 'PUT /api/config': [422, { path: 'planning.rhythms[0].work_minutes', error: 'too short' }] } });
+	const ui = await loadUi({
+		files: ['configui.js'],
+		routes: {
+			'GET /api/config': fileOf(instance),
+			'PUT /api/config': [422, { path: 'planning.rhythms[0].work_minutes', error: 'too short' }],
+		},
+	});
 	const out = new Element('div');
 	await ui.RC.save(out);
 	const link = out.querySelector('a');
@@ -63,7 +73,10 @@ test('a rejected path leads to its page, entry and field', async () => {
 });
 
 test('a second click on Save while it runs sends nothing', async () => {
-	const ui = await loadUi({ page: 'planning', routes: { 'GET /api/config': fileOf({}), 'PUT /api/config': [200, { hash: 'hash-2' }] } });
+	const ui = await loadUi({
+		page: 'planning',
+		routes: { 'GET /api/config': fileOf({}), 'PUT /api/config': [200, { hash: 'hash-2' }] },
+	});
 	const bar = ui.document.createElement('div');
 	bar.setAttribute('id', 'rc-bar');
 	ui.document.append(bar);
@@ -77,10 +90,16 @@ test('a second click on Save while it runs sends nothing', async () => {
 	assert.strictEqual(bar.textContent, 'saved');
 });
 
-test('a server error keeps the server\'s own message', async () => {
+test("a server error keeps the server's own message", async () => {
 	const ui = await loadUi({});
-	assert.strictEqual(ui.RC.reason({ status: 503, data: { error: 'the worker has not reported yet' } }), 'fail_server_detail');
+	assert.strictEqual(
+		ui.RC.reason({ status: 503, data: { error: 'the worker has not reported yet' } }),
+		'fail_server_detail',
+	);
 	assert.strictEqual(ui.RC.reason({ status: 500, data: null }), 'fail_server');
 	ui.RC.texts.fail_server_detail = '{message} ({status})';
-	assert.strictEqual(ui.RC.reason({ status: 502, data: { error: 'the worker cannot be reached' } }), 'the worker cannot be reached (502)');
+	assert.strictEqual(
+		ui.RC.reason({ status: 502, data: { error: 'the worker cannot be reached' } }),
+		'the worker cannot be reached (502)',
+	);
 });

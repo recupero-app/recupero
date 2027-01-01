@@ -47,14 +47,18 @@ global.document = {
 };
 global.RC = {
 	texts: texts,
-	t: (key, vars) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : key)
-		.replace(/\{(\w+)\}/g, (m, name) => (vars && name in vars ? String(vars[name]) : m)),
+	t: (key, vars) =>
+		(Object.hasOwn(texts, key) ? texts[key] : key).replace(/\{(\w+)\}/g, (m, name) =>
+			vars && name in vars ? String(vars[name]) : m,
+		),
 	el: element,
 	time: (iso) => 'T(' + iso + ')',
 	ready: new Promise(() => {}),
 	session: { auth: 'totp', authenticated: false },
 };
-require('vm').runInThisContext(fs.readFileSync(path.join(site, 'assets', 'version.js'), 'utf8'), { filename: 'version.js' });
+require('vm').runInThisContext(fs.readFileSync(path.join(site, 'assets', 'version.js'), 'utf8'), {
+	filename: 'version.js',
+});
 const version = RC.version;
 
 test('both versions are shown, the same ones without a hint', () => {
@@ -76,15 +80,22 @@ test('versions that differ get a hint', () => {
 });
 
 test('a worker without a version is unknown, and that is no difference', () => {
-	[{ web: '0.1.0', worker: null }, { web: '0.1.0' }, { web: '0.1.0', worker: '' }, { web: '0.1.0', worker: 7 }].forEach((answer) => {
-		// Act
-		const shown = version.lines(answer);
+	[{ web: '0.1.0', worker: null }, { web: '0.1.0' }, { web: '0.1.0', worker: '' }, { web: '0.1.0', worker: 7 }].forEach(
+		(answer) => {
+			// Act
+			const shown = version.lines(answer);
 
-		// Assert
-		assert.strictEqual(shown.worker, 'Worker: unknown', JSON.stringify(answer));
-		assert.strictEqual(shown.differ, false, JSON.stringify(answer));
+			// Assert
+			assert.strictEqual(shown.worker, 'Worker: unknown', JSON.stringify(answer));
+			assert.strictEqual(shown.differ, false, JSON.stringify(answer));
+		},
+	);
+	assert.deepStrictEqual(version.lines({}), {
+		web: 'Web: unknown',
+		worker: 'Worker: unknown',
+		reported: null,
+		differ: false,
 	});
-	assert.deepStrictEqual(version.lines({}), { web: 'Web: unknown', worker: 'Worker: unknown', reported: null, differ: false });
 });
 
 test('the time the worker confirmed its version is shown, so a stale one shows', () => {
@@ -109,7 +120,10 @@ test('the versions go below the menu, once, as text', () => {
 	assert.strictEqual(sidebar.children.length, 2);
 	const box = sidebar.children[1];
 	assert.strictEqual(box.id, 'rc-version');
-	assert.deepStrictEqual(box.children.map((c) => c.text), ['Web: 0.1.0', 'Worker: <b>0.0.9</b>', 'as of T(2026-12-11T10:05:00Z)', 'Versions differ']);
+	assert.deepStrictEqual(
+		box.children.map((c) => c.text),
+		['Web: 0.1.0', 'Worker: <b>0.0.9</b>', 'as of T(2026-12-11T10:05:00Z)', 'Versions differ'],
+	);
 	assert.strictEqual(box.children[2].tag, 'time');
 	assert.strictEqual(box.children[3].className, 'rc-version-differ');
 });

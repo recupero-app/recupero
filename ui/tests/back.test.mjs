@@ -34,8 +34,13 @@ for (const name of names) {
 		t.after(() => browser.close());
 		const page = await browser.newPage();
 		let release;
-		const held = new Promise((resolve) => { release = resolve; });
-		await page.route('**/api/config', async (route) => { await held; await route.continue(); });
+		const held = new Promise((resolve) => {
+			release = resolve;
+		});
+		await page.route('**/api/config', async (route) => {
+			await held;
+			await route.continue();
+		});
 
 		await page.goto(`${url}?page=planning`);
 		const field = page.locator('form [name="horizon_days"]');
@@ -58,13 +63,17 @@ for (const name of names) {
 		const page = await browser.newPage();
 
 		// Set before the page's own scripts, so it is noted before they react.
-		await page.addInitScript(() => window.addEventListener('pageshow', (e) => {
-			if (e.persisted) sessionStorage.setItem('rc-restored', '1');
-		}));
+		await page.addInitScript(() =>
+			window.addEventListener('pageshow', (e) => {
+				if (e.persisted) sessionStorage.setItem('rc-restored', '1');
+			}),
+		);
 
 		await page.goto(`${url}?page=planning`);
 		await type(page, 'horizon_days', '21');
-		await page.evaluate(() => { window.rcLeft = true; });
+		await page.evaluate(() => {
+			window.rcLeft = true;
+		});
 		await page.goto(`${url}?page=travel`);
 		await type(page, 'default_minutes', '20');
 		await page.goBack({ waitUntil: 'commit' });

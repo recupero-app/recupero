@@ -1,7 +1,7 @@
 /* Runs right after markdown-pages.js, before anything is rendered. Not
    inline, because the Content Security Policy allows scripts from this site
    only. */
-(function () {
+(() => {
 	'use strict';
 	// The languages of the UI, the default first. Each has its
 	// assets/i18n/<tag>.json and may have its own Markdown files.

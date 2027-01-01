@@ -6,8 +6,13 @@ const assert = require('node:assert');
 const { loadUi, fileOf } = require('./helpers/ui.js');
 
 const BERLIN = 'Europe/Berlin';
-const load = (timezone) => loadUi({ routes: { 'GET /api/config': fileOf({ schema_version: 4, timezone: timezone || BERLIN }) } })
-	.then(async (ui) => { await ui.RC.loadConfig(); return ui.RC; });
+const load = (timezone) =>
+	loadUi({ routes: { 'GET /api/config': fileOf({ schema_version: 4, timezone: timezone || BERLIN }) } }).then(
+		async (ui) => {
+			await ui.RC.loadConfig();
+			return ui.RC;
+		},
+	);
 
 test('a date has the month as a word and no time', async () => {
 	const RC = await load();
@@ -30,7 +35,10 @@ test('a range on one day names the day once', async () => {
 
 test('a range over midnight names both days', async () => {
 	const RC = await load();
-	assert.strictEqual(RC.dates.range('2026-12-25T22:00:00Z', '2026-12-26T00:00:00Z'), '25 Dec 2026, 23:00 – 26 Dec 2026, 01:00');
+	assert.strictEqual(
+		RC.dates.range('2026-12-25T22:00:00Z', '2026-12-26T00:00:00Z'),
+		'25 Dec 2026, 23:00 – 26 Dec 2026, 01:00',
+	);
 });
 
 test('an all-day event says so instead of midnight to midnight', async () => {
@@ -41,7 +49,7 @@ test('an all-day event says so instead of midnight to midnight', async () => {
 	assert.strictEqual(RC.dates.range(day[0], '2026-12-27T23:00:00Z'), '25 Dec 2026 – 27 Dec 2026, all_day');
 });
 
-test('a zone that differs from the browser\'s is named', async () => {
+test("a zone that differs from the browser's is named", async () => {
 	const RC = await load('America/New_York');
 	assert.strictEqual(RC.time('2026-12-25T16:00:00Z'), '25 Dec 2026, 11:00 GMT-5');
 	assert.strictEqual(RC.dates.range('2026-12-25T16:00:00Z', '2026-12-25T17:00:00Z'), '25 Dec 2026, 11:00–12:00 GMT-5');
