@@ -10,7 +10,7 @@
     "test:layout": "node --test tests/layout.test.mjs tests/back.test.mjs"
   },
   "dependencies": {
-    "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.5.1"
+    "markdown-pages": "github:schreibtischhelden/markdown-pages.js#v2.7.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
